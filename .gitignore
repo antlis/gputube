@@ -2,3 +2,8 @@ target/
 .nix-env
 .nix-env.tmp
 result
+
+.devenv/
+.devenv.flake.nix
+.direnv/
+devenv.local.nix
