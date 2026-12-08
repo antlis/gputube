@@ -222,6 +222,8 @@ pub struct Settings {
     pub subscriptions: bool,
     pub playlists: bool,
     pub history: bool,
+    /// Counts next to the Subscriptions, Playlists and History tabs.
+    pub tab_counts: bool,
     pub recommendations: bool,
     /// Chapters tab under the player, for videos that have chapters.
     pub chapters: bool,
@@ -334,6 +336,7 @@ impl Default for Settings {
             subscriptions: true,
             playlists: true,
             history: true,
+            tab_counts: true,
             recommendations: true,
             chapters: true,
             description: true,

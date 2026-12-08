@@ -7,6 +7,7 @@ pub(crate) const TOGGLES: &[Toggle] = &[
     ("Subscriptions", "Your subscribed channels", |s| &mut s.subscriptions),
     ("Playlists", "Watch later, Liked and your playlists", |s| &mut s.playlists),
     ("History", "What you watched, here and on YouTube", |s| &mut s.history),
+    ("Tab counters", "Counts next to the Subscriptions, Playlists and History tabs", |s| &mut s.tab_counts),
     ("Recommendations", "Your YouTube home feed under the player", |s| &mut s.recommendations),
     ("Chapters", "Chapters tab under the player, for videos that have them", |s| &mut s.chapters),
     ("Description", "Description tab under the player, loaded when you open it", |s| &mut s.description),

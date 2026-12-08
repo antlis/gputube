@@ -65,6 +65,22 @@ impl Render for GpuTube {
         ]
         .into_iter()
         .filter_map(|(on, label, tab)| on.then_some((label, tab)))
+        .map(|(label, tab)| {
+            // What the tab holds: channels, playlists, history entries. A history plus means
+            // YouTube has more pages than the ones loaded so far.
+            let (n, more) = match tab {
+                Tab::Subscriptions => (self.subs.groups.items().len(), false),
+                Tab::Playlists => (self.playlists.groups.items().len(), false),
+                Tab::History => (self.yt_history.items().len(), self.yt_history_next.is_some()),
+                _ => (0, false),
+            };
+            let label = if n == 0 || !st.tab_counts {
+                label.to_string()
+            } else {
+                format!("{label} ({n}{})", if more { "+" } else { "" })
+            };
+            (label, tab)
+        })
         .collect();
         let header_icon = |id: &'static str, icon: &'static str| {
             div()
