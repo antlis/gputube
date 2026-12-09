@@ -60,7 +60,7 @@ impl Render for GpuTube {
         let tabs: Vec<_> = [
             (auth && st.subscriptions, "Subscriptions", Tab::Subscriptions),
             (auth && st.playlists, "Playlists", Tab::Playlists),
-            (auth && st.history, "History", Tab::History),
+            (st.history, "History", Tab::History),
             (auth && self.downloads_on(), "Downloads", Tab::Downloads),
         ]
         .into_iter()
@@ -71,6 +71,7 @@ impl Render for GpuTube {
             let (n, more) = match tab {
                 Tab::Subscriptions => (self.subs.groups.items().len(), false),
                 Tab::Playlists => (self.playlists.groups.items().len(), false),
+                Tab::History if self.history_local() => (self.history.items.len(), false),
                 Tab::History => (self.yt_history.items().len(), self.yt_history_next.is_some()),
                 _ => (0, false),
             };
@@ -264,8 +265,8 @@ impl Render for GpuTube {
                     .cursor_pointer()
                     .hover(|d| d.bg(themed(HOVER)))
                     .child(icon)
-                    .tooltip(tip_left("Refresh"))
-                    .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.refresh(cx))
+                    .tooltip(tip_left("Refresh list"))
+                    .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.load_tab(cx))
             })
             .child(
                 div()
@@ -475,7 +476,14 @@ impl Render for GpuTube {
             self.vim_cursor = self.vim_positions.get(&key).copied().unwrap_or(0);
             self.vim_list = key;
             self.list_filter.clear();
-            self.vim_scroll.scroll_to_item(self.vim_cursor, ScrollStrategy::Center);
+            let history_row = (self.tab == Tab::History)
+                .then(|| self.vim_cursor.checked_sub(self.history_items().0.len()))
+                .flatten()
+                .map(|ix| self.history_row_index(ix));
+            match history_row {
+                Some(row) => self.history_list.scroll_to_reveal_item(row),
+                None => self.vim_scroll.scroll_to_item(self.vim_cursor, ScrollStrategy::Center),
+            }
         }
         // The ring follows its element if the layout moved it since the last frame.
         if self.kb_focus.is_some() {

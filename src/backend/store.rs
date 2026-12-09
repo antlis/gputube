@@ -132,10 +132,16 @@ impl History {
     }
 
     pub fn load() -> Self {
-        std::fs::read(Self::path())
+        let mut history: Self = std::fs::read(Self::path())
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // Local entries have no YouTube day; older saves copied the (now stale) day from the
+        // row they were played from.
+        for watched in &mut history.items {
+            watched.video.watched = None;
+        }
+        history
     }
 
     pub fn save(&self) {
@@ -158,7 +164,10 @@ impl History {
         let position = self.position(&video.id);
         self.items.retain(|w| w.video.id != video.id);
         let finished = self.is_finished(&video.id);
-        self.items.insert(0, Watched { video: video.clone(), position, finished });
+        let mut video = video.clone();
+        // A local entry is not a YouTube history row: its day would go stale ("Today").
+        video.watched = None;
+        self.items.insert(0, Watched { video, position, finished });
         self.items.truncate(1000);
     }
 
@@ -222,6 +231,8 @@ pub struct Settings {
     pub subscriptions: bool,
     pub playlists: bool,
     pub history: bool,
+    /// Show the history saved on this device instead of YouTube's (only matters when signed in).
+    pub history_local: bool,
     /// Counts next to the Subscriptions, Playlists and History tabs.
     pub tab_counts: bool,
     pub recommendations: bool,
@@ -336,6 +347,7 @@ impl Default for Settings {
             subscriptions: true,
             playlists: true,
             history: true,
+            history_local: false,
             tab_counts: true,
             recommendations: true,
             chapters: true,
@@ -479,8 +491,32 @@ pub struct ChannelFlags {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn the_row_height_matches_the_ui() {
         assert_eq!(super::ROW_H, crate::ui::ROW_H);
+    }
+
+    #[test]
+    fn local_history_does_not_keep_a_youtube_day() {
+        let mut history = History::default();
+        history.touch(&Video {
+            id: "id".into(),
+            title: "title".into(),
+            channel: None,
+            channel_url: None,
+            duration: None,
+            short: false,
+            views: None,
+            watched: Some("Today".into()),
+            live: false,
+        });
+        assert_eq!(history.items[0].video.watched, None);
+    }
+
+    #[test]
+    fn youtube_history_is_the_default_for_a_signed_in_account() {
+        assert!(!Settings::default().history_local);
     }
 }

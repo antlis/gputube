@@ -13,6 +13,25 @@ impl GpuTube {
         cache: Option<String>,
         f: impl FnOnce(&Config, &mut dyn FnMut(T)) -> Result<(), String> + Send + 'static,
     ) {
+        self.fetch_done(cx, key, slot, cache, false, f, |_, _| {});
+    }
+
+    /// `fetch`, for a fetch that also returns something: `append` adds its items to the list on
+    /// screen instead of replacing it, and `done` gets what `f` returned (only when it succeeded).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fetch_done<T, R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        key: &'static str,
+        slot: fn(&mut Self) -> &mut Load<T>,
+        cache: Option<String>,
+        append: bool,
+        f: impl FnOnce(&Config, &mut dyn FnMut(T)) -> Result<R, String> + Send + 'static,
+        mut done: impl FnMut(&mut Self, R) + 'static,
+    ) where
+        T: Clone + Send + Serialize + DeserializeOwned + 'static,
+        R: Send + 'static,
+    {
         let generation = self.generations.get(key).map_or(0, |g| g + 1);
         self.generations.insert(key, generation);
         if let (Some(name), Load::Idle) = (&cache, slot(self)) {
@@ -33,7 +52,7 @@ impl GpuTube {
         };
         *slot(self) = Load::Loading(old);
 
-        let inbox: Inbox<T> = Default::default();
+        let inbox: Inbox<T, R> = Default::default();
         let (cfg, sink) = (self.cfg.clone(), inbox.clone());
         blocking::unblock(move || {
                 let res = f(&cfg, &mut |item| sink.lock().unwrap().0.push(item));
@@ -44,11 +63,11 @@ impl GpuTube {
             let mut fresh = Vec::new();
             loop {
                 cx.background_executor().timer(Duration::from_millis(150)).await;
-                let (new, done) = {
+                let (new, finished) = {
                     let mut inbox = inbox.lock().unwrap();
                     (std::mem::take(&mut inbox.0), inbox.1.take())
                 };
-                let finished = done.is_some();
+                let is_finished = finished.is_some();
                 let current = this.update(cx, |this, cx| {
                     if this.generations.get(key) != Some(&generation) {
                         return false;
@@ -61,19 +80,29 @@ impl GpuTube {
                             cx.notify();
                         }
                     }
-                    if let Some(res) = done {
+                    if let Some(res) = finished {
                         let items = match std::mem::replace(slot(this), Load::Idle) {
+                            // A refused later page keeps the list that was there.
+                            Load::Loading(old) if append && res.is_err() => old,
                             Load::Loading(v) if !keep_old => v,
                             // A failed refresh keeps showing the previous list.
                             Load::Loading(old) if fresh.is_empty() && res.is_err() => old,
+                            Load::Loading(mut old) if append => {
+                                old.extend(std::mem::take(&mut fresh));
+                                old
+                            }
                             _ => std::mem::take(&mut fresh),
                         };
                         let ok = res.is_ok();
                         let failure = res.as_ref().err().filter(|_| items.is_empty()).cloned();
-                        *slot(this) = match res {
-                            Err(e) if items.is_empty() => Load::Failed(e),
-                            _ => Load::Ready(items),
-                        };
+                        match res {
+                            Err(e) if items.is_empty() => *slot(this) = Load::Failed(e),
+                            Err(_) => *slot(this) = Load::Ready(items),
+                            Ok(r) => {
+                                *slot(this) = Load::Ready(items);
+                                done(this, r);
+                            }
+                        }
                         if let Some(e) = failure {
                             this.note_login_failure(key, &e);
                         }
@@ -85,7 +114,7 @@ impl GpuTube {
                     }
                     true
                 });
-                if finished || !current.unwrap_or(false) {
+                if is_finished || !current.unwrap_or(false) {
                     break;
                 }
             }
@@ -127,17 +156,18 @@ impl GpuTube {
         }
     }
 
+    /// The History tab shows local history when logged out, or when picked in Settings.
+    pub(crate) fn history_local(&self) -> bool {
+        !self.cfg.has_auth() || self.settings.history_local
+    }
+
     pub(crate) fn load_tab(&mut self, cx: &mut Context<Self>) {
         match self.tab {
             Tab::Settings => {}
             Tab::Downloads => self.prune_library(),
             Tab::Search => self.run_search(cx),
-            Tab::History if !self.cfg.has_auth() => self.load_anon(cx),
-            Tab::History => {
-                if self.cfg.has_auth() {
-                    self.load_yt_history(cx);
-                }
-            }
+            Tab::History if self.history_local() => {}
+            Tab::History => self.load_yt_history(cx),
             tab => match self.browser(tab).open.clone() {
                 Some(_) => self.load_group_videos(tab, cx),
                 None if !self.cfg.has_auth() => self.load_anon(cx),
@@ -158,7 +188,57 @@ impl GpuTube {
     pub(crate) fn load_yt_history(&mut self, cx: &mut Context<Self>) {
         self.yt_history_asked = Some(Instant::now());
         let account = self.account.clone();
-        self.fetch(cx, "history", |s| &mut s.yt_history, Some("history".into()), move |cfg, on| yt::history(cfg, account, on));
+        self.fetch_done(
+            cx,
+            "history",
+            |s| &mut s.yt_history,
+            Some("history".into()),
+            false,
+            move |cfg, on| yt::history(cfg, account, HISTORY_PAGE, on),
+            |this, next| this.yt_history_next = next,
+        );
+    }
+
+    /// The History list neared its bottom: append YouTube's next page, without fetching the
+    /// pages already on screen again.
+    pub(crate) fn history_scrolled(&mut self, end: usize, count: usize, cx: &mut Context<Self>) {
+        if !self.history_local() && end + 6 >= count {
+            self.load_more_history(cx);
+        }
+    }
+
+    /// Where video `ix` sits in `history_rows`: its day's heading comes before it.
+    pub(crate) fn history_row_index(&self, ix: usize) -> usize {
+        let (_, videos) = self.history_items();
+        history_rows(&self.visible(&videos))
+            .iter()
+            .position(|row| matches!(row, HistoryRow::Video(i) if *i == ix))
+            .unwrap_or(0)
+    }
+
+    fn load_more_history(&mut self, cx: &mut Context<Self>) {
+        if self.history_local() || !self.cfg.has_auth() || self.yt_history_next.is_none() || matches!(self.yt_history, Load::Loading(_)) {
+            return;
+        }
+        let Some(token) = self.yt_history_next.clone() else { return };
+        let account = self.account.clone();
+        // The next page can repeat an entry that was already on screen; keep the list unique.
+        let seen: HashSet<String> = self.yt_history.items().iter().map(|v| v.id.clone()).collect();
+        self.fetch_done(
+            cx,
+            "history",
+            |s| &mut s.yt_history,
+            Some("history".into()),
+            true,
+            move |cfg, on| {
+                yt::history_more(cfg, account, &token, HISTORY_PAGE, &mut |v| {
+                    if !seen.contains(&v.id) {
+                        on(v);
+                    }
+                })
+            },
+            |this, next| this.yt_history_next = next,
+        );
     }
 
     /// The logged-out home: a fresh random mix; the cached one shows until it arrives.
@@ -459,6 +539,8 @@ impl GpuTube {
         }
         let idle = match tab {
             Tab::Search | Tab::Settings | Tab::Downloads => false,
+            // Local history is already in memory.
+            Tab::History if self.history_local() => false,
             // Logged out: only fetch the anonymous home the first time (or after a failure).
             _ if !self.cfg.has_auth() => matches!(self.anon, Load::Idle | Load::Failed(_)),
             // The list shown may be the one saved last time, or from a while ago: ask again
@@ -478,7 +560,8 @@ impl GpuTube {
         match self.tab {
             Tab::Settings | Tab::Downloads => false,
             Tab::Search => matches!(self.search, Load::Loading(_)),
-            Tab::History if self.cfg.has_auth() => matches!(self.yt_history, Load::Loading(_)),
+            Tab::History if self.history_local() => false,
+            Tab::History => matches!(self.yt_history, Load::Loading(_)),
             tab => {
                 let b = self.browser_ref(tab);
                 if b.open.is_some() {
@@ -536,7 +619,7 @@ impl GpuTube {
             Tab::Settings => Vec::new(),
             Tab::Search => videos(self.wanted(self.search.items().to_vec())),
             Tab::Downloads => videos(self.library_videos()),
-            Tab::History if self.cfg.has_auth() => {
+            Tab::History => {
                 let (partial, all) = self.history_items();
                 let mut items = videos(partial);
                 items.extend(videos(all));
@@ -577,15 +660,15 @@ impl GpuTube {
         self.settings.shorts && self.history_view == ChannelView::Shorts
     }
 
-    /// History tab: Continue watching (started, not finished), then local + YouTube history.
+    /// History tab: Continue watching (started, not finished), then local or YouTube history.
     pub(crate) fn history_items(&self) -> (Vec<Video>, Vec<Video>) {
-        // YouTube's own order first (what was played here is in it, via mark-watched), then
-        // what only this app knows; without YouTube's list, just the local one.
-        let mut all: Vec<Video> = self.yt_history.items().to_vec();
-        let seen: HashSet<String> = all.iter().map(|v| v.id.clone()).collect();
-        all.extend(self.history.items.iter().filter(|w| !seen.contains(&w.video.id)).map(|w| w.video.clone()));
+        let all: Vec<Video> = if self.history_local() {
+            self.history.items.iter().map(|w| w.video.clone()).collect()
+        } else {
+            self.yt_history.items().to_vec()
+        };
         let shorts = self.history_shorts();
-        all.retain(|v| self.video_matches(v) && v.short == shorts);
+        let all: Vec<Video> = all.into_iter().filter(|v| self.video_matches(v) && v.short == shorts).collect();
         let partial = self
             .history
             .items

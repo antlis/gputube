@@ -462,7 +462,26 @@ impl GpuTube {
                 }))
         });
         let views = video.views.filter(|_| self.settings.show_views).map(|v| format!("{} {}", fmt_count(v), if video.live { "watching" } else { "views" }));
-        let meta = [video.channel.clone(), views, video.duration.map(fmt_duration), video.watched.clone()]
+        // History entries carry an actual watched date; show it on the posted row.
+        let watched_day = video.watched.as_deref().filter(|_| in_history).map(crate::backend::account::watched_day);
+        let posted = self.posted.get(&video.id).cloned();
+        if posted.is_none() {
+            self.ensure_posted(video.id.clone(), cx);
+        }
+        let meta = [video.channel.clone(), views, video.duration.map(fmt_duration)]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("  ·  ");
+        // Live streams read "Streamed live on Dec 6, 2026"; ordinary uploads get the label.
+        let posted = posted.map(|d| {
+            if ["Streamed", "Premiered", "Scheduled", "Started"].iter().any(|p| d.starts_with(p)) {
+                d
+            } else {
+                format!("Posted {d}")
+            }
+        });
+        let dates = [watched_day.map(|d| format!("Watched {d}")), posted]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
@@ -514,7 +533,8 @@ impl GpuTube {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(px(1.))
+                    .line_height(relative(1.25))
                     // Titles are truncated; hovering shows the whole one (and YouTube's, for a
                     // DeArrow title).
                     .child(
@@ -526,13 +546,49 @@ impl GpuTube {
                             .child(title)
                             .tooltip(tip(title_tip)),
                     )
-                    .child(div().text_xs().text_color(themed(MUTED)).truncate().child(meta)),
+                    .child(div().text_xs().text_color(themed(MUTED)).truncate().child(meta))
+                    .when(!dates.is_empty(), |d| d.child(div().text_xs().text_color(themed(MUTED)).truncate().child(dates))),
             )
             .children(remove)
             .children(forget)
             .children(later)
             .child(action)
             .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.play(video.clone(), Some(queue.clone()), cx))
+    }
+
+    /// History, with a heading before each watched day. Headings are not selectable; `left` is
+    /// still the video index the Vim selection starts at.
+    pub(crate) fn render_history_list(&mut self, videos: &[Video], left: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
+        let videos: Arc<[Video]> = self.visible(videos).into();
+        let rows: Arc<[HistoryRow]> = history_rows(&videos).into();
+        let old = self.history_list.item_count();
+        if rows.len() > old {
+            self.history_list.splice(old..old, rows.len() - old);
+        } else if rows.len() < old {
+            self.history_list.splice(rows.len()..old, 0);
+        }
+        let this = cx.entity().downgrade();
+        self.history_list.set_scroll_handler(move |ev, _, cx| {
+            this.update(cx, |this, cx| this.history_scrolled(ev.visible_range.end, ev.count, cx)).ok();
+        });
+        let queue = videos.clone();
+        list(self.history_list.clone(), cx.processor(move |this, ix, _, cx| match &rows[ix] {
+            HistoryRow::Day(day) => div()
+                .px_3()
+                .pt_3()
+                .pb_1()
+                .text_xs()
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(themed(MUTED))
+                .child(day.clone())
+                .into_any_element(),
+            HistoryRow::Video(i) => {
+                let selected = left.is_some_and(|o| this.vim_selected(o + i));
+                this.video_row(("history", ix), videos[*i].clone(), queue.clone(), false, false, selected, None, true, cx).into_any_element()
+            }
+        }))
+        .flex_1()
+        .into_any_element()
     }
 
     /// `left`: this is the left column's list, whose rows start at that index for Vim selection.
@@ -619,7 +675,7 @@ impl GpuTube {
 
     pub(crate) fn render_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match self.tab {
-            Tab::History if self.cfg.has_auth() => {
+            Tab::History => {
                 let body = self.render_history(cx);
                 return div()
                     .flex()
@@ -672,12 +728,14 @@ impl GpuTube {
     }
 
     pub(crate) fn render_history(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        // YouTube's history first, then what only this app has seen.
         let (partial, videos) = self.history_items();
         if videos.is_empty() && !self.list_filter.trim().is_empty() {
             return self.status("No matches.");
         }
         if videos.is_empty() {
+            if self.history_local() {
+                return self.status(if self.history_shorts() { "No Shorts." } else { "Nothing here." });
+            }
             if let Some(p) = self.placeholder(&self.yt_history, "Nothing here.", Rows::Videos) {
                 return p;
             }
@@ -686,7 +744,7 @@ impl GpuTube {
             }
         }
         if partial.is_empty() {
-            return self.video_list("history", &videos, Some(0), cx);
+            return self.render_history_list(&videos, Some(0), cx);
         }
         let label = |text: &'static str| div().px_3().pt_3().pb_1().text_xs().text_color(themed(MUTED)).child(text);
         let queue: Arc<[Video]> = partial.into();
@@ -715,7 +773,7 @@ impl GpuTube {
             .child(rows)
             .child(div().pt_2().child(divider("split-continue", Split::Continue, cx)))
             .child(label("HISTORY"))
-            .child(div().flex().flex_col().flex_1().min_h_0().child(self.video_list("history", &videos, Some(offset), cx)))
+            .child(div().flex().flex_col().flex_1().min_h_0().child(self.render_history_list(&videos, Some(offset), cx)))
             .into_any_element()
     }
 

@@ -6,7 +6,8 @@ pub(crate) type Toggle = (&'static str, &'static str, fn(&mut Settings) -> &mut 
 pub(crate) const TOGGLES: &[Toggle] = &[
     ("Subscriptions", "Your subscribed channels", |s| &mut s.subscriptions),
     ("Playlists", "Watch later, Liked and your playlists", |s| &mut s.playlists),
-    ("History", "What you watched, here and on YouTube", |s| &mut s.history),
+    ("History", "What you watched, on YouTube or this device", |s| &mut s.history),
+    ("Local history", "Use the history saved on this device instead of your YouTube history", |s| &mut s.history_local),
     ("Tab counters", "Counts next to the Subscriptions, Playlists and History tabs", |s| &mut s.tab_counts),
     ("Recommendations", "Your YouTube home feed under the player", |s| &mut s.recommendations),
     ("Chapters", "Chapters tab under the player, for videos that have them", |s| &mut s.chapters),
@@ -37,7 +38,7 @@ pub(crate) const PLAYER_TOGGLES: [Toggle; 8] = [
 pub(crate) const ACCOUNT_ONLY: [&str; 9] = [
     "Subscriptions",
     "Playlists",
-    "History",
+    "Local history",
     "Watch later tab",
     "Subscribe",
     "Save to playlist",

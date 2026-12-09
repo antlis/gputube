@@ -250,6 +250,15 @@ impl GpuTube {
                     cx.notify();
                     return;
                 }
+                // The retry did not load either: the video is gone (private, removed, or a live
+                // stream that ended). Hide the black mpv window and keep the thumbnail on screen.
+                // Wait for the retry itself: mpv still says idle until the new load starts.
+                if self.load_started.elapsed() > STALL {
+                    self.notice = Some("Can't play this video — it may have been removed, made private, or its live stream ended.".into());
+                    self.player.stop();
+                    cx.notify();
+                    return;
+                }
             }
             // Also retry on mpv error (e.g. HTTP 403 on stale cached URLs).
             if let (Some(_), Some(video), None, false) = (
@@ -349,11 +358,10 @@ impl GpuTube {
         cx.notify();
     }
 
-    /// The refresh button: reload the tab and restart the video at the same spot. mpv can keep
-    /// running with only audio or a stuck picture; a fresh load gets it back without a restart.
-    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.load_tab(cx);
-        if self.casting.is_some() || !self.player.alive() {
+    /// The player's refresh button: restart the video at the same spot. mpv can keep running
+    /// with only audio or a stuck picture; a fresh load gets it back without a restart.
+    pub(crate) fn refresh_video(&mut self, cx: &mut Context<Self>) {
+        if self.casting.is_some() {
             return;
         }
         let Some(video) = self.current.clone() else { return };

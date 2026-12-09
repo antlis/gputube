@@ -386,6 +386,10 @@ impl GpuTube {
             }
             return;
         };
+        if self.tab == Tab::History {
+            self.history_list.scroll_to_reveal_item(self.history_row_index(ix));
+            return;
+        }
         let (top, visible) = scroll_window(&self.vim_scroll, row_h, f32::from(window.viewport_size().height) - 160.);
         if ix < top {
             self.vim_scroll.scroll_to_item(ix, ScrollStrategy::Top);
@@ -416,7 +420,7 @@ impl GpuTube {
                 let b = self.browser_ref(self.tab);
                 format!("{:?}-{:?}-{:?}", self.tab, b.open.as_ref().map(|g| &g.id), b.view)
             }
-            Tab::History => format!("History-{}", self.history_shorts()),
+            Tab::History => format!("History-{}-{}", self.history_shorts(), self.history_local()),
             tab => format!("{tab:?}"),
         }
     }

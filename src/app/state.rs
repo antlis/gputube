@@ -22,6 +22,31 @@ pub(crate) enum Split {
 /// Comments fetched per page: the first fetch, and each "Load more".
 pub(crate) const COMMENTS_PAGE: usize = 40;
 
+/// History entries fetched per page: the first fetch, and each time the list nears its bottom.
+pub(crate) const HISTORY_PAGE: usize = 150;
+
+/// A row of the History list: a watched-day heading, or a video (index into the filtered list).
+#[derive(Clone)]
+pub(crate) enum HistoryRow {
+    Day(String),
+    Video(usize),
+}
+
+/// The History list with a heading before each new watched day. A page that starts mid-day has
+/// no heading of its own, so its entries stay under the day they continue.
+pub(crate) fn history_rows(videos: &[Video]) -> Vec<HistoryRow> {
+    let mut rows = Vec::with_capacity(videos.len() + 8);
+    let mut day: Option<&str> = None;
+    for (i, video) in videos.iter().enumerate() {
+        if let Some(watched) = video.watched.as_deref() && day != Some(watched) {
+            rows.push(HistoryRow::Day(watched.to_string()));
+            day = Some(watched);
+        }
+        rows.push(HistoryRow::Video(i));
+    }
+    rows
+}
+
 /// The "New uploads" pseudo-channel at the top of Subscriptions.
 pub(crate) const FEED_ID: &str = "feed";
 
@@ -88,8 +113,9 @@ impl Browser {
     }
 }
 
-/// Entries streamed by a background yt-dlp run, plus its result once finished.
-pub(crate) type Inbox<T> = Arc<Mutex<(Vec<T>, Option<Result<(), String>>)>>;
+/// Entries streamed by a background yt-dlp run, plus its result once finished (`R` is extra
+/// data the fetch wants back, like a continuation token; `()` when there is none).
+pub(crate) type Inbox<T, R = ()> = Arc<Mutex<(Vec<T>, Option<Result<R, String>>)>>;
 
 /// The video is playing on a receiver that speaks the remote API: the app's controls drive it.
 pub(crate) struct Casting {
@@ -266,5 +292,50 @@ mod tests {
         let yt_dlp = "The provided YouTube account cookies are no longer valid";
         assert!(looks_like_login_error(yt_dlp));
         assert_eq!(session_hint(yt_dlp.to_string()), SIGNED_OUT);
+    }
+
+    #[test]
+    fn history_rows_without_days_are_plain_rows() {
+        let video = |id: &str| Video {
+            id: id.into(),
+            title: id.into(),
+            channel: None,
+            channel_url: None,
+            duration: None,
+            short: false,
+            views: None,
+            watched: None,
+            live: false,
+        };
+        let videos = [video("a"), video("b")];
+        let rows = history_rows(&videos);
+        assert!(matches!(rows[0], HistoryRow::Video(0)));
+        assert!(matches!(rows[1], HistoryRow::Video(1)));
+        assert_eq!(rows.len(), 2);
+    }
+
+    #[test]
+    fn history_rows_put_one_heading_before_each_day() {
+        let video = |id: &str, watched: Option<&str>| Video {
+            id: id.into(),
+            title: id.into(),
+            channel: None,
+            channel_url: None,
+            duration: None,
+            short: false,
+            views: None,
+            watched: watched.map(String::from),
+            live: false,
+        };
+        let videos = [video("a", Some("Dec 5")), video("b", Some("Dec 5")), video("c", Some("Dec 4")), video("d", None), video("e", None)];
+        let rows = history_rows(&videos);
+        assert!(matches!(&rows[0], HistoryRow::Day(d) if d == "Dec 5"));
+        assert!(matches!(rows[1], HistoryRow::Video(0)));
+        assert!(matches!(rows[2], HistoryRow::Video(1)));
+        assert!(matches!(&rows[3], HistoryRow::Day(d) if d == "Dec 4"));
+        assert!(matches!(rows[4], HistoryRow::Video(2)));
+        assert!(matches!(rows[5], HistoryRow::Video(3)));
+        assert!(matches!(rows[6], HistoryRow::Video(4)));
+        assert_eq!(rows.len(), 7);
     }
 }

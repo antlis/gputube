@@ -379,7 +379,7 @@ impl GpuTube {
         self.subs.open = None;
         self.playlists.open = None;
         self.tab = match self.tab {
-            Tab::Playlists | Tab::History => Tab::Subscriptions,
+            Tab::Playlists => Tab::Subscriptions,
             t => t,
         };
         // The logged-out home, so the left list is ready behind the connect screen.
@@ -449,6 +449,30 @@ impl GpuTube {
         self.import_path.clear();
         self.import_msg = Some((true, format!("YouTube cookies imported to {}", dest.display())));
         cx.notify();
+    }
+
+    /// Fetch a video's upload date once, when its row is first shown.
+    pub(crate) fn ensure_posted(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.cfg.has_auth() || self.posted.contains_key(&id) || !self.posted_asked.insert(id.clone()) {
+            return;
+        }
+        let (cfg, account) = (self.cfg.clone(), self.account.clone());
+        let vid = id.clone();
+        let task = blocking::unblock(move || match account {
+            Some(a) => a.published(&vid),
+            None => account::with_shared(&cfg, |a| a.published(&vid)),
+        });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            this.update(cx, |this, cx| {
+                let Ok(date) = res else { return };
+                this.posted.insert(id, date);
+                store::save_data("posted", &this.posted);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Fetch whether the current video is liked and its channel subscribed.

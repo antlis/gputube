@@ -219,11 +219,15 @@ impl GpuTube {
                     .when(self.settings.volume_control, |d| d.child(self.volume_bar(cx)))
             ))
             // Second row: what you can do with this video.
-            .when(self.account_buttons() || self.cast_available() || self.cc_under_player() || self.settings.share_button || self.settings.share_time_button || self.settings.browser_button || self.settings.download_button || self.settings.history_buttons, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child({
+                        let ready = self.casting.is_none() && self.state.is_some();
+                        icon_button("video-refresh", "refresh", "Reload the video at the same position", ready)
+                            .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.refresh_video(cx)))
+                    })
                             .when(self.settings.history_buttons, |d| {
                                 let (back, next) = self.nav_targets();
                                 let idle = self.casting.is_none();
@@ -292,7 +296,6 @@ impl GpuTube {
                                 )
                             })
                 )
-            })
     }
 
     /// Mute button and a ten-step volume bar (click a step to set the volume).

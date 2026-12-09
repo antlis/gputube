@@ -25,7 +25,7 @@ pub struct Video {
     /// View count, when the listing has it (search and playlists do; channel tabs and feeds don't).
     #[serde(default)]
     pub views: Option<u64>,
-    /// When it was watched ("Today", "Saturday", …) — only on YouTube history entries.
+    /// When it was watched ("Dec 5") — only on YouTube history entries.
     #[serde(default)]
     pub watched: Option<String>,
     /// A live stream that is on now (`views` then counts the people watching).
@@ -625,21 +625,32 @@ pub fn auth_probe(cfg: &Config) -> Result<(), String> {
 
 /// YouTube's watch history, newest first, with the day of each entry. Asked of YouTube
 /// directly: yt-dlp's `:ythistory` leaves out Shorts and some recent entries. Falls back to
-/// yt-dlp when the account can't be reached that way.
-pub fn history(cfg: &Config, account: Option<Arc<Account>>, on: &mut dyn FnMut(Video)) -> Result<(), String> {
-    let list = match account {
-        Some(a) => a.history(150),
-        None => crate::backend::account::with_shared(cfg, |a| a.history(150)),
+/// yt-dlp when the account can't be reached that way. The returned token fetches the next page;
+/// the yt-dlp fallback has none.
+pub fn history(cfg: &Config, account: Option<Arc<Account>>, limit: usize, on: &mut dyn FnMut(Video)) -> Result<Option<String>, String> {
+    let page = match account {
+        Some(a) => a.history(limit),
+        None => crate::backend::account::with_shared(cfg, |a| a.history(limit)),
     };
-    match list {
-        Ok(list) if !list.is_empty() => {
-            list.into_iter().for_each(on);
-            Ok(())
+    match page {
+        Ok(page) if !page.videos.is_empty() => {
+            page.videos.into_iter().for_each(on);
+            Ok(page.next)
         }
         // yt-dlp would fail on the same login, only less clearly.
         Err(e) if e == crate::backend::account::SIGNED_OUT => Err(e),
-        _ => videos(cfg, ":ythistory", 150, on),
+        _ => videos(cfg, ":ythistory", limit, on).map(|_| None),
     }
+}
+
+/// The history page after `token` (only the InnerTube path has pages).
+pub fn history_more(cfg: &Config, account: Option<Arc<Account>>, token: &str, limit: usize, on: &mut dyn FnMut(Video)) -> Result<Option<String>, String> {
+    let page = match account {
+        Some(a) => a.history_more(token, limit),
+        None => crate::backend::account::with_shared(cfg, |a| a.history_more(token, limit)),
+    }?;
+    page.videos.into_iter().for_each(on);
+    Ok(page.next)
 }
 
 pub fn recommendations(cfg: &Config, on: &mut dyn FnMut(Video)) -> Result<(), String> {

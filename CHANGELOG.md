@@ -4,12 +4,28 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
-## 0.52.4 - 2026-12-02
+## 0.53.0 - 2026-12-09
+
+### Added
+- History works without signing in: the tab shows what was watched on this device. Signed in,
+  Settings → SHOW → Local history switches between YouTube history and this device's.
+- History shows the actual day each video was watched, with a heading per day, and the video's
+  upload date. Scrolling to the bottom loads older pages.
+- Settings can hide the counts next to the Subscriptions, Playlists and History tabs.
+- The player's refresh button reloads the current video where it was; the list's refresh reloads
+  the list.
+
+### Changed
+- Subscriptions, Playlists and History counts come from the saved lists as soon as the app starts,
+  instead of appearing only after a tab is opened.
 
 ### Fixed
 - The Subscriptions list shows every subscription again. YouTube's "A-Z" channel order now answers
   with a random slice of the list and pages no further, so the app asks for its other order
   ("Most relevant"), which returns the whole list in one answer.
+- History no longer keeps stale "Today"/"Yesterday" headings on this device's entries.
+- A video that fails to load after a retry stops the player and says it may have been removed,
+  made private, or its live stream ended, instead of leaving a black window.
 
 ## 0.52.3 - 2026-12-02
 

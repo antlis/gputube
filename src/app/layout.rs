@@ -116,8 +116,11 @@ impl GpuTube {
     pub(crate) fn tab_list(&self) -> Vec<Tab> {
         let st = &self.settings;
         if !self.cfg.has_auth() {
-            // No account tabs: the anonymous home (Subscriptions), Downloads and Settings.
+            // No account tabs: the anonymous home (Subscriptions), local History, Downloads and Settings.
             let mut tabs = vec![Tab::Subscriptions];
+            if st.history {
+                tabs.push(Tab::History);
+            }
             tabs.extend(self.downloads_on().then_some(Tab::Downloads));
             tabs.push(Tab::Settings);
             return tabs;

@@ -6,8 +6,8 @@ use crate::platform::embed::Embed;
 use gpui::{
     Animation, AnimationExt, HighlightStyle, Pixels, AnyElement, ClipboardItem, Context, CursorStyle, ElementId, FocusHandle, Hsla, KeyDownEvent, MouseButton,
     MouseMoveEvent, ObjectFit, SharedString, Stateful, Task,
-    Transformation, Window, canvas, div, img, prelude::*, px, radians, relative, rgb, svg,
-    uniform_list, ScrollStrategy, UniformListScrollHandle, Bounds as GBounds, Pixels as GPixels,
+    Transformation, Window, canvas, div, img, list, prelude::*, px, radians, relative, rgb, svg,
+    uniform_list, ListAlignment, ListState, ScrollStrategy, UniformListScrollHandle, Bounds as GBounds, Pixels as GPixels,
 };
 use crate::backend::player::Player;
 use serde::{Serialize, de::DeserializeOwned};
@@ -61,6 +61,12 @@ pub(crate) struct GpuTube {
     pub(crate) tab: Tab,
     pub(crate) subs: Browser,
     pub(crate) yt_history: Load<Video>,
+    /// YouTube's token for the history page after the one on screen; None when there is none.
+    pub(crate) yt_history_next: Option<String>,
+    /// Video id → the day it was posted ("Dec 6, 2026"), fetched one watch page at a time.
+    pub(crate) posted: HashMap<String, String>,
+    /// Videos whose upload date was already asked for (asked once per session, even on failure).
+    pub(crate) posted_asked: HashSet<String>,
     /// When YouTube's history was last asked for in this session (the startup list is the one
     /// saved last time).
     pub(crate) yt_history_asked: Option<Instant>,
@@ -114,6 +120,8 @@ pub(crate) struct GpuTube {
     pub(crate) vim_cursor: usize,
     pub(crate) vim_list: String,
     pub(crate) vim_scroll: UniformListScrollHandle,
+    /// History's mixed rows (day headings and videos), which are not all the same height.
+    pub(crate) history_list: ListState,
     /// Chapters list scroll, and the chapter it last scrolled to.
     pub(crate) chapters_scroll: UniformListScrollHandle,
     pub(crate) chapter_shown: Option<usize>,
@@ -407,6 +415,9 @@ impl GpuTube {
             tab,
             subs: Browser::new(),
             yt_history: Load::Idle,
+            yt_history_next: None,
+            posted: store::load_data::<HashMap<String, String>>("posted").unwrap_or_default(),
+            posted_asked: HashSet::new(),
             yt_history_asked: None,
             playlists: Browser::new(),
             recs: Load::Idle,
@@ -489,6 +500,7 @@ impl GpuTube {
             vim_cursor: 0,
             vim_list: String::new(),
             vim_scroll: UniformListScrollHandle::new(),
+            history_list: ListState::new(0, ListAlignment::Top, px(600.)),
             chapters_scroll: UniformListScrollHandle::new(),
             chapter_shown: None,
             vim_g: false,
@@ -561,19 +573,29 @@ impl GpuTube {
             .ok();
         })
         .detach();
+        // Cached lists, so the sidebar counts show before a tab has been opened (opening one
+        // refreshes them).
+        if app.cfg.has_auth() {
+            if let Some(groups) = store::load_list("subs") {
+                app.subs.groups = Load::Ready(groups);
+            }
+            if let Some(groups) = store::load_list("playlists") {
+                app.playlists.groups = Load::Ready(groups);
+            }
+            // Cached YouTube history (no network) so watched videos are dimmed from the start;
+            // the History tab refreshes it. Loaded before the tab so a failed refresh keeps it.
+            if app.settings.history {
+                if let Some(items) = store::load_list("history") {
+                    app.yt_history = Load::Ready(items);
+                }
+            }
+        }
         app.load_tab(cx);
         if app.settings.subscriptions && app.cfg.has_auth() && !matches!(app.feed, Load::Loading(_)) {
             app.fetch(cx, "feed", |s| &mut s.feed, Some("feed".into()), |cfg, on| yt::feed(cfg, on));
         }
         if app.settings.recommendations {
             app.load_recs(cx);
-        }
-        // Cached YouTube history (no network) so watched videos are dimmed from the start;
-        // the History tab refreshes it. Account-derived, so not while logged out.
-        if app.settings.history && app.cfg.has_auth() {
-            if let Some(items) = store::load_list("history") {
-                app.yt_history = Load::Ready(items);
-            }
         }
         if app.current.is_none() && app.settings.history && app.cfg.has_auth() {
             // No local history yet: fall back to YouTube's own history for "last watched".

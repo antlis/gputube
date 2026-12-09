@@ -170,6 +170,13 @@ fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     crate::platform::fs::private_file().write(true).create_new(true).open(path)?.write_all(text.as_bytes())
 }
 
+/// One request's worth of the watch history, and where the next request should continue.
+pub struct HistoryPage {
+    pub videos: Vec<Video>,
+    /// YouTube's continuation token for the page after `videos`; None at the end.
+    pub next: Option<String>,
+}
+
 /// The signed-in account as far as YouTube's guide endpoint shows it: handle like
 /// "@username", and the avatar the guide draws next to it.
 #[derive(Clone, Debug, Default)]
@@ -371,30 +378,43 @@ impl Account {
         })
     }
 
-    /// The watch history, newest first, each entry with its day ("Today", "Saturday", …) in
-    /// `watched`. Shorts are in it too (`short`). Follows the continuation pages until `limit`
-    /// entries are there; a video watched on several days is listed once, at its latest.
-    pub fn history(&self, limit: usize) -> Result<Vec<Video>, String> {
+    /// The video's upload date, as the watch page words it ("Dec 6, 2026").
+    pub fn published(&self, video_id: &str) -> Result<String, String> {
+        let next = self.watch_page(video_id)?;
+        primary_date(&next).ok_or_else(|| "no upload date".to_string())
+    }
+
+    /// The watch history's first page, newest first, each entry with its day ("Dec 5") in
+    /// `watched`. Shorts are in it too (`short`). A video watched on several
+    /// days is listed once, at its latest.
+    pub fn history(&self, limit: usize) -> Result<HistoryPage, String> {
+        let resp = self.post("browse", json!({ "browseId": "FEhistory" }))?;
+        self.history_pages(resp, limit)
+    }
+
+    /// The history page after one already read, continuing from its `next` token.
+    pub fn history_more(&self, token: &str, limit: usize) -> Result<HistoryPage, String> {
+        let resp = self.post("browse", json!({ "continuation": token }))?;
+        self.history_pages(resp, limit)
+    }
+
+    fn history_pages(&self, mut resp: Value, limit: usize) -> Result<HistoryPage, String> {
         let mut out: Vec<Video> = Vec::new();
-        let mut day = String::new();
-        let mut resp = self.post("browse", json!({ "browseId": "FEhistory" }))?;
-        for _ in 0..8 {
-            collect_history(&resp, &mut day, &mut out);
-            let mut token = None;
-            walk(&resp, &mut |key, v| {
-                if key == "continuationCommand" && token.is_none() {
-                    token = v["token"].as_str().map(String::from);
-                }
-            });
-            match token {
-                Some(token) if out.len() < limit => resp = self.post("browse", json!({ "continuation": token }))?,
-                _ => break,
-            }
-        }
         let mut seen = std::collections::HashSet::new();
-        out.retain(|v| seen.insert(v.id.clone()));
-        out.truncate(limit);
-        Ok(out)
+        let mut day = String::new();
+        // 200 pages is a guard, not a limit: `limit` stops after the page that reaches it. The
+        // whole page is kept, since the next token skips past every entry on it.
+        let mut next = continuation_token(&resp);
+        for _ in 0..200 {
+            collect_history(&resp, &mut day, &mut out);
+            out.retain(|v| seen.insert(v.id.clone()));
+            next = continuation_token(&resp);
+            if out.len() >= limit || next.is_none() {
+                return Ok(HistoryPage { videos: out, next });
+            }
+            resp = self.post("browse", json!({ "continuation": next.as_deref() }))?;
+        }
+        Ok(HistoryPage { videos: out, next })
     }
 
     /// Your playlists (the "Playlists" page of the library), without Watch later and Liked videos,
@@ -743,14 +763,14 @@ fn renderer_text(v: &Value) -> Option<String> {
     v.get("simpleText").and_then(Value::as_str).map(String::from).or_else(|| v["runs"][0]["text"].as_str().map(String::from))
 }
 
-/// The videos of a history page in order, each tagged with its section's day. A page continues
-/// the previous one's last day when its first section has no header.
+/// The videos of a history page in order, each tagged with its section's actual date. A page
+/// continues the previous one's last day when its first section has no header.
 fn collect_history(v: &Value, day: &mut String, out: &mut Vec<Video>) {
     match v {
         Value::Object(m) => match m.get("itemSectionRenderer") {
             Some(section) => {
                 if let Some(title) = section["header"]["itemSectionHeaderRenderer"].get("title").and_then(renderer_text) {
-                    *day = title;
+                    *day = watched_day(&title);
                 }
                 walk(section, &mut |key, v| match key {
                     "lockupViewModel" => out.extend(history_video(v, day)),
@@ -763,6 +783,94 @@ fn collect_history(v: &Value, day: &mut String, out: &mut Vec<Video>) {
         Value::Array(a) => a.iter().for_each(|v| collect_history(v, day, out)),
         _ => {}
     }
+}
+
+/// YouTube groups history under "Today", "Yesterday" and weekday names for the last week; older
+/// groups are already dates ("Nov 30"). Turn the relative ones into the date they stand for.
+pub(crate) fn watched_day(label: &str) -> String {
+    let label = label.trim();
+    let relative = label.eq_ignore_ascii_case("today") || label.eq_ignore_ascii_case("yesterday") || weekday_index(label).is_some();
+    if relative { watched_day_at(label, local_today()) } else { label.to_string() }
+}
+
+fn watched_day_at(label: &str, today: (i32, u32, u32)) -> String {
+    let label = label.trim();
+    let days = days_from_civil(today.0, today.1, today.2);
+    if label.eq_ignore_ascii_case("today") {
+        return fmt_day(today);
+    }
+    if label.eq_ignore_ascii_case("yesterday") {
+        return fmt_day(civil_from_days(days - 1));
+    }
+    if let Some(weekday) = weekday_index(label) {
+        let today_weekday = (days + 4).rem_euclid(7);
+        let mut back = (today_weekday - weekday).rem_euclid(7);
+        if back == 0 {
+            back = 7;
+        }
+        return fmt_day(civil_from_days(days - back));
+    }
+    label.to_string()
+}
+
+/// Sunday = 0, ... Saturday = 6; full names and their three-letter forms.
+fn weekday_index(label: &str) -> Option<i64> {
+    const DAYS: [&str; 7] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+    let lower = label.trim().to_ascii_lowercase();
+    DAYS.iter().position(|d| lower == *d || (lower.len() == 3 && d.starts_with(lower.as_str()))).map(|i| i as i64)
+}
+
+fn fmt_day((_, month, day): (i32, u32, u32)) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    format!("{} {}", MONTHS[(month - 1) as usize], day)
+}
+
+/// Days since 1970-01-01 (Howard Hinnant's civil-from-days algorithm).
+fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y } as i64;
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m as i64 + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn civil_from_days(z: i64) -> (i32, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    ((if m <= 2 { y + 1 } else { y }) as i32, m as u32, d as u32)
+}
+
+#[cfg(unix)]
+fn local_today() -> (i32, u32, u32) {
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        (tm.tm_year + 1900, (tm.tm_mon + 1) as u32, tm.tm_mday as u32)
+    }
+}
+
+#[cfg(windows)]
+fn local_today() -> (i32, u32, u32) {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    let mut t: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { GetLocalTime(&mut t) };
+    (t.wYear as i32, t.wMonth as u32, t.wDay as u32)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn local_today() -> (i32, u32, u32) {
+    civil_from_days(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400) as i64)
 }
 
 fn history_video(v: &Value, day: &str) -> Option<Video> {
@@ -1005,6 +1113,17 @@ fn refusal(resp: &Value) -> String {
     }
 }
 
+/// A watch page's upload date ("Dec 6, 2026"); live streams may say "Streamed live on …".
+fn primary_date(page: &Value) -> Option<String> {
+    let mut date = None;
+    walk(page, &mut |key, v| {
+        if key == "videoPrimaryInfoRenderer" && date.is_none() {
+            date = v.get("dateText").and_then(renderer_text);
+        }
+    });
+    date.filter(|d| !d.is_empty())
+}
+
 fn walk(v: &Value, f: &mut impl FnMut(&str, &Value)) {
     match v {
         Value::Object(m) => m.iter().for_each(|(k, v)| {
@@ -1104,6 +1223,31 @@ fn export_browser_cookies(browser: &str) -> Result<(String, String), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_days_become_actual_dates() {
+        let monday = (2026, 12, 7);
+        assert_eq!(watched_day_at("Today", monday), "Dec 7");
+        assert_eq!(watched_day_at("Yesterday", monday), "Dec 6");
+        assert_eq!(watched_day_at("Saturday", monday), "Dec 5");
+        assert_eq!(watched_day_at("Tuesday", monday), "Dec 1");
+        // The same weekday means the one a week before.
+        assert_eq!(watched_day_at("Monday", monday), "Nov 30");
+        // Older groups are already dates and stay as they are.
+        assert_eq!(watched_day_at("Nov 30", monday), "Nov 30");
+        assert_eq!(watched_day_at("", monday), "");
+        // Across New Year.
+        assert_eq!(watched_day_at("Yesterday", (2027, 1, 1)), "Dec 31");
+    }
+
+    #[test]
+    fn the_watch_page_has_the_upload_date() {
+        let simple = json!({ "contents": { "videoPrimaryInfoRenderer": { "dateText": { "simpleText": "Dec 6, 2026" } } } });
+        assert_eq!(primary_date(&simple).as_deref(), Some("Dec 6, 2026"));
+        let runs = json!({ "videoPrimaryInfoRenderer": { "dateText": { "runs": [{ "text": "Streamed live on Dec 6, 2026" }] } } });
+        assert_eq!(primary_date(&runs).as_deref(), Some("Streamed live on Dec 6, 2026"));
+        assert_eq!(primary_date(&json!({})), None);
+    }
 
     #[test]
     fn a_signed_out_answer_is_recognised() {
