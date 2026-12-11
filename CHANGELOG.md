@@ -4,6 +4,13 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## 0.53.1 - 2026-12-11
+
+### Fixed
+- Windows: the video and its controls show in the player again. mpv drew into a child window that
+  GPUI's DirectComposition surface always covered, so only the thumbnail and sound were there; it
+  now draws into an owned window kept over the player pane, and the mouse reaches it again.
+
 ## 0.53.0 - 2026-12-09
 
 ### Added

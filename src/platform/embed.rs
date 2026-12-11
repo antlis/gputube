@@ -1,6 +1,7 @@
 //! X11 child window inside gputube's own window that mpv renders into (`mpv --wid`).
 //! gpui doesn't expose its X11 window id, so we find it via the WM's _NET_CLIENT_LIST + _NET_WM_PID.
-//! On Windows mpv draws into a child HWND of gpui's window (`mpv --wid`).
+//! On Windows mpv draws into an owned popup window over gpui's window (`mpv --wid`); a child HWND
+//! would be covered by gpui's DirectComposition surface.
 
 #[cfg(target_os = "linux")]
 use x11rb::connection::Connection;
@@ -13,13 +14,19 @@ use x11rb::rust_connection::RustConnection;
 
 #[cfg(windows)]
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+    Graphics::{
+        Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND},
+        Gdi::ClientToScreen,
+    },
     System::LibraryLoader::GetModuleHandleW,
     UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOP, RegisterClassExW, SetWindowPos,
-        ShowWindow, WNDCLASSEXW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE,
-        WM_ERASEBKGND, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindow, RegisterClassExW, SetWindowPos,
+        ShowWindow, GW_CHILD, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SWP_SHOWWINDOW, WM_ERASEBKGND, WM_NCDESTROY, WM_WINDOWPOSCHANGED, WNDCLASSEXW,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
     },
+    UI::Input::KeyboardAndMouse::EnableWindow,
 };
 
 #[cfg(target_os = "linux")]
@@ -61,7 +68,8 @@ impl X11Video {
         .check()
         .map_err(|e| eprintln!("gputube: creating video window failed: {e}"))
         .ok()?;
-        Some(Self { conn, child, mapped: false, wanted: false, collapsed: false, rect: (0, 0, 16, 9) })
+        // collapsed=true: the real size arrives with the first place(); don't show a 16x9 stub.
+        Some(Self { conn, child, mapped: false, wanted: false, collapsed: true, rect: (0, 0, 16, 9) })
     }
 
     fn id(&self) -> u32 {
@@ -71,17 +79,17 @@ impl X11Video {
     /// Position in device pixels relative to gputube's window.
     fn place(&mut self, x: i32, y: i32, w: u32, h: u32) {
         let collapsed = w < 40 || h < 40;
+        // Size and position first, so the window is never shown at its 16x9 stub.
+        if !collapsed && self.rect != (x, y, w, h) {
+            self.rect = (x, y, w, h);
+            let aux = ConfigureWindowAux::new().x(x).y(y).width(w).height(h);
+            let _ = self.conn.configure_window(self.child, &aux);
+            let _ = self.conn.flush();
+        }
         if collapsed != self.collapsed {
             self.collapsed = collapsed;
             self.apply();
         }
-        if self.rect == (x, y, w, h) || collapsed {
-            return;
-        }
-        self.rect = (x, y, w, h);
-        let aux = ConfigureWindowAux::new().x(x).y(y).width(w).height(h);
-        let _ = self.conn.configure_window(self.child, &aux);
-        let _ = self.conn.flush();
     }
 
     /// Where the video area starts, in device pixels relative to the app's window.
@@ -126,23 +134,80 @@ const VIDEO_CLASS: &[u16] = &[71, 80, 85, 84, 117, 98, 101, 86, 105, 100, 101, 1
 static PARENT_HWND: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 #[cfg(windows)]
 static CLASS_OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+/// The video popup, and where it sits in the app's client area, for the window-move hook.
+#[cfg(windows)]
+static POPUP_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(windows)]
+static POPUP_X: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+#[cfg(windows)]
+static POPUP_Y: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 #[cfg(windows)]
 unsafe extern "system" fn video_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_ERASEBKGND {
         1
     } else {
-        DefWindowProcW(hwnd, msg, wparam, lparam)
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
 }
 
-/// A Win32 child window over the player pane; mpv draws into it through `--wid`.
+#[cfg(windows)]
+type SubclassProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM, usize, usize) -> LRESULT;
+
+#[cfg(windows)]
+#[link(name = "comctl32")]
+unsafe extern "system" {
+    fn SetWindowSubclass(hwnd: HWND, proc: SubclassProc, id: usize, data: usize) -> i32;
+    fn RemoveWindowSubclass(hwnd: HWND, proc: SubclassProc, id: usize) -> i32;
+    fn DefSubclassProc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT;
+}
+
+/// Keeps the popup glued to the app's client area when the window is moved or resized.
+#[cfg(windows)]
+unsafe extern "system" fn parent_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _data: usize,
+) -> LRESULT {
+    use std::sync::atomic::Ordering::Relaxed;
+    match msg {
+        WM_WINDOWPOSCHANGED => {
+            let popup = POPUP_HWND.load(Relaxed);
+            if popup != 0 {
+                let mut pt = POINT { x: POPUP_X.load(Relaxed), y: POPUP_Y.load(Relaxed) };
+                // No z-order change: ownership keeps the popup right above the app window.
+                unsafe {
+                    let _ = ClientToScreen(hwnd, &mut pt);
+                    SetWindowPos(popup as HWND, std::ptr::null_mut(), pt.x, pt.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+            }
+        }
+        WM_NCDESTROY => {
+            unsafe {
+                RemoveWindowSubclass(hwnd, parent_proc, id);
+            }
+            POPUP_HWND.store(0, Relaxed);
+        }
+        _ => {}
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+/// A borderless window over the player pane; mpv draws into it through `--wid`.
+/// It is an owned popup (not a WS_CHILD) so gpui's DXGI swapchain on the parent
+/// window cannot cover it.
 #[cfg(windows)]
 pub struct Win32Video {
+    parent: usize,
     child: usize,
     shown: bool,
     wanted: bool,
     collapsed: bool,
+    /// mpv's window inside the popup, once it exists; enabled so it gets mouse input.
+    mpv_child: usize,
     rect: (i32, i32, u32, u32),
 }
 
@@ -167,10 +232,10 @@ impl Win32Video {
         }
         let child = unsafe {
             CreateWindowExW(
-                0,
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 VIDEO_CLASS.as_ptr(),
                 std::ptr::null(),
-                WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+                WS_POPUP,
                 0,
                 0,
                 16,
@@ -184,7 +249,29 @@ impl Win32Video {
         if child.is_null() {
             return None;
         }
-        Some(Self { child: child as usize, shown: false, wanted: false, collapsed: false, rect: (0, 0, 16, 9) })
+        POPUP_HWND.store(child as usize, std::sync::atomic::Ordering::Relaxed);
+        // Best effort: without the hook the video only re-aligns on the next layout pass.
+        unsafe {
+            SetWindowSubclass(parent as HWND, parent_proc, 1, 0);
+            // Windows 11 rounds top-level corners; the video has to reach the pane's corners.
+            let round: i32 = DWMWCP_DONOTROUND;
+            DwmSetWindowAttribute(
+                child,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                &round as *const i32 as *const core::ffi::c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+        // collapsed=true: the real size arrives with the first place(); don't show a 16x9 stub.
+        Some(Self {
+            parent,
+            child: child as usize,
+            shown: false,
+            wanted: false,
+            collapsed: true,
+            mpv_child: 0,
+            rect: (0, 0, 16, 9),
+        })
     }
 
     fn hwnd(&self) -> HWND {
@@ -198,17 +285,31 @@ impl Win32Video {
     }
 
     fn place(&mut self, x: i32, y: i32, w: u32, h: u32) {
+        unsafe {
+            // mpv creates its --wid child disabled, so it gets no mouse input (hover, clicks).
+            // It may also recreate it on a video output change, hence the handle check.
+            let child = GetWindow(self.hwnd(), GW_CHILD) as usize;
+            if child != 0 && child != self.mpv_child {
+                EnableWindow(child as HWND, 1);
+                self.mpv_child = child;
+            }
+        }
         let collapsed = w < 40 || h < 40;
+        // Size and position first, so the window is never shown at its 16x9 stub.
+        if !collapsed && self.rect != (x, y, w, h) {
+            self.rect = (x, y, w, h);
+            let mut pt = POINT { x, y };
+            unsafe {
+                // place() gives client coords; the owned popup needs screen coords.
+                let _ = ClientToScreen(self.parent as HWND, &mut pt);
+                SetWindowPos(self.hwnd(), std::ptr::null_mut(), pt.x, pt.y, w as i32, h as i32, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            POPUP_X.store(x, std::sync::atomic::Ordering::Relaxed);
+            POPUP_Y.store(y, std::sync::atomic::Ordering::Relaxed);
+        }
         if collapsed != self.collapsed {
             self.collapsed = collapsed;
             self.apply();
-        }
-        if self.rect == (x, y, w, h) || collapsed {
-            return;
-        }
-        self.rect = (x, y, w, h);
-        unsafe {
-            SetWindowPos(self.hwnd(), HWND_TOP, x, y, w as i32, h as i32, SWP_NOACTIVATE);
         }
     }
 
@@ -224,7 +325,20 @@ impl Win32Video {
         }
         self.shown = show;
         unsafe {
-            ShowWindow(self.hwnd(), if show { SW_SHOWNA } else { SW_HIDE });
+            if show {
+                // Showing without touching z-order: ownership keeps it above the app, no higher.
+                SetWindowPos(
+                    self.hwnd(),
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            } else {
+                ShowWindow(self.hwnd(), SW_HIDE);
+            }
         }
     }
 
@@ -237,13 +351,15 @@ impl Win32Video {
 impl Drop for Win32Video {
     fn drop(&mut self) {
         unsafe {
+            RemoveWindowSubclass(self.parent as HWND, parent_proc, 1);
+            POPUP_HWND.store(0, std::sync::atomic::Ordering::Relaxed);
             DestroyWindow(self.hwnd());
         }
     }
 }
 
 /// Where the video goes: an X11 child window under Linux, a Wayland subsurface there when
-/// available, a Win32 child window on Windows, or mpv's own window elsewhere.
+/// available, an owned Win32 popup over the player pane on Windows, or mpv's own window elsewhere.
 pub enum Embed {
     #[cfg(target_os = "linux")]
     X11(X11Video),
