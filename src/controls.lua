@@ -318,6 +318,44 @@ for _, name in ipairs({ "pause", "volume", "mute", "fullscreen", "duration", "sp
 end
 mp.add_periodic_timer(0.25, function() if visible then render() end end)
 
+-- A seek fetches the new range before the picture moves, and playback waits when the cache runs
+-- dry: say so over the video, or a frozen frame with no OSD (osd-level=0) looks stuck. Shown
+-- after a moment, so the seeks that finish at once don't flash it.
+local status = mp.create_osd_overlay("ass-events")
+local status_shown, status_timer = false, nil
+
+local function status_clear()
+    if status_shown then
+        status_shown = false
+        status:remove()
+    end
+end
+
+local function status_show()
+    if not (mp.get_property_bool("seeking") or mp.get_property_bool("paused-for-cache")) then return end
+    local w, h = mp.get_osd_size()
+    if not w then return end
+    local text = mp.get_property_bool("seeking") and "Seeking…" or "Buffering…"
+    local u = math.max(1, h / 540)
+    status_shown = true
+    status.res_x, status.res_y = w, h
+    status.data = string.format("{\\an5\\pos(%d,%d)\\bord0\\shad1\\fs%d\\1c&HFFFFFF&}%s", i(w / 2), i(h / 2), i(22 * u), text)
+    status:update()
+end
+
+local function status_update()
+    if status_timer then status_timer:kill() end
+    status_timer = nil
+    if mp.get_property_bool("seeking") or mp.get_property_bool("paused-for-cache") then
+        status_timer = mp.add_timeout(0.3, status_show)
+    else
+        status_clear()
+    end
+end
+for _, name in ipairs({ "seeking", "paused-for-cache" }) do
+    mp.observe_property(name, "bool", status_update)
+end
+
 local function on_bar(x, y) return visible and layout() and inside(L.panel, x, y) end
 local function ask_app(what) mp.set_property("user-data/gputube/action", what) end
 

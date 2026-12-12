@@ -187,6 +187,12 @@ impl GpuTube {
             e.borrow().id()
         });
         self.casting = None;
+        // Another video: what failed for the last one says nothing about this one.
+        if self.current.as_ref().is_none_or(|c| c.id != video.id) {
+            self.stall_retried = None;
+            self.end_retried = None;
+        }
+        self.seek_target = None;
         let start = self.link_start.take().unwrap_or_else(|| self.history.position(&video.id));
         self.subs_pending = None;
         self.subs_wanted = self.settings.subtitles.then(|| video.id.clone());
@@ -231,7 +237,38 @@ impl GpuTube {
     /// another server; if that one doesn't move either, the notice says so.
     pub(crate) fn watch_stall(&mut self, state: Option<&player::State>, url: Option<&str>, cx: &mut Context<Self>) {
         const STALL: Duration = Duration::from_secs(10);
-        let moving = state.filter(|s| s.playing && !s.paused && !s.ended && !s.idle && Some(s.path.as_str()) == url);
+        // Ended before the video did: the stream link went stale (a seek hours in opens a new
+        // connection, which YouTube refuses with 403) or the server dropped it. Load it again,
+        // which looks the links up fresh, from where it stopped.
+        if let (Some(s), Some(video), None, false) = (
+            state.filter(|s| s.ended && !s.idle && s.duration > 0. && s.position < s.duration - 5.),
+            self.current.clone(),
+            &self.casting,
+            self.loading,
+        ) {
+            if video.live {
+                return;
+            }
+            match &mut self.end_retried {
+                Some((id, told)) if *id == video.id => {
+                    if !*told {
+                        *told = true;
+                        self.notice = Some("Playback stopped: the video server dropped the stream.".into());
+                        cx.notify();
+                    }
+                }
+                _ => {
+                    self.end_retried = Some((video.id.clone(), false));
+                    prefetch::forget(&video.id);
+                    self.link_start = Some(s.position);
+                    self.start(video, false);
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        // mpv fetching a seek's new range, or waiting for the network, is not a stall.
+        let moving = state.filter(|s| s.playing && !s.paused && !s.ended && !s.idle && !s.seeking && !s.paused_for_cache && Some(s.path.as_str()) == url);
         let (Some(s), Some(video), None, false) = (moving, self.current.clone(), &self.casting, self.loading) else {
             self.stall = None;
             // If mpv went idle while we were loading (or just after), the streams likely failed
@@ -261,7 +298,7 @@ impl GpuTube {
                 }
             }
             // Also retry on mpv error (e.g. HTTP 403 on stale cached URLs).
-            if let (Some(_), Some(video), None, false) = (
+            if let (Some(s), Some(video), None, false) = (
                 state.filter(|s| s.error.as_ref().is_some_and(|e| e.contains("403"))),
                 self.current.clone(),
                 &self.casting,
@@ -270,7 +307,7 @@ impl GpuTube {
                 if self.stall_retried.as_ref().is_none_or(|(id, _)| id != &video.id) {
                     self.stall_retried = Some((video.id.clone(), true));
                     prefetch::forget(&video.id);
-                    self.link_start = Some(0.);
+                    self.link_start = Some(s.position);
                     self.start(video, false);
                     cx.notify();
                     return;
@@ -402,7 +439,12 @@ impl GpuTube {
     pub(crate) fn seek_by(&mut self, secs: f64, cx: &mut Context<Self>) {
         match self.casting.as_ref().and_then(|c| c.status.as_ref()) {
             Some(st) => self.seek_to((st.position + secs).max(0.), cx),
-            None if self.casting.is_none() => self.player.seek_relative(secs),
+            None if self.casting.is_none() => {
+                // Show where it is going while mpv fetches the new range.
+                self.seek_target = Some(((self.state.as_ref().map_or(0., |s| s.position) + secs).max(0.), Instant::now()));
+                self.player.seek_relative(secs);
+                cx.notify();
+            }
             None => {}
         }
     }
@@ -415,7 +457,9 @@ impl GpuTube {
             self.cast_ctl(serde_json::json!({ "action": "seek", "position": secs }), cx);
             cx.notify();
         } else if self.casting.is_none() {
+            self.seek_target = Some((secs.max(0.), Instant::now()));
             self.player.seek_absolute(secs);
+            cx.notify();
         }
     }
 

@@ -46,6 +46,10 @@ pub struct State {
     pub height: Option<u32>,
     /// mpv's last error string (e.g. HTTP 403), if any.
     pub error: Option<String>,
+    /// mpv is running a seek: it fetches the new range before the picture moves.
+    pub seeking: bool,
+    /// Playback is waiting for the network (the cache ran dry).
+    pub paused_for_cache: bool,
 }
 
 /// Where a right click happened, in mpv's window pixels, from its `menu ...` action: the hover
@@ -553,7 +557,7 @@ pub fn sponsorblock_script() -> Option<String> {
 pub fn query(socket: &Path) -> Option<State> {
     let mut s = ipc::Stream::connect(socket).ok()?;
     s.set_read_timeout(Some(Duration::from_secs(2))).ok();
-    let props = ["time-pos", "duration", "pause", "fullscreen", "path", "idle-active", "eof-reached", "chapter-list", "user-data/gputube/help", "mute", "volume", "user-data/gputube/action", "track-list", "sub-visibility", "error"];
+    let props = ["time-pos", "duration", "pause", "fullscreen", "path", "idle-active", "eof-reached", "chapter-list", "user-data/gputube/help", "mute", "volume", "user-data/gputube/action", "track-list", "sub-visibility", "error", "seeking", "paused-for-cache"];
     for (i, p) in props.iter().enumerate() {
         writeln!(s, "{}", json!({ "command": ["get_property", p], "request_id": i })).ok()?;
     }
@@ -600,6 +604,8 @@ pub fn query(socket: &Path) -> Option<State> {
         sub_on: vals[13].as_bool().unwrap_or(false) && ours.iter().any(|t| t["selected"] == true),
         height: tracks.iter().find(|t| t["type"] == "video" && t["selected"] == true).and_then(|t| t["demux-h"].as_u64()).map(|h| h as u32),
         error: vals[14].as_str().map(String::from).filter(|s| !s.is_empty()),
+        seeking: vals[15].as_bool().unwrap_or(false),
+        paused_for_cache: vals[16].as_bool().unwrap_or(false),
     })
 }
 

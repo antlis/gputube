@@ -284,6 +284,10 @@ pub(crate) struct GpuTube {
     pub(crate) stall: Option<(Instant, f64)>,
     /// The video reloaded for not moving, and whether that was said to have failed too.
     pub(crate) stall_retried: Option<(String, bool)>,
+    /// The video reloaded for ending early (a stale stream link), and whether that was said too.
+    pub(crate) end_retried: Option<(String, bool)>,
+    /// Where a seek the app asked for is headed, and when it was sent: the bar shows it at once.
+    pub(crate) seek_target: Option<(f64, Instant)>,
     /// Hide mpv's window while loading, so the old video's last frame doesn't linger.
     /// Not on a fresh mpv start: mpv keeps its window unmapped if ours is hidden then.
     pub(crate) hide_while_loading: bool,
@@ -538,6 +542,8 @@ impl GpuTube {
             load_started: Instant::now(),
             stall: None,
             stall_retried: None,
+            end_retried: None,
+            seek_target: None,
             hide_while_loading: false,
             queue: Arc::new([]),
             state: None,
@@ -766,6 +772,14 @@ impl GpuTube {
                 (Some(a), Some(b)) => a.position as u64 != b.position as u64 || a.paused != b.paused,
                 (a, b) => a.is_some() != b.is_some(),
             };
+        // A seek the bar showed ahead of mpv is over (or failed): follow mpv again.
+        if let Some((_, since)) = self.seek_target {
+            let over = state.as_ref().is_none_or(|s| !s.seeking) && since.elapsed() > Duration::from_millis(800);
+            if over || since.elapsed() > Duration::from_secs(60) {
+                self.seek_target = None;
+                cx.notify();
+            }
+        }
         self.state = state;
         self.sync_embed();
         if changed {

@@ -11,7 +11,11 @@ impl GpuTube {
         let (pos, dur, paused, active) = match (&cast_status, &self.state) {
             (Some(Some(c)), _) => (c.position, c.duration, c.paused, true),
             (Some(None), _) => (resume, video.duration.unwrap_or(0.), true, false),
-            (None, Some(s)) => (s.position, s.duration, s.paused, true),
+            // A seek the app asked for shows where it is headed while mpv fetches it.
+            (None, Some(s)) => {
+                let pos = self.seek_target.map_or(s.position, |(t, _)| t);
+                (if s.duration > 0. { pos.min(s.duration) } else { pos }, s.duration, s.paused, true)
+            }
             (None, None) => (resume, video.duration.unwrap_or(0.), true, false),
         };
         let filled = if dur > 0. { ((pos / dur) * SEEK_SEGMENTS as f64) as usize } else { 0 };
