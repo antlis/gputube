@@ -4,6 +4,13 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## 0.53.2 - 2026-12-12
+
+### Fixed
+- Number keys pick the tab that is shown. The header row is drawn in the same order the keys
+  count (Home comes first when signed out), and the lower pane's tabs no longer stop at the
+  fifth: numbers run through the header tabs and then the lower pane's, up to nine.
+
 ## 0.53.1 - 2026-12-11
 
 ### Fixed
