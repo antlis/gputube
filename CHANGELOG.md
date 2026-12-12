@@ -4,6 +4,18 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## 0.53.3 - 2026-12-12
+
+### Fixed
+- Seeking in a video watched for hours works again. mpv keeps playing on the connection it
+  opened, but the signed stream URL expires: a seek needs a new one, YouTube answers 403, and
+  playback dropped to the last frame. Such a stream that ends early is now reloaded at the same
+  position with fresh URLs.
+- Seeking says what it is doing: "Seeking…" and "Buffering…" show over the video, and the seek
+  bar shows where a seek is headed while mpv fetches it, instead of staying at the old time.
+- A seek no longer trips the stall watchdog, which could restart the video mid-seek and throw
+  the seek away.
+
 ## 0.53.2 - 2026-12-12
 
 ### Fixed
