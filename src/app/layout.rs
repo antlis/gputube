@@ -35,7 +35,7 @@ impl GpuTube {
         cx.notify();
     }
 
-    /// The lower pane's tabs as shown: Recommended (if on), Chapters (if the video has them), Up next.
+    /// The lower pane's tabs as shown, in the order its tab bar draws them.
     pub(crate) fn lower_tabs(&self) -> Vec<Lower> {
         let mut tabs = Vec::new();
         if self.settings.recommendations {
@@ -69,7 +69,7 @@ impl GpuTube {
     }
 
     /// `[` / `]`: go to the previous (-1) or next (1) tab, through the header tabs and then the
-    /// lower pane's, wrapping around: the same seven tabs as the number keys.
+    /// lower pane's, wrapping around: the same tabs as the number keys.
     pub(crate) fn cycle_tabs(&mut self, step: isize, cx: &mut Context<Self>) {
         let header = self.tab_list();
         let lower = self.lower_tabs();
@@ -94,20 +94,17 @@ impl GpuTube {
         }
         self.cycle_lower = true;
         self.player_full = false;
+        self.right_collapsed = false;
         cx.notify();
     }
 
-    /// Jump to a tab by number, as shown: 1-4 are the header tabs, 5-9 the lower pane's.
-    /// Nothing if there are fewer.
+    /// Jump to a tab by number, in the order shown: the header row first, then the lower
+    /// pane's. Nothing if there are fewer.
     pub(crate) fn tab_number(&mut self, n: usize, cx: &mut Context<Self>) {
-        // The lower pane starts at 5, or after the header's tabs when Downloads makes them five.
         let header = self.tab_list();
-        let first_lower = header.len().max(4) + 1;
-        if n < first_lower {
-            if let Some(tab) = header.get(n.wrapping_sub(1)).copied() {
-                self.select_tab(tab, cx);
-            }
-        } else if let Some(tab) = self.lower_tabs().get(n - first_lower).copied() {
+        if n <= header.len() {
+            self.select_tab(header[n - 1], cx);
+        } else if let Some(tab) = self.lower_tabs().get(n - header.len() - 1).copied() {
             self.show_lower(tab, cx);
         }
     }

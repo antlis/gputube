@@ -57,32 +57,40 @@ impl Render for GpuTube {
         }
         let st = &self.settings;
         let auth = self.cfg.has_auth();
-        let tabs: Vec<_> = [
-            (auth && st.subscriptions, "Subscriptions", Tab::Subscriptions),
-            (auth && st.playlists, "Playlists", Tab::Playlists),
-            (st.history, "History", Tab::History),
-            (auth && self.downloads_on(), "Downloads", Tab::Downloads),
-        ]
-        .into_iter()
-        .filter_map(|(on, label, tab)| on.then_some((label, tab)))
-        .map(|(label, tab)| {
-            // What the tab holds: channels, playlists, history entries. A history plus means
-            // YouTube has more pages than the ones loaded so far.
-            let (n, more) = match tab {
-                Tab::Subscriptions => (self.subs.groups.items().len(), false),
-                Tab::Playlists => (self.playlists.groups.items().len(), false),
-                Tab::History if self.history_local() => (self.history.items.len(), false),
-                Tab::History => (self.yt_history.items().len(), self.yt_history_next.is_some()),
-                _ => (0, false),
-            };
-            let label = if n == 0 || !st.tab_counts {
-                label.to_string()
-            } else {
-                format!("{label} ({n}{})", if more { "+" } else { "" })
-            };
-            (label, tab)
-        })
-        .collect();
+        // The row is tab_list() in order, the same order the number keys use. Signed in, Settings
+        // is the gear on the right instead of a tab.
+        let tabs: Vec<_> = self
+            .tab_list()
+            .into_iter()
+            .filter(|tab| !auth || *tab != Tab::Settings)
+            .map(|tab| {
+                // What the tab holds: channels, playlists, history entries. A history plus means
+                // YouTube has more pages than the ones loaded so far.
+                let (n, more) = match tab {
+                    Tab::Subscriptions if auth => (self.subs.groups.items().len(), false),
+                    Tab::Playlists if auth => (self.playlists.groups.items().len(), false),
+                    Tab::History if self.history_local() => (self.history.items.len(), false),
+                    Tab::History => (self.yt_history.items().len(), self.yt_history_next.is_some()),
+                    _ => (0, false),
+                };
+                let label = match (tab, auth) {
+                    (Tab::Subscriptions, false) => "Home".to_string(),
+                    (Tab::Settings, false) => "Sign in".to_string(),
+                    (Tab::Subscriptions, true) => "Subscriptions".to_string(),
+                    (Tab::Settings, true) => "Settings".to_string(),
+                    (Tab::Playlists, _) => "Playlists".to_string(),
+                    (Tab::History, _) => "History".to_string(),
+                    (Tab::Downloads, _) => "Downloads".to_string(),
+                    (Tab::Search, _) => "Search".to_string(),
+                };
+                let label = if n == 0 || !st.tab_counts {
+                    label
+                } else {
+                    format!("{label} ({n}{})", if more { "+" } else { "" })
+                };
+                (label, tab)
+            })
+            .collect();
         let header_icon = |id: &'static str, icon: &'static str| {
             div()
                 .id(id)
@@ -220,26 +228,15 @@ impl Render for GpuTube {
             .border_b_1()
             .border_color(themed(BORDER))
             .children(tabs.into_iter().map(|(label, tab)| {
-                tab_button(label, self.tab == tab).on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.select_tab(tab, cx))
+                let button = tab_button(label, self.tab == tab);
+                // Signed out, the way in is the last tab; say what it does.
+                let button = if !auth && tab == Tab::Settings {
+                    button.tooltip(tip_left("Connect your YouTube account (Settings)"))
+                } else {
+                    button
+                };
+                button.on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.select_tab(tab, cx))
             }))
-            // Logged out: the account tabs are replaced by the home list and one way in.
-            .when(!auth, |d| {
-                d.child(
-                    tab_button("Home", !matches!(self.tab, Tab::Settings | Tab::Downloads))
-                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.select_tab(Tab::Subscriptions, cx)),
-                )
-                .when(self.downloads_on(), |d| {
-                    d.child(
-                        tab_button("Downloads", self.tab == Tab::Downloads)
-                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.select_tab(Tab::Downloads, cx)),
-                    )
-                })
-                .child(
-                    tab_button("Sign in", self.tab == Tab::Settings)
-                        .tooltip(tip_left("Connect your YouTube account (Settings)"))
-                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.select_tab(Tab::Settings, cx)),
-                )
-            })
             .child(div().flex_1())
             .child(
                 header_icon("search-open", "search")

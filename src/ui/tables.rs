@@ -126,7 +126,7 @@ pub(crate) const DEARROW_TOGGLES: [Toggle; 2] = [
 
 /// Keyboard shortcuts (also listed in Settings). Keys reach mpv instead while the pointer is
 /// over the video; mpv's own defaults there are similar (Space, arrows, f).
-pub(crate) const SHORTCUTS: [(&str, &str); 30] = [
+pub(crate) const SHORTCUTS: [(&str, &str); 29] = [
     ("Space / K", "Play / pause"),
     ("← / →", "Back / forward 5 seconds"),
     ("J / L", "Back / forward 10 seconds"),
@@ -146,8 +146,7 @@ pub(crate) const SHORTCUTS: [(&str, &str); 30] = [
     ("E", "Lower pane full height, and back"),
     ("⇧E", "Player full height (hide the lower pane), and back"),
     ("[ / ]", "Previous / next tab (header tabs, then the lower pane's)"),
-    ("1 - 4", "Switch tab: Subscriptions, Playlists, History, (Downloads,) Settings"),
-    ("5 - 9", "Switch lower tab: Recommended, Description, Transcript, Chapters, Watch later, Comments, Up next"),
+    ("1 - 9", "Switch tab, in the order shown: header tabs, then the lower pane's"),
     ("Tab / ⇧Tab", "Move the focus ring (Enter or Space presses, Esc clears)"),
     ("B", "Hide or show the left column"),
     ("⇧B", "Hide or show the right column"),
@@ -163,7 +162,7 @@ pub(crate) const SHORTCUTS: [(&str, &str); 30] = [
 pub(crate) const SHEET_GROUPS: [(&str, usize, usize); 2] = [("Playback", 9, 0), ("Navigation", 15, 1)];
 
 /// Vim mode's keys (case matters: ⇧ means Shift).
-pub(crate) const VIM_SHORTCUTS: [(&str, &str); 36] = [
+pub(crate) const VIM_SHORTCUTS: [(&str, &str); 35] = [
     ("Space", "Play / pause"),
     ("← / →", "Back / forward 5 seconds"),
     (", / .", "Back / forward 10 seconds"),
@@ -190,8 +189,7 @@ pub(crate) const VIM_SHORTCUTS: [(&str, &str); 36] = [
     ("e", "Lower pane full height, and back"),
     ("⇧E", "Player full height (hide the lower pane), and back"),
     ("[ / ]", "Previous / next tab (header tabs, then the lower pane's)"),
-    ("1 - 4", "Switch tab: Subscriptions, Playlists, History, (Downloads,) Settings"),
-    ("5 - 9", "Switch lower tab: Recommended, Description, Transcript, Chapters, Watch later, Comments, Up next"),
+    ("1 - 9", "Switch tab, in the order shown: header tabs, then the lower pane's"),
     ("Tab / ⇧Tab", "Move the focus ring (Enter or Space presses, Esc clears)"),
     ("b", "Hide or show the left column"),
     ("⇧B", "Hide or show the right column"),
