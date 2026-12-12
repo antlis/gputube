@@ -90,7 +90,7 @@ mv yt-dlp.exe "$stage/runtime/yt-dlp/"
 # deno is yt-dlp's JavaScript runtime for YouTube's challenges.
 get "https://github.com/denoland/deno/releases/download/${deno_version}/${deno_archive}" "$deno_archive"
 check cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf "$deno_archive"
-unzip -q "$deno_archive" deno.exe -d "$work/deno"
+"$sevenz" x -y -o"$(winpath "$work/deno")" "$(winpath "$deno_archive")" deno.exe >/dev/null
 mv "$work/deno/deno.exe" "$stage/runtime/deno/"
 
 # Notices for what we ship, beside the license files the builds brought with them.
