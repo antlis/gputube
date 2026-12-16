@@ -4,6 +4,11 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## 0.53.24 - 2026-12-16
+
+### Fixed
+- X11: vendor gpui 0.2.2 with a one-line patch to pick the opaque visual instead of the ARGB one; on Mesa 23 lavapipe software Vulkan the ARGB window stayed black (PutImage depth mismatch). AppImage catalog test now renders.
+
 ## 0.53.23 - 2026-12-16
 
 ### Fixed

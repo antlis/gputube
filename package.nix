@@ -37,7 +37,7 @@ let
 
     src = lib.fileset.toSource {
       root = ./.;
-      fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./packaging ];
+      fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./packaging ./vendor ];
     };
 
     # There are no automated tests; running them would also compile the whole test profile.
@@ -54,6 +54,7 @@ let
   depsSrc = runCommand "gputube-deps-src" { } ''
     mkdir -p $out/src
     touch $out/src/main.rs
+    cp -r ${./vendor} $out/vendor
     sed '0,/^version = ".*"/s//version = "0.0.0"/' ${./Cargo.toml} > $out/Cargo.toml
     sed '/^name = "gputube"$/{n;s/.*/version = "0.0.0"/}' ${./Cargo.lock} > $out/Cargo.lock
   '';

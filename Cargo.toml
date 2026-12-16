@@ -1,6 +1,6 @@
 [package]
 name = "gputube"
-version = "0.53.23"
+version = "0.53.24"
 edition = "2024"
 description = "Lightweight, configurable YouTube desktop client: GPUI, embedded mpv, yt-dlp"
 license = "AGPL-3.0-only"
@@ -57,3 +57,9 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# gpui 0.2.2 picks an ARGB visual on X11 even on a non-composited server; Mesa 23's lavapipe
+# then presents with depth 24 onto the depth-32 window and it stays black. The vendored copy
+# uses the opaque visual instead (see vendor/gpui/PATCHES.md).
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }
