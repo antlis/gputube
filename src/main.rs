@@ -86,6 +86,22 @@ fn main() {
             |window, cx| cx.new(|cx| GpuTube::new(window, cx)),
         )
         .unwrap();
+        // gpui 0.2.2 on X11 buffers the window's map events inside xcb during startup, so the
+        // event loop doesn't notice them and never starts refreshing until some input arrives.
+        // Focusing the window sends one event after the loop is running, which wakes it.
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty()) {
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                window
+                    .update(cx, |_, window, _| {
+                        window.activate_window();
+                        window.refresh();
+                    })
+                    .ok();
+            })
+            .detach();
+        }
         // The link or command the app was started with.
         if let Some(command) = start {
             window.update(cx, |this, window, cx| this.run_command(command, window, cx)).ok();

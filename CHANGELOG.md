@@ -4,6 +4,13 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## 0.53.23 - 2026-12-16
+
+### Fixed
+- X11: focus the window shortly after startup so GPUI 0.2.2's event loop drains its buffered map events and presents the first frame (was a blank window until an input event).
+- X11: skip the unimplemented `window_handle()` call in `set_window` (Wayland-only), removing a startup panic.
+- Default to the light theme on a fresh config; dark stays a Settings choice (`Light theme`) and existing settings keep theirs.
+
 ## 0.53.22 - 2026-12-16
 
 ### Fixed

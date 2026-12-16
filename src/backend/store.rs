@@ -361,7 +361,7 @@ impl Default for Settings {
             notifications: true,
             notify_minutes: 15,
             window_buttons: !cfg!(windows),
-            light_theme: false,
+            light_theme: true,
             subscribe_button: true,
             save_button: true,
             like_button: false,

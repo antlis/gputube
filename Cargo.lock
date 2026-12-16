@@ -2350,7 +2350,7 @@ dependencies = [
 
 [[package]]
 name = "gputube"
-version = "0.53.22"
+version = "0.53.23"
 dependencies = [
  "anyhow",
  "blocking",

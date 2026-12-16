@@ -482,16 +482,14 @@ static WAYLAND_WINDOW: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock
 
 #[cfg(target_os = "linux")]
 pub fn set_window(window: &gpui::Window) {
+    // gpui 0.2.2 doesn't implement HasWindowHandle for X11 (panics with "not implemented")
+    // and picks X11 unless WAYLAND_DISPLAY is non-empty (see gpui's guess_compositor).
+    if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty()) {
+        return;
+    }
     use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
-    // gpui 0.2.2 doesn't implement HasWindowHandle for X11 (panics with "not implemented").
-    // Use catch_unwind to handle the panic gracefully; on X11 we use a different approach
-    // (finding the window via _NET_CLIENT_LIST in X11Video::new).
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        (HasWindowHandle::window_handle(window), HasDisplayHandle::display_handle(window))
-    }));
-    let (w, d) = match result {
-        Ok((Ok(w), Ok(d))) => (w, d),
-        _ => return,
+    let (Ok(w), Ok(d)) = (HasWindowHandle::window_handle(window), HasDisplayHandle::display_handle(window)) else {
+        return;
     };
     if let (RawWindowHandle::Wayland(w), RawDisplayHandle::Wayland(d)) = (w.as_raw(), d.as_raw()) {
         let _ = WAYLAND_WINDOW.set((d.display.as_ptr() as usize, w.surface.as_ptr() as usize));
