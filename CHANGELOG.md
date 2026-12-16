@@ -4,6 +4,11 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## 0.53.25 - 2026-12-16
+
+### Added
+- AppImage: embed GitHub Releases zsync update information (`appimagetool -u`) and publish the `.zsync` file with each release, so AppImageUpdate can update it.
+
 ## 0.53.24 - 2026-12-16
 
 ### Fixed

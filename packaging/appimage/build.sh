@@ -79,7 +79,8 @@ cp helpers/yt-dlp helpers/deno AppDir/usr/helpers/
 cp "$dir/LICENSE" AppDir/usr/share/doc-LICENSE 2>/dev/null || true
 
 name="gputube-$version-x86_64.AppImage"
-ARCH=x86_64 ./appimagetool --appimage-extract-and-run --no-appstream AppDir "$name"
-cp "$name" "$out/"
+update_info="gh-releases-zsync|antlis|gputube|latest|gputube-*-x86_64.AppImage.zsync"
+ARCH=x86_64 ./appimagetool --appimage-extract-and-run --no-appstream -u "$update_info" AppDir "$name"
+cp "$name" "$name.zsync" "$out/"
 (cd "$out" && sha256sum "$name" > "$name.sha256")
 echo "built $out/$name"
