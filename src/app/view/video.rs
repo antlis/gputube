@@ -170,7 +170,7 @@ impl GpuTube {
                     .into_any_element()
             })
             // With the hover bar on the video, playback controls live there instead.
-            .when(!self.settings.video_controls, |d| d.child(
+            .when(!self.hover_controls(), |d| d.child(
                 div()
                     .flex()
                     .items_center()

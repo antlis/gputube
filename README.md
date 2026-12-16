@@ -78,10 +78,10 @@ The full list is in [docs/features.md](docs/features.md).
 | **Nix / NixOS** | `nix run github:antlis/gputube` (a flake; a binary cache avoids the long build) |
 | **From source** | `cargo build --release` (needs the libraries listed in the install guide) |
 
-It needs `mpv` and `yt-dlp` at run time (Linux also `libmpv`; `deno` for YouTube's JavaScript
-challenges), except where a package brings them: the Windows installer and AppImage carry
-everything. On Windows the video plays inside GPUTube; media keys and single-instance command
-forwarding are not there yet. Details and the Wayland notes are in
+It needs `mpv` and `yt-dlp` at run time (Linux also `libmpv`, GTK 3 and WebKitGTK 4.1; `deno`
+for YouTube's JavaScript challenges), except where a package brings them: the Windows installer
+and AppImage carry everything. On Windows the video plays inside GPUTube; media keys and
+single-instance command forwarding are not there yet. Details and the Wayland notes are in
 [docs/install.md](docs/install.md).
 
 ## Getting started

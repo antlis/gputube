@@ -22,6 +22,7 @@ pub(crate) use mpris_windows as mpris;
 pub(crate) mod stubs;
 pub(crate) mod paths;
 pub(crate) mod process;
+pub(crate) mod webview;
 
 #[cfg(target_os = "linux")]
 pub(crate) use embed_wayland::Host;

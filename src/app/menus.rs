@@ -36,10 +36,16 @@ impl GpuTube {
     /// pixels): the same menu with the player rows. mpv's window hides while it is open, which
     /// shows the thumbnail behind it.
     pub(crate) fn open_player_menu(&mut self, at: (f64, f64), window: &Window, cx: &mut Context<Self>) {
-        let (Some(video), Some(embed)) = (self.current.clone(), self.embed.clone()) else { return };
+        let (Some(_), Some(embed)) = (self.current.clone(), self.embed.clone()) else { return };
         let s = window.scale_factor() as f64;
         let (ox, oy) = embed.borrow().origin();
         let pos = gpui::point(px(((ox as f64 + at.0) / s) as f32), px(((oy as f64 + at.1) / s) as f32));
+        self.open_player_menu_at(pos, window, cx);
+    }
+
+    /// Right click on the playing video, at a position in the app's window (the Shaka webview).
+    pub(crate) fn open_player_menu_at(&mut self, pos: gpui::Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        let Some(video) = self.current.clone() else { return };
         self.open_video_menu(video, None, pos, window, cx);
         if let Some(m) = &mut self.video_menu {
             m.2 = true;

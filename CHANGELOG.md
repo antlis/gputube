@@ -4,6 +4,16 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## Unreleased
+
+### Fixed
+- Shaka on Linux: show the play overlay again on the startup/restored video when hover controls are on (the click hint wrapper was overriding its absolute position).
+- Shaka on Linux: shut down the webview before the app's window is destroyed, avoiding X11 `BadDrawable` / GDK `GdkWindow unexpectedly destroyed` crashes when closing the window.
+- History: marking a video watched no longer fails with yt-dlp's `Requested format is not available` when signed in.
+
+### Added
+- Experimental Shaka/SABR playback backend (Settings → Player → Player backend): YouTube videos can play through Shaka Player and the SABR streaming protocol in an embedded WebKit webview instead of mpv, which stays the default. The player is now a backend facade (`backend/player.rs`) with mpv and Shaka implementations; Shaka has the same hover controls over the video (seek preview, play, volume, subtitles, speed and fullscreen), with the app's playback buttons under the video when hover controls are off. Picture-in-picture, SponsorBlock, hardware decoding and extra mpv options stay with mpv, and the mpv-only settings are hidden while Shaka is selected. On Linux the Shaka backend embeds on X11/XWayland and needs WebKitGTK and GStreamer plugins (the Nix/devenv environments include them); Windows uses WebView2.
+
 ## 0.53.25 - 2026-12-16
 
 ### Added

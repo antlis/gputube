@@ -5,10 +5,17 @@ Ways to get the app, what each one needs, and where it keeps its files.
 Built for Linux, on X11 and on Wayland (see *Wayland* below), and for Windows x86_64 (see *Windows*
 below); macOS is not supported (see [TODO](roadmap.md)). The Windows installer, the portable
 zip and the AppImage carry everything they need; the plain Linux archive expects `mpv`, `yt-dlp`
-and `deno` on `PATH`
-(recent yt-dlp matters: YouTube breaks old versions quickly). `deno` is yt-dlp's JavaScript runtime.
+and `deno` on `PATH`, plus GTK 3 and WebKitGTK 4.1 libraries (`libgtk-3-0`, `libwebkit2gtk-4.1-0` on
+Debian/Ubuntu; all Linux builds link them, even with mpv). `deno` is yt-dlp's JavaScript runtime.
 At startup the app checks for these programs and shows a banner if one is missing (`deno` is
 optional).
+
+The experimental Shaka/SABR backend (Settings → Player → Player backend) additionally needs the
+GStreamer codecs on Linux (`gstreamer1.0-plugins-base`, `-good`, `-bad`, `gstreamer1.0-libav` on
+Debian/Ubuntu; the Nix package and dev shell include them). On Linux it embeds on X11, so under a
+Wayland session the app starts on X11/XWayland when that backend is selected. On Windows it uses
+WebView2 (the WebView2 Runtime, already present on Windows 11 and current Edge installations).
+mpv remains the default.
 
 ## Wayland
 
@@ -40,10 +47,13 @@ newer: Ubuntu 22.04+, Debian 12+, Fedora, Arch). Unpack it and run `gputube`; th
 
 - the tools above: `mpv`, `yt-dlp`, `deno`
 - libraries the binary links against, which most desktops already have: xkbcommon (and its X11
-  part, `libxkbcommon-x11`) and xcb; it also loads the Vulkan loader and Wayland client library
+  part, `libxkbcommon-x11`) and xcb, GTK 3 (`libgtk-3-0`) and WebKitGTK 4.1
+  (`libwebkit2gtk-4.1-0`); it also loads the Vulkan loader and Wayland client library
   at run time, so install those and a Vulkan driver for your GPU (Mesa's, or
   `mesa-vulkan-drivers`); under Wayland also EGL (`libglvnd` / `libegl1`) and `libmpv` (the
   `mpv` package has it, or `libmpv2` on Debian)
+- for the experimental Shaka/SABR backend only: the GStreamer plugins listed above (and X11 or
+  XWayland)
 
 Check the download with the `.sha256` file next to it (`sha256sum -c`).
 
@@ -83,11 +93,13 @@ yt-dlp you keep up to date wins over the bundled one. Without a yt-dlp of your o
 the bundled one to `~/.local/share/gputube/bin/` and updates that copy itself (`yt-dlp -U`,
 at most once a day, in the background; it only stays as old as the release if you are offline),
 because YouTube breaks old versions within weeks. It carries `libmpv` (with the libraries it needs) as the player, so
-nothing else has to be installed for playback. What it does not carry: `libxkbcommon` and `libxkbcommon-x11` (any
+nothing else has to be installed for playback. It also bundles WebKitGTK and GStreamer pieces for
+the experimental Shaka backend, though that combination is untested in an AppImage; mpv is the
+supported path there. What it does not carry: `libxkbcommon` and `libxkbcommon-x11` (any
 desktop with X11 has them), the Vulkan loader and a GPU driver, and glibc, so it needs a distro
 with glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40, current Arch; the prebuilt archive above
-needs only 2.35, because the AppImage carries libmpv from Ubuntu 24.04). The file is large (around 165 MB)
-because of the bundled libmpv with ffmpeg, yt-dlp and deno. On
+needs only 2.35, because the AppImage carries libmpv from Ubuntu 24.04). The file is large (over 200 MB)
+because of the bundled libmpv with ffmpeg, yt-dlp, deno and WebKitGTK. On
 distros without FUSE 2, run it with `--appimage-extract-and-run`. Not on NixOS: use the flake.
 
 ## NixOS

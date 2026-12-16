@@ -9,7 +9,7 @@ use gpui::{
     Transformation, Window, canvas, div, img, list, prelude::*, px, radians, relative, rgb, svg,
     uniform_list, ListAlignment, ListState, ScrollStrategy, UniformListScrollHandle, Bounds as GBounds, Pixels as GPixels,
 };
-use crate::backend::player::Player;
+use crate::backend::player::{BackendKind, Player};
 use serde::{Serialize, de::DeserializeOwned};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -353,6 +353,7 @@ impl GpuTube {
         }
         let cfg = Arc::new(Config::load());
         let volume = settings.volume;
+        let backend = BackendKind::from_settings(&settings);
         LIGHT.store(settings.light_theme, std::sync::atomic::Ordering::Relaxed);
         crate::platform::embed::set_window(window);
         let root_focus = cx.focus_handle();
@@ -363,6 +364,9 @@ impl GpuTube {
             this.update(cx, |this, cx| {
                 let casting = this.casting.is_some();
                 this.quit_prompt |= casting;
+                if !casting {
+                    this.player.shutdown();
+                }
                 cx.notify();
                 !casting
             })
@@ -397,10 +401,10 @@ impl GpuTube {
         let poll = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
-                let Ok(socket) = this.update(cx, |this, _| this.player.socket_if_alive()) else { break };
-                // mpv can take seconds to answer while it opens a video; ask off the UI thread.
-                let state = match socket {
-                    Some(socket) => blocking::unblock(move || { player::query(&socket) }).await,
+                let Ok(poller) = this.update(cx, |this, _| this.player.poller()) else { break };
+                // A backend can take seconds to answer while it opens a video; ask off the UI thread.
+                let state = match poller {
+                    Some(poller) => blocking::unblock(move || poller.query()).await,
                     None => None,
                 };
                 if this.update_in(cx, |this, window, cx| this.tick(state, window, cx)).is_err() {
@@ -526,7 +530,7 @@ impl GpuTube {
             generations: HashMap::new(),
             current: restore,
             history,
-            player: Player::new(volume),
+            player: Player::new(volume, backend),
             volume_set: Instant::now(),
             embed: None,
             preloaded: false,
@@ -709,6 +713,11 @@ impl GpuTube {
                 "speed" => self.cycle_speed(cx),
                 "pip" => self.toggle_pip(cx),
                 "subtitles" => self.toggle_subtitles(cx),
+                "fullscreen" => {
+                    if self.casting.is_none() {
+                        self.player.set_fullscreen(!self.fullscreen);
+                    }
+                }
                 a if a.starts_with("menu") && !self.fullscreen => {
                     if let Some(at) = player::menu_position(a) {
                         self.open_player_menu(at, window, cx);

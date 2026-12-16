@@ -11,10 +11,17 @@
 , wayland
 , vulkan-loader
 , libglvnd
-, xorg
+, libxcb
+, libx11
+, libxcursor
+, libxi
+, libxrandr
 , openssl
 , zstd
 , alsa-lib
+, webkitgtk_4_1
+, gtk3
+, gst_all_1
 , mpv
 , yt-dlp
 , deno
@@ -27,9 +34,16 @@
 let
   buildInputs = [
     fontconfig freetype libxkbcommon wayland vulkan-loader libglvnd
-    xorg.libxcb xorg.libX11 xorg.libXcursor xorg.libXi xorg.libXrandr
+    libxcb libx11 libxcursor libxi libxrandr
     openssl zstd alsa-lib
+    webkitgtk_4_1 gtk3
+    gst_all_1.gstreamer gst_all_1.gst-plugins-base gst_all_1.gst-plugins-good
+    gst_all_1.gst-plugins-bad gst_all_1.gst-libav
   ];
+
+  gstPluginPath = lib.makeSearchPath "lib/gstreamer-1.0" (with gst_all_1; [
+    gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav
+  ]);
 
   common = {
     pname = "gputube";
@@ -69,6 +83,7 @@ let
       wrapProgram $out/bin/gputube \
         --prefix PATH : ${lib.makeBinPath [ mpv yt-dlp deno ]} \
         --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath buildInputs} \
+        --prefix GST_PLUGIN_SYSTEM_PATH_1_0 : ${gstPluginPath} \
         --set-default GPUTUBE_LIBMPV ${mpv}/lib/libmpv.so.2 \
         --set-default GPUTUBE_SPONSORBLOCK ${mpvScripts.sponsorblock-minimal}/share/mpv/scripts/sponsorblock_minimal.lua
       # Old command names, so key bindings and scripts keep working.

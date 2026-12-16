@@ -9,4 +9,11 @@ HERE="$(dirname "$(readlink -f "$0")")"
 export PATH="$PATH:${XDG_DATA_HOME:-$HOME/.local/share}/gputube/bin:$HERE/usr/helpers"
 export GPUTUBE_BUNDLED_YTDLP="$HERE/usr/helpers/yt-dlp"
 for lib in "$HERE"/usr/lib/libmpv.so.*; do export GPUTUBE_LIBMPV="$lib"; done
+# WebKitGTK and GStreamer pieces bundled for the experimental Shaka backend.
+if [ -d "$HERE/usr/lib/webkit2gtk-4.1/injected-bundle" ]; then
+  export WEBKIT_INJECTED_BUNDLE_PATH="$HERE/usr/lib/webkit2gtk-4.1/injected-bundle"
+fi
+if [ -d "$HERE/usr/lib/gstreamer-1.0" ]; then
+  export GST_PLUGIN_SYSTEM_PATH_1_0="$HERE/usr/lib/gstreamer-1.0"
+fi
 exec "$HERE/usr/bin/gputube" "$@"

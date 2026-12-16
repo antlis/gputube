@@ -23,6 +23,9 @@ pub(crate) const TOGGLES: &[Toggle] = &[
     ("Light theme", "Light colors instead of dark", |s| &mut s.light_theme),
 ];
 
+/// Playback backends: label, Settings.player_backend value.
+pub(crate) const BACKENDS: [(&str, &str); 2] = [("mpv", "mpv"), ("Shaka/SABR (experimental)", "shaka")];
+
 pub(crate) const PLAYER_TOGGLES: [Toggle; 8] = [
     ("Autoplay next", "Play the next video of the list when one ends", |s| &mut s.autoplay),
     ("Audio only", "Don't fetch or show video, e.g. for music and podcasts", |s| &mut s.audio_only),
