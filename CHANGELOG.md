@@ -4,6 +4,12 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## 0.53.14 - 2026-12-16
+
+### Fixed
+- Windows: disable mpv `window-dragging`/`input-builtin-dragging` for the embedded video window.
+  mpv's default left-drag moved its `--wid` child HWND (the video square) inside the popup.
+
 ## 0.53.13 - 2026-12-15
 
 ### Fixed
