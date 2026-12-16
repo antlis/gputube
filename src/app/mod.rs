@@ -54,6 +54,7 @@ pub(crate) use hints::*;
 pub(crate) struct GpuTube {
     pub(crate) cfg: Arc<Config>,
     pub(crate) settings: Settings,
+    pub(crate) keys: crate::backend::keybindings::KeyBindings,
     pub(crate) dragging: Option<Split>,
     /// Pointer y and Continue watching height when that drag started.
     pub(crate) drag_from: (f32, f32),
@@ -343,6 +344,7 @@ impl GpuTube {
         let nav: Vec<Video> = history.items.iter().take(50).rev().map(|w| w.video.clone()).collect();
         let nav_pos = nav.len().checked_sub(1);
         let settings = Settings::load();
+        let keys = crate::backend::keybindings::KeyBindings::load();
         // Before anything goes out: lists, thumbnails and mpv follow Settings → Network.
         if let Err(e) = apply_network(&settings) {
             eprintln!("gputube: {e}");
@@ -413,6 +415,7 @@ impl GpuTube {
         let mut app = Self {
             cfg,
             settings,
+            keys,
             dragging: None,
             drag_from: (0., 0.),
             continue_scroll: UniformListScrollHandle::new(),

@@ -1,0 +1,164 @@
+//! Configurable keybindings (~/.config/gputube/keybindings.json). Missing file/keys = defaults.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeyBindings {
+    pub normal: BTreeMap<String, String>,
+    pub vim: BTreeMap<String, String>,
+}
+
+impl Default for KeyBindings {
+    fn default() -> Self {
+        let normal = [
+            ("play_pause", "space"),
+            ("play_pause_alt", "k"),
+            ("seek_back_5", "left"),
+            ("seek_forward_5", "right"),
+            ("seek_back_10", "j"),
+            ("seek_forward_10", "l"),
+            ("fullscreen", "f"),
+            ("mute", "m"),
+            ("subtitles", "v"),
+            ("cast", "t"),
+            ("volume_up", "up"),
+            ("volume_up_alt", "="),
+            ("volume_down", "down"),
+            ("volume_down_alt", "-"),
+            ("player_full", "E"),
+            ("lower_full", "e"),
+            ("right_column", "B"),
+            ("left_column", "b"),
+            ("tab_prev", "["),
+            ("tab_next", "]"),
+            ("copy_link_time", "C"),
+            ("copy_link", "c"),
+            ("open_browser", "o"),
+            ("watch_later", "w"),
+            ("next", "n"),
+            ("prev", "p"),
+            ("search", "/"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+        let vim = [
+            ("play_pause", "space"),
+            ("seek_back_5", "left"),
+            ("seek_forward_5", "right"),
+            ("seek_back_10", ","),
+            ("seek_forward_10", "."),
+            ("fullscreen", "f"),
+            ("mute", "m"),
+            ("subtitles", "v"),
+            ("cast", "t"),
+            ("volume_up", "+"),
+            ("volume_up_alt", "="),
+            ("volume_down", "-"),
+            ("next", "n"),
+            ("prev", "p"),
+            ("copy_link", "y y"),
+            ("copy_link_time", "y t"),
+            ("open_browser", "o"),
+            ("watch_later", "w"),
+            ("move_down", "j"),
+            ("move_up", "k"),
+            ("page_down", "C-d"),
+            ("page_up", "C-u"),
+            ("filter", "C-f"),
+            ("go_first", "g g"),
+            ("go_last", "G"),
+            ("open", "enter"),
+            ("open_alt", "l"),
+            ("back", "h"),
+            ("tab_prev", "H"),
+            ("tab_next", "L"),
+            ("enqueue", "x"),
+            ("hints", "F"),
+            ("player_full", "E"),
+            ("lower_full", "e"),
+            ("right_column", "B"),
+            ("left_column", "b"),
+            ("list_tab_prev", "["),
+            ("list_tab_next", "]"),
+            ("search", "/"),
+            ("resize_left_grow", "C-w >"),
+            ("resize_left_shrink", "C-w <"),
+            ("resize_player_grow", "C-w +"),
+            ("resize_player_shrink", "C-w -"),
+            ("resize_reset", "C-w ="),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+        Self { normal, vim }
+    }
+}
+
+impl KeyBindings {
+    pub fn load() -> Self {
+        let path = super::store::config_dir().join("keybindings.json");
+        let mut keys = Self::default();
+        let Ok(text) = std::fs::read_to_string(&path) else { return keys };
+        let Ok(file) = serde_json::from_str::<Self>(&text) else {
+            eprintln!("{}: invalid keybindings", path.display());
+            return keys;
+        };
+        // Merge: only override actions that exist in defaults (unknown names ignored).
+        for (k, v) in file.normal {
+            if keys.normal.contains_key(&k) {
+                keys.normal.insert(k, v);
+            }
+        }
+        for (k, v) in file.vim {
+            if keys.vim.contains_key(&k) {
+                keys.vim.insert(k, v);
+            }
+        }
+        keys
+    }
+
+    /// Normal-mode key spec for a key event (no ctrl/alt/platform; those are handled separately).
+    pub fn normal_spec(key: &str, key_char: Option<&str>, shift: bool) -> String {
+        if shift {
+            if let Some(c) = key_char {
+                if c.len() == 1 && c.chars().next().is_some_and(|ch| ch.is_ascii_graphic()) {
+                    return c.to_string();
+                }
+            }
+            return format!("shift+{key}");
+        }
+        key.to_string()
+    }
+
+    /// The configured normal-mode action for this key, if any.
+    pub fn normal_action(&self, key: &str, key_char: Option<&str>, shift: bool) -> Option<&str> {
+        let spec = Self::normal_spec(key, key_char, shift);
+        let alt = if shift { format!("shift+{}", key.to_lowercase()) } else { String::new() };
+        self.normal
+            .iter()
+            .find(|(_, v)| {
+                let b = v.as_str();
+                b == spec || (!alt.is_empty() && b.eq_ignore_ascii_case(&alt))
+            })
+            .map(|(a, _)| a.as_str())
+    }
+
+    /// Vim action for a token (single key or "C-x" form produced by vim_key).
+    pub fn vim_action(&self, token: &str) -> Option<&str> {
+        self.vim.iter().find(|(_, v)| v.as_str() == token).map(|(a, _)| a.as_str())
+    }
+
+    /// Vim action for a two-key chord ("g g", "y y", "y t").
+    pub fn vim_chord_action(&self, prefix: &str, token: &str) -> Option<&str> {
+        let chord = format!("{prefix} {token}");
+        self.vim.iter().find(|(_, v)| v.as_str() == chord).map(|(a, _)| a.as_str())
+    }
+
+    /// Vim action for a C-w chord ("C-w >", "C-w <", ...).
+    pub fn vim_w_action(&self, token: &str) -> Option<&str> {
+        self.vim_chord_action("C-w", token)
+    }
+}

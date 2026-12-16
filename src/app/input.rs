@@ -124,35 +124,49 @@ impl GpuTube {
             cx.notify();
             return;
         }
-        match k.key.as_str() {
-            "space" | "k" => self.toggle_play(cx),
-            "left" if active => self.seek_by(-5., cx),
-            "right" if active => self.seek_by(5., cx),
-            "j" if active => self.seek_by(-10., cx),
-            "l" if active => self.seek_by(10., cx),
-            "f" if active && self.casting.is_none() => self.player.set_fullscreen(!self.fullscreen),
-            "m" => self.player.toggle_mute(),
-            "v" => self.toggle_subtitles(cx),
-            "t" => self.cast_to(None, cx),
-            "up" | "=" => self.change_volume(5., cx),
-            "down" | "-" => self.change_volume(-5., cx),
-            "e" if k.modifiers.shift => self.toggle_player_full(cx),
-            "e" => self.toggle_lower_full(window, cx),
-            "b" if k.modifiers.shift => self.toggle_right_collapsed(cx),
-            "b" => self.toggle_left_collapsed(cx),
-            "[" => self.cycle_tabs(-1, cx),
-            "]" => self.cycle_tabs(1, cx),
-            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" if !k.modifiers.shift => self.tab_number(k.key.parse().unwrap_or(0), cx),
-            "c" if k.modifiers.shift => self.copy_link_at_time(cx),
-            "c" => self.copy_link(cx),
-            "o" => self.open_in_browser(cx),
-            "w" => self.watch_later(cx),
-            "n" => self.next_prev(true, cx),
-            "p" => self.next_prev(false, cx),
-            "/" => self.open_search(window, cx),
-            "escape" if self.saving => self.close_save(cx),
-            "escape" if self.searching => self.close_search(window, cx),
-            "escape" if matches!(self.tab, Tab::Subscriptions | Tab::Playlists) => self.browser(self.tab).open = None,
+        if k.key == "escape" {
+            if self.saving { self.close_save(cx); }
+            else if self.searching { self.close_search(window, cx); }
+            else if matches!(self.tab, Tab::Subscriptions | Tab::Playlists) { self.browser(self.tab).open = None; }
+            else { return; }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if !k.modifiers.shift {
+            if let Ok(n @ 1..=9) = k.key.parse::<usize>() {
+                self.tab_number(n, cx);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+        }
+        let action = self.keys.normal_action(k.key.as_str(), k.key_char.as_deref(), k.modifiers.shift).map(str::to_owned);
+        match action.as_deref() {
+            Some("play_pause" | "play_pause_alt") => self.toggle_play(cx),
+            Some("seek_back_5") if active => self.seek_by(-5., cx),
+            Some("seek_forward_5") if active => self.seek_by(5., cx),
+            Some("seek_back_10") if active => self.seek_by(-10., cx),
+            Some("seek_forward_10") if active => self.seek_by(10., cx),
+            Some("fullscreen") if active && self.casting.is_none() => self.player.set_fullscreen(!self.fullscreen),
+            Some("mute") => self.player.toggle_mute(),
+            Some("subtitles") => self.toggle_subtitles(cx),
+            Some("cast") => self.cast_to(None, cx),
+            Some("volume_up" | "volume_up_alt") => self.change_volume(5., cx),
+            Some("volume_down" | "volume_down_alt") => self.change_volume(-5., cx),
+            Some("player_full") => self.toggle_player_full(cx),
+            Some("lower_full") => self.toggle_lower_full(window, cx),
+            Some("right_column") => self.toggle_right_collapsed(cx),
+            Some("left_column") => self.toggle_left_collapsed(cx),
+            Some("tab_prev") => self.cycle_tabs(-1, cx),
+            Some("tab_next") => self.cycle_tabs(1, cx),
+            Some("copy_link_time") => self.copy_link_at_time(cx),
+            Some("copy_link") => self.copy_link(cx),
+            Some("open_browser") => self.open_in_browser(cx),
+            Some("watch_later") => self.watch_later(cx),
+            Some("next") => self.next_prev(true, cx),
+            Some("prev") => self.next_prev(false, cx),
+            Some("search") => self.open_search(window, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -179,13 +193,21 @@ impl GpuTube {
         let pending_y = std::mem::take(&mut self.vim_y);
         let pending_w = std::mem::take(&mut self.vim_w);
         if pending_w {
-            match token.as_str() {
-                ">" | "l" => self.resize_split(Split::Columns, 0.05, cx),
-                "<" | "h" => self.resize_split(Split::Columns, -0.05, cx),
-                "+" | "k" => self.resize_split(Split::Player, 0.05, cx),
-                "-" | "j" => self.resize_split(Split::Player, -0.05, cx),
-                "=" => self.reset_splits(cx),
-                "escape" => {}
+            let action = self.keys.vim_w_action(&token).unwrap_or(match token.as_str() {
+                ">" | "l" => "resize_left_grow",
+                "<" | "h" => "resize_left_shrink",
+                "+" | "k" => "resize_player_grow",
+                "-" | "j" => "resize_player_shrink",
+                "=" => "resize_reset",
+                _ => "",
+            });
+            match action {
+                "resize_left_grow" => self.resize_split(Split::Columns, 0.05, cx),
+                "resize_left_shrink" => self.resize_split(Split::Columns, -0.05, cx),
+                "resize_player_grow" => self.resize_split(Split::Player, 0.05, cx),
+                "resize_player_shrink" => self.resize_split(Split::Player, -0.05, cx),
+                "resize_reset" => self.reset_splits(cx),
+                _ if token == "escape" => {}
                 _ => return false,
             }
             return true;
@@ -193,40 +215,79 @@ impl GpuTube {
         let active = self.state.is_some() || self.casting.is_some();
         let len = self.left_items().len();
         let page = 10;
-        match token.as_str() {
-            "?" => {
+        // Prefix chords (g, y, C-w) are structural; their second key is configurable.
+        let chord_action = if pending_g {
+            self.keys.vim_chord_action("g", &token).map(str::to_owned)
+        } else if pending_y {
+            self.keys.vim_chord_action("y", &token).map(str::to_owned)
+        } else {
+            None
+        };
+        let action = if chord_action.is_some() {
+            chord_action
+        } else {
+            if !pending_g && !pending_y {
+                if token == "g" { self.vim_g = true; return true; }
+                if token == "y" { self.vim_y = true; return true; }
+                if token == "C-w" { self.vim_w = true; return true; }
+            }
+            // Special cases not modeled as simple actions.
+            if token == "?" {
                 self.show_keys = !self.show_keys;
                 self.sync_embed();
+                return true;
             }
-            "escape" if self.show_keys => {
+            if token == "escape" && self.show_keys {
                 self.show_keys = false;
                 self.sync_embed();
+                return true;
             }
-            "j" | "down" => self.vim_move(1, len, window),
-            "k" | "up" => self.vim_move(-1, len, window),
-            "C-d" => self.vim_move(page, len, window),
-            "C-u" => self.vim_move(-page, len, window),
-            "C-f" => {
+            if token == "escape" || token == "backspace" {
+                if self.saving {
+                    self.close_save(cx);
+                } else if self.searching {
+                    self.close_search(window, cx);
+                } else if matches!(self.tab, Tab::Subscriptions | Tab::Playlists) {
+                    self.browser(self.tab).open = None;
+                }
+                return true;
+            }
+            if let Ok(n @ 1..=9) = token.parse::<usize>() {
+                self.tab_number(n, cx);
+                return true;
+            }
+            self.keys.vim_action(&token).map(str::to_owned)
+        };
+        let Some(action) = action else { return false; };
+        match action.as_str() {
+            "play_pause" => self.toggle_play(cx),
+            "seek_back_5" if active => self.seek_by(-5., cx),
+            "seek_forward_5" if active => self.seek_by(5., cx),
+            "seek_back_10" if active => self.seek_by(-10., cx),
+            "seek_forward_10" if active => self.seek_by(10., cx),
+            "fullscreen" if active && self.casting.is_none() => self.player.set_fullscreen(!self.fullscreen),
+            "mute" => self.player.toggle_mute(),
+            "subtitles" => self.toggle_subtitles(cx),
+            "cast" => self.cast_to(None, cx),
+            "volume_up" | "volume_up_alt" => self.change_volume(5., cx),
+            "volume_down" => self.change_volume(-5., cx),
+            "next" => self.next_prev(true, cx),
+            "prev" => self.next_prev(false, cx),
+            "copy_link" => self.copy_link(cx),
+            "copy_link_time" => self.copy_link_at_time(cx),
+            "open_browser" => self.open_in_browser(cx),
+            "watch_later" => self.watch_later(cx),
+            "move_down" => self.vim_move(1, len, window),
+            "move_up" => self.vim_move(-1, len, window),
+            "page_down" => self.vim_move(page, len, window),
+            "page_up" => self.vim_move(-page, len, window),
+            "filter" => {
                 self.focus_filter(window);
             }
-            "g" if pending_g => self.vim_move(isize::MIN, len, window),
-            "y" if pending_y => self.copy_link(cx),
-            "t" if pending_y => self.copy_link_at_time(cx),
-            "o" => self.open_in_browser(cx),
-            "w" => self.watch_later(cx),
-            "E" => self.toggle_player_full(cx),
-            "e" => self.toggle_lower_full(window, cx),
-            "B" => self.toggle_right_collapsed(cx),
-            "b" => self.toggle_left_collapsed(cx),
-            "[" => self.cycle_tabs(-1, cx),
-            "]" => self.cycle_tabs(1, cx),
-            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => self.tab_number(token.parse().unwrap_or(0), cx),
-            "y" => self.vim_y = true,
-            "g" => self.vim_g = true,
-            "C-w" => self.vim_w = true,
-            "G" => self.vim_move(isize::MAX, len, window),
-            "enter" | "l" => self.vim_activate(cx),
-            "h" | "backspace" | "escape" => {
+            "go_first" => self.vim_move(isize::MIN, len, window),
+            "go_last" => self.vim_move(isize::MAX, len, window),
+            "open" | "open_alt" => self.vim_activate(cx),
+            "back" => {
                 if self.saving {
                     self.close_save(cx);
                 } else if self.searching {
@@ -235,9 +296,14 @@ impl GpuTube {
                     self.browser(self.tab).open = None;
                 }
             }
-            "H" => self.vim_tab(-1, cx),
-            "L" => self.vim_tab(1, cx),
-            "F" => {
+            "tab_prev" => self.vim_tab(-1, cx),
+            "tab_next" => self.vim_tab(1, cx),
+            "enqueue" => {
+                if let Some(Item::Video(v, _)) = self.left_items().get(self.vim_cursor).cloned() {
+                    self.enqueue(v, cx);
+                }
+            }
+            "hints" => {
                 let window_size = window.viewport_size();
                 // Only what's on screen (the list may have laid out rows below the fold).
                 let targets: Vec<_> = self
@@ -254,24 +320,13 @@ impl GpuTube {
                     self.hints = Some((targets, String::new()));
                 }
             }
-            "x" => {
-                if let Some(Item::Video(v, _)) = self.left_items().get(self.vim_cursor).cloned() {
-                    self.enqueue(v, cx);
-                }
-            }
-            "space" => self.toggle_play(cx),
-            "left" if active => self.seek_by(-5., cx),
-            "right" if active => self.seek_by(5., cx),
-            "," if active => self.seek_by(-10., cx),
-            "." if active => self.seek_by(10., cx),
-            "m" => self.player.toggle_mute(),
-            "v" => self.toggle_subtitles(cx),
-            "t" => self.cast_to(None, cx),
-            "+" | "=" => self.change_volume(5., cx),
-            "-" => self.change_volume(-5., cx),
-            "n" => self.next_prev(true, cx),
-            "p" => self.next_prev(false, cx),
-            "/" => self.open_search(window, cx),
+            "player_full" => self.toggle_player_full(cx),
+            "lower_full" => self.toggle_lower_full(window, cx),
+            "right_column" => self.toggle_right_collapsed(cx),
+            "left_column" => self.toggle_left_collapsed(cx),
+            "list_tab_prev" => self.cycle_tabs(-1, cx),
+            "list_tab_next" => self.cycle_tabs(1, cx),
+            "search" => self.open_search(window, cx),
             _ => return false,
         }
         self.prefetch_cursor(cx);
