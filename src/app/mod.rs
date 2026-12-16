@@ -130,6 +130,8 @@ pub(crate) struct GpuTube {
     pub(crate) vim_g: bool,
     /// First "y" of "yy" was pressed.
     pub(crate) vim_y: bool,
+    /// `Ctrl-w` was pressed, so the next key resizes a column/pane.
+    pub(crate) vim_w: bool,
     /// Selection per list, restored when going back to it.
     pub(crate) vim_positions: HashMap<String, usize>,
     /// Clickable elements and their click actions, collected every frame (Vim mode) for `f`.
