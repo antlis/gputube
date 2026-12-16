@@ -1,131 +1,77 @@
 import { fetchFunction } from './helpers.js';
 import { buildURL, GOOG_API_KEY } from 'bgutils-js/utils';
 import { BotGuardClient, parseChallengeData } from 'bgutils-js/botguard';
-import type { IBotguardClientSideBgChallenge, WebPoSignalOutput } from 'bgutils-js/shared-types';
+import type { WebPoSignalOutput } from 'bgutils-js/shared-types';
 import { WebPoMinter, createColdStartToken } from 'bgutils-js/webpo';
 
+const WAA_REQUEST_KEY = 'O43z0dpjhgX20SCx4KAo';
+
 export class BotguardService {
-  private readonly waaRequestKey = 'O43z0dpjhgX20SCx4KAo';
-
-  public botguardClient?: BotGuardClient;
-  public initializationPromise?: Promise<BotGuardClient | undefined> | null = null;
-  public integrityTokenBasedMinter?: WebPoMinter;
-  public bgChallenge?: IBotguardClientSideBgChallenge;
-
-  async init() {
-    if (this.initializationPromise) {
-      return await this.initializationPromise;
-    }
-
-    return this.setup();
-  }
-
-  private async setup() {
-    if (this.initializationPromise)
-      return await this.initializationPromise;
-
-    this.initializationPromise = this._initBotguard();
-
-    try {
-      this.botguardClient = await this.initializationPromise;
-      return this.botguardClient;
-    } finally {
-      this.initializationPromise = null;
-    }
-  }
-
-  private async _initBotguard() {
-    const challengeResponse = await fetchFunction(buildURL('Create', true), {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json+protobuf',
-        'x-goog-api-key': GOOG_API_KEY,
-        'x-user-agent': 'grpc-web-javascript/0.1'
-      },
-      body: JSON.stringify([ this.waaRequestKey ])
-    });
-
-    const challengeResponseData = await challengeResponse.json();
-    this.bgChallenge = parseChallengeData(challengeResponseData);
-
-    if (!this.bgChallenge)
-      return;
-
-    const interpreterJavascript = this.bgChallenge.interpreterJavascript?.privateDoNotAccessOrElseSafeScriptWrappedValue;
-
-    if (!interpreterJavascript) {
-      console.error('[BotguardService]', 'Could not get interpreter javascript. Interpreter Hash:', this.bgChallenge.interpreterHash);
-      return;
-    }
-
-    if (!document.getElementById(this.bgChallenge.interpreterHash!)) {
-      const script = document.createElement('script');
-      script.type = 'text/javascript';
-      script.id = this.bgChallenge.interpreterHash!;
-      script.textContent = interpreterJavascript;
-      document.head.appendChild(script);
-    }
-
-    this.botguardClient = await BotGuardClient.create({
-      globalObject: globalThis,
-      globalName: this.bgChallenge.globalName,
-      program: this.bgChallenge.program
-    });
-
-    if (this.bgChallenge) {
-      const webPoSignalOutput: WebPoSignalOutput = [];
-      const botguardResponse = await this.botguardClient.snapshot({ webPoSignalOutput });
-
-      const integrityTokenResponse = await fetchFunction(buildURL('GenerateIT', true), {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json+protobuf',
-          'x-goog-api-key': GOOG_API_KEY,
-          'x-user-agent': 'grpc-web-javascript/0.1'
-        },
-        body: JSON.stringify([ this.waaRequestKey, botguardResponse ])
-      });
-
-      const integrityTokenResponseData = await integrityTokenResponse.json();
-      const integrityToken = (integrityTokenResponseData[0] ?? integrityTokenResponseData.find?.((x: any) => typeof x === 'string')) as string | undefined;
-
-      if (!integrityToken) {
-        return;
-        return;
-      }
-
-      this.integrityTokenBasedMinter = await WebPoMinter.create({ integrityToken }, webPoSignalOutput);
-    }
-
-    return this.botguardClient;
-  }
+  private queue: Promise<unknown> = Promise.resolve();
 
   public mintColdStartToken(contentBinding: string) {
     return createColdStartToken(contentBinding);
   }
 
-  public isInitialized() {
-    return !!this.botguardClient && !!this.integrityTokenBasedMinter;
+  /** Mint a WebPo token bound to `contentBinding` from a fresh BotGuard challenge. */
+  public mintWebPoToken(contentBinding: string): Promise<string> {
+    const run = this.queue.then(
+      () => this.mintOnce(contentBinding),
+      () => this.mintOnce(contentBinding),
+    );
+    this.queue = run.catch(() => {});
+    return run;
   }
 
-  public dispose() {
-    if (this.botguardClient && this.bgChallenge) {
-      this.botguardClient.shutdown();
-      this.botguardClient = undefined;
-      this.integrityTokenBasedMinter = undefined;
+  private async mintOnce(contentBinding: string): Promise<string> {
+    // The jnn-pa endpoint (not YouTube's /api/jnn/v1) registers the WebPo minter in WebKitGTK.
+    const challengeResponse = await fetchFunction(buildURL('Create', false), {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json+protobuf',
+        'x-goog-api-key': GOOG_API_KEY,
+        'x-user-agent': 'grpc-web-javascript/0.1',
+      },
+      body: JSON.stringify([WAA_REQUEST_KEY]),
+    });
+    if (!challengeResponse.ok) throw new Error(`BotGuard Create HTTP ${challengeResponse.status}`);
+    const challenge = parseChallengeData(await challengeResponse.json());
+    if (!challenge?.program || !challenge.globalName) throw new Error('no BotGuard challenge');
+    const interpreter = challenge.interpreterJavascript?.privateDoNotAccessOrElseSafeScriptWrappedValue;
+    if (!interpreter) throw new Error('no BotGuard interpreter');
+    new Function(interpreter)();
 
-      const script = document.getElementById(this.bgChallenge.interpreterHash!);
-      if (script) {
-        script.remove();
+    const client = await BotGuardClient.create({
+      globalObject: globalThis,
+      globalName: challenge.globalName,
+      program: challenge.program,
+    });
+    try {
+      const webPoSignalOutput: WebPoSignalOutput = [];
+      const botguardResponse = await client.snapshot({ webPoSignalOutput }, 10_000);
+      if (!botguardResponse) throw new Error('empty BotGuard snapshot');
+      const res = await fetchFunction(buildURL('GenerateIT', false), {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json+protobuf',
+          'x-goog-api-key': GOOG_API_KEY,
+          'x-user-agent': 'grpc-web-javascript/0.1',
+        },
+        body: JSON.stringify([WAA_REQUEST_KEY, botguardResponse]),
+      });
+      if (!res.ok) throw new Error(`GenerateIT HTTP ${res.status}`);
+      const data = await res.json();
+      const integrityToken = Array.isArray(data) && typeof data[0] === 'string' ? data[0] : undefined;
+      if (!integrityToken) {
+        throw new Error(`GenerateIT returned no integrity token (signals=${webPoSignalOutput.length})`);
       }
+      const minter = await WebPoMinter.create({ integrityToken }, webPoSignalOutput);
+      return await minter.mintAsWebsafeString(contentBinding);
+    } finally {
+      try {
+        await client.shutdown();
+      } catch {}
     }
-  }
-
-  public async reinit() {
-    if (this.initializationPromise)
-      return this.initializationPromise;
-    this.dispose();
-    return this.setup();
   }
 }
 

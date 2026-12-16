@@ -27,6 +27,7 @@ mod imp {
         Create {
             window: u32,
             url: String,
+            user_agent: String,
             on_message: MessageCallback,
             reply: Sender<Result<(), String>>,
         },
@@ -74,8 +75,8 @@ mod imp {
                     let mut w = w.borrow_mut();
                     while let Ok(msg) = rx.try_recv() {
                         match msg {
-                            WorkerMsg::Create { window, url, on_message, reply } => {
-                                if let Err(e) = create(&mut w, window, &url, on_message) {
+                            WorkerMsg::Create { window, url, user_agent, on_message, reply } => {
+                                if let Err(e) = create(&mut w, window, &url, &user_agent, on_message) {
                                     let _ = reply.send(Err(e));
                                     continue;
                                 }
@@ -153,7 +154,7 @@ mod imp {
         WORKER.clone()
     }
 
-    fn create(w: &mut Worker, embed: u32, url: &str, on_message: MessageCallback) -> Result<(), String> {
+    fn create(w: &mut Worker, embed: u32, url: &str, user_agent: &str, on_message: MessageCallback) -> Result<(), String> {
         // A previous webview left behind by a timed-out close.
         w.webview = None;
         if let Some(old) = w.gtk_window.take() {
@@ -175,6 +176,7 @@ mod imp {
         let callback_ipc = callback.clone();
         let builder = wry::WebViewBuilder::new()
             .with_url(url)
+            .with_user_agent(user_agent)
             .with_autoplay(true)
             .with_visible(true)
             .with_focused(false)
@@ -222,11 +224,11 @@ mod imp {
     }
 
     impl WebView {
-        pub(crate) fn new(window: u32, url: &str, on_message: MessageCallback) -> Result<Self, String> {
+        pub(crate) fn new(window: u32, url: &str, user_agent: &str, on_message: MessageCallback) -> Result<Self, String> {
             let worker = worker();
             let (reply_tx, reply_rx) = mpsc::channel();
             worker
-                .send(WorkerMsg::Create { window, url: url.to_string(), on_message, reply: reply_tx })
+                .send(WorkerMsg::Create { window, url: url.to_string(), user_agent: user_agent.to_string(), on_message, reply: reply_tx })
                 .map_err(|_| "the webview thread stopped".to_string())?;
             match reply_rx.recv_timeout(Duration::from_secs(15)) {
                 Ok(Ok(())) => Ok(Self { worker, alive: Arc::new(AtomicBool::new(true)) }),
@@ -286,11 +288,12 @@ mod imp {
     }
 
     impl WebView {
-        pub(crate) fn new(window: u32, url: &str, on_message: MessageCallback) -> Result<Self, String> {
+        pub(crate) fn new(window: u32, url: &str, user_agent: &str, on_message: MessageCallback) -> Result<Self, String> {
             let state = Rc::new(RefCell::new(State { webview: None, ready: false, pending: Vec::new() }));
             let state_ipc = state.clone();
             let builder = wry::WebViewBuilder::new()
                 .with_url(url)
+                .with_user_agent(user_agent)
                 .with_autoplay(true)
                 .with_visible(true)
                 .with_focused(false)
@@ -347,7 +350,7 @@ mod imp {
     pub(crate) struct WebView;
 
     impl WebView {
-        pub(crate) fn new(_window: u32, _url: &str, _on_message: MessageCallback) -> Result<Self, String> {
+        pub(crate) fn new(_window: u32, _url: &str, _user_agent: &str, _on_message: MessageCallback) -> Result<Self, String> {
             Err("Shaka/SABR playback needs a supported webview on this system".into())
         }
 

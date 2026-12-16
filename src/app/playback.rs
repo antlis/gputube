@@ -354,7 +354,7 @@ impl GpuTube {
             }
             // If mpv went idle while we were loading (or just after), the streams likely failed
             // (e.g. 403 on cached URLs). Drop the prefetch cache and retry once.
-            if let (Some(_), Some(video), None, false) = (
+            if let (Some(s), Some(video), None, false) = (
                 state.filter(|s| s.idle && !s.ended && self.load_started.elapsed() > LOAD_GRACE),
                 self.current.clone(),
                 &self.casting,
@@ -363,7 +363,7 @@ impl GpuTube {
                 if self.stall_retried.as_ref().is_none_or(|(id, _)| id != &video.id) {
                     self.stall_retried = Some((video.id.clone(), true));
                     prefetch::forget(&video.id);
-                    self.link_start = Some(0.);
+                    self.link_start = Some(s.position);
                     self.start(video, false);
                     cx.notify();
                     return;

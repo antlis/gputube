@@ -34,7 +34,6 @@ let volume = 1;
 let muted = false;
 let speed = 1;
 let wantsPlay = false;
-let pendingReload: { videoId: string; resp: any } | null = null;
 let videoControls = true;
 let subtitlesButton = true;
 let storyboardData: any = null;
@@ -167,7 +166,7 @@ async function getInnertube(): Promise<Innertube> {
   return innertubePromise;
 }
 
-async function fetchPlayerResponse(videoId: string, reloadPlaybackContext?: any, start = 0) {
+async function fetchPlayerResponse(videoId: string, reloadPlaybackContext?: any) {
   const it = await getInnertube();
   const params: any = {
     videoId,
@@ -252,13 +251,7 @@ async function loadYoutube(cmd: any, gen: number) {
 
   const it = await getInnertube();
   if (gen !== generation) return;
-  let resp: any;
-  if (pendingReload && pendingReload.videoId === videoId) {
-    resp = pendingReload.resp;
-    pendingReload = null;
-  } else {
-    resp = await fetchPlayerResponse(videoId, undefined, start);
-  }
+  const resp = await fetchPlayerResponse(videoId);
   if (gen !== generation) return;
   const playerResponse = resp.data ?? resp;
   const cpn = Utils.generateRandomString(16);
@@ -293,7 +286,7 @@ async function loadYoutube(cmd: any, gen: number) {
   const useSabr = !!sabrUrl && !!sd.adaptive_formats?.length && !isPostLiveDVR;
   let manifestUri: string | undefined;
   if (useSabr) {
-    sabrAdapter = new SabrStreamingAdapter({
+    const adapter = new SabrStreamingAdapter({
       playerAdapter: new ShakaPlayerAdapter(),
       clientInfo: {
         osName: it.session.context.client.osName,
@@ -302,35 +295,57 @@ async function loadYoutube(cmd: any, gen: number) {
         clientVersion: it.session.context.client.clientVersion,
       },
     });
-    let botguardStarted = false;
-    sabrAdapter.onMintPoToken(async () => {
-      try {
-        if (!coldStartToken) coldStartToken = botguardService.mintColdStartToken(videoId);
-        if (!botguardService.isInitialized() && !botguardStarted) {
-          botguardStarted = true;
-          botguardService.init().catch(() => {});
-        }
-        if (botguardService.integrityTokenBasedMinter) {
-          return await botguardService.integrityTokenBasedMinter.mintAsWebsafeString(videoId);
-        }
-      } catch (e) { log('po token:', String(e)); }
-      return coldStartToken || '';
-    });
-    sabrAdapter.onReloadPlayerResponse(async (reloadPlaybackContext: any) => {
-      const reloadCount = Number(cmd._reload) || 0;
-      if (reloadCount >= 2) {
-        throw new Error('player reload requested repeatedly');
+    sabrAdapter = adapter;
+    let usedColdToken = false;
+    let webPoToken: string | undefined;
+    let webPoPromise: Promise<string> | null = null;
+    let webPoFailedAt = 0;
+    const mintWebPo = (): Promise<string> => {
+      if (!webPoPromise) {
+        webPoPromise = botguardService.mintWebPoToken(videoId).then((token) => {
+          webPoToken = token;
+          return token;
+        }).catch((e) => {
+          webPoPromise = null;
+          webPoFailedAt = Date.now();
+          log('botguard:', String(e));
+          throw e;
+        });
       }
-      const reloaded = await fetchPlayerResponse(videoId, reloadPlaybackContext, start);
-      pendingReload = { videoId, resp: reloaded };
-      // Restarting from the reloaded response avoids continuing the half-torn-down SABR request.
-      void load({ ...cmd, _reload: reloadCount + 1 });
-      throw new Error('player reload requested');
+      return webPoPromise;
+    };
+    adapter.onMintPoToken(async () => {
+      if (!coldStartToken) coldStartToken = botguardService.mintColdStartToken(videoId);
+      if (webPoToken) return webPoToken;
+      if (!usedColdToken) {
+        usedColdToken = true;
+        void mintWebPo().catch(() => {});
+        return coldStartToken;
+      }
+      if (webPoPromise) {
+        try { return await webPoPromise; } catch { return coldStartToken; }
+      }
+      if (Date.now() - webPoFailedAt < 5000) return coldStartToken;
+      try { return await mintWebPo(); } catch { return coldStartToken; }
     });
-    sabrAdapter.attach(p);
-    sabrAdapter.setStreamingURL(sabrUrl);
-    sabrAdapter.setUstreamerConfig(videoInfo.player_config?.media_common_config.media_ustreamer_request_config?.video_playback_ustreamer_config);
-    sabrAdapter.setServerAbrFormats(sd.adaptive_formats.map(buildSabrFormat));
+    adapter.onReloadPlayerResponse(async (reloadPlaybackContext: any) => {
+      const reloaded = await fetchPlayerResponse(videoId, reloadPlaybackContext);
+      const reloadedInfo = new YT.VideoInfo([reloaded], it.actions, Utils.generateRandomString(16));
+      const rsd = reloadedInfo.streaming_data;
+      if (!rsd) throw new Error('reload requested with no streaming data');
+      if (rsd.adaptive_formats) {
+        rsd.adaptive_formats = rsd.adaptive_formats.filter((f: any) => f.xtags !== 'CgcKAnZiEgEx' && !String(f.mime_type || '').includes('mp4a.40.5'));
+      }
+      const reloadedUrl = rsd.server_abr_streaming_url ? await it.session.player!.decipher(rsd.server_abr_streaming_url) : undefined;
+      if (!reloadedUrl) throw new Error('reload requested with no SABR streaming URL');
+      adapter.setStreamingURL(reloadedUrl);
+      adapter.setUstreamerConfig(reloadedInfo.player_config?.media_common_config.media_ustreamer_request_config?.video_playback_ustreamer_config);
+      if (rsd.adaptive_formats?.length) adapter.setServerAbrFormats(rsd.adaptive_formats.map(buildSabrFormat));
+    });
+    adapter.attach(p);
+    adapter.setStreamingURL(sabrUrl);
+    adapter.setUstreamerConfig(videoInfo.player_config?.media_common_config.media_ustreamer_request_config?.video_playback_ustreamer_config);
+    adapter.setServerAbrFormats(sd.adaptive_formats.map(buildSabrFormat));
   }
 
   if (currentIsLive) {
@@ -401,7 +416,6 @@ async function loadFile(cmd: any) {
 }
 
 async function load(cmd: any) {
-  if (!cmd._reload) pendingReload = null;
   if (cmd.videoControls !== undefined) videoControls = !!cmd.videoControls;
   if (cmd.subtitlesButton !== undefined) subtitlesButton = !!cmd.subtitlesButton;
   const gen = ++generation;

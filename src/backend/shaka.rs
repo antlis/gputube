@@ -148,7 +148,7 @@ impl Shaka {
         if !self.engine_alive() {
             let shared = self.shared.clone();
             let on_message: Box<dyn Fn(String) + Send + 'static> = Box::new(move |msg| handle_message(&shared, &msg));
-            let wv = WebView::new(wid, &self.server.url(), on_message)?;
+            let wv = WebView::new(wid, &self.server.url(), USER_AGENT, on_message)?;
             self.webview = Some(wv);
         }
         let (audio_only, max_height) = super::player::quality_plan(req.quality, req.settings);

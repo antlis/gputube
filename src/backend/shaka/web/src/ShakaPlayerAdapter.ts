@@ -189,12 +189,16 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
 
     const checkResultIntegrity = (result: UmpProcessingResult) => {
       if (!result.data && ((!!requestMetadata.error || requestMetadata.streamInfo?.streamProtectionStatus?.status === 3) && !requestMetadata.streamInfo?.sabrContextUpdate)) {
-        throw createRecoverableError('Server streaming error', requestMetadata);
+        const sabrError = requestMetadata.error?.sabrError;
+        const protection = requestMetadata.streamInfo?.streamProtectionStatus?.status;
+        const detail = sabrError ? `SABR error ${sabrError.type ?? '?'}/${sabrError.code ?? '?'}`
+          : protection ? `stream protection status ${protection}` : 'server error';
+        throw createRecoverableError(`Server streaming error (${detail})`, requestMetadata);
       }
     };
 
     const shouldReturnEmptyResponse = () => {
-      return requestMetadata.isSABR && (requestMetadata.streamInfo?.redirect || requestMetadata.streamInfo?.sabrContextUpdate);
+      return requestMetadata.isSABR && (requestMetadata.streamInfo?.redirect || requestMetadata.streamInfo?.sabrContextUpdate || requestMetadata.streamInfo?.reloadPlaybackContext);
     };
 
     try {
@@ -508,9 +512,6 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
         networkingEngine.unregisterRequestFilter(this.requestFilter);
         networkingEngine.unregisterResponseFilter(this.responseFilter);
       }
-
-      shaka.net.NetworkingEngine.unregisterScheme('http');
-      shaka.net.NetworkingEngine.unregisterScheme('https');
 
       this.player = null;
     }
