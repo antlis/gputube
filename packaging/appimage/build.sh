@@ -56,7 +56,7 @@ libmpv=$(ldconfig -p | awk '/libmpv\.so\.[0-9]+ / { print $NF; exit }')
   --library "$libmpv" \
   --executable "$dir/gputube" \
   --desktop-file "$dir/gputube.desktop" \
-  --icon-file "$dir/gputube.svg" \
+  --icon-file "$dir/gputube.png" \
   --custom-apprun "$here/AppRun"
 # linuxdeploy leaves out libraries it assumes every desktop has (its excludelist), and libmpv needs
 # some a clean machine may lack (found by check-clean.sh): copy those and what they need.

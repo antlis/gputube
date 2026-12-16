@@ -4,11 +4,12 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
-## 0.53.16 - 2026-12-16
+## 0.53.17 - 2026-12-16
 
 ### Added
 - Vim mode: `Ctrl-w` chord to resize columns/player (`>`/`<` left column, `+`/`-` player, `=` reset).
 - Configurable keybindings via optional `~/.config/gputube/keybindings.json` (normal/vim action maps, merged over defaults); cheatsheet reflects configured bindings.
+- AppImage: ship `packaging/gputube.png` as `.DirIcon` (file-manager icon) instead of the SVG, which appimagetool rejects.
 
 ## 0.53.14 - 2026-12-16
 

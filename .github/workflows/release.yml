@@ -40,7 +40,7 @@ jobs:
           name="gputube-${version}-x86_64-linux"
           mkdir "$name"
           strip -o "$name/gputube" target/release/gputube
-          cp LICENSE README.md CHANGELOG.md packaging/gputube.desktop packaging/gputube.svg "$name/"
+          cp LICENSE README.md CHANGELOG.md packaging/gputube.desktop packaging/gputube.svg packaging/gputube.png "$name/"
           tar czf "$name.tar.gz" "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
           echo "version=$version" >> "$GITHUB_OUTPUT"
