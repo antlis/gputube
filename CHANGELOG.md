@@ -4,10 +4,10 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
-## 0.53.20 - 2026-12-16
+## 0.53.21 - 2026-12-16
 
 ### Fixed
-- AppImage: build on Ubuntu 22.04 (glibc 2.35) so bundled libraries run on older LTS systems; was built on 24.04 and required GLIBC_2.38.
+- AppImage: build on Ubuntu 22.04 (glibc 2.35) so bundled libraries run on older LTS systems; drop libpipewire-0.3 (not available on 22.04) from bundled libs.
 
 ## 0.53.14 - 2026-12-16
 
