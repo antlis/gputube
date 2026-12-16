@@ -194,17 +194,22 @@ impl GpuTube {
                 .text_color(themed(TEXT))
                 .child(k.to_string())
         };
-        let (mut rest, groups) = if self.settings.vim { (&VIM_SHORTCUTS[..], &VIM_SHEET_GROUPS[..]) } else { (&SHORTCUTS[..], &SHEET_GROUPS[..]) };
+        let (items, groups): (Vec<(String, &'static str)>, &[(&str, usize, usize)]) = if self.settings.vim {
+            (self.keys.vim_cheatsheet_items(), &VIM_SHEET_GROUPS[..])
+        } else {
+            (self.keys.normal_cheatsheet_items(), &SHEET_GROUPS[..])
+        };
+        let mut rest: &[(String, &'static str)] = &items;
         let mut columns = [div().flex_1().min_w_0().flex().flex_col().gap_6(), div().flex_1().min_w_0().flex().flex_col().gap_6()];
         for &(title, n, col) in groups {
-            let (items, tail) = rest.split_at(n);
+            let (chunk, tail) = rest.split_at(n.min(rest.len()));
             rest = tail;
             let group = div()
                 .flex()
                 .flex_col()
                 .gap_2()
                 .child(div().pb_1().text_xs().text_color(themed(ACCENT)).child(title.to_uppercase()))
-                .children(items.iter().map(|(keys, what)| {
+                .children(chunk.iter().map(|(keys, what)| {
                     div()
                         .flex()
                         .items_center()
@@ -216,7 +221,7 @@ impl GpuTube {
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .children(keys.split(" / ").map(keycap)),
+                                .children(keys.split(" / ").map(|k| keycap(k))),
                         )
                         // min_w_0 so long descriptions wrap inside the card.
                         .child(div().flex_1().min_w_0().text_sm().text_color(themed(MUTED)).child(*what))

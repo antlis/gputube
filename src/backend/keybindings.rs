@@ -161,4 +161,85 @@ impl KeyBindings {
     pub fn vim_w_action(&self, token: &str) -> Option<&str> {
         self.vim_chord_action("C-w", token)
     }
+
+    pub fn vim_cheatsheet_items(&self) -> Vec<(String, &'static str)> {
+        let g = |a: &str| self.vim.get(a).cloned().unwrap_or_default();
+        let p = |a: &str, b: &str| format!("{} / {}", g(a), g(b));
+        vec![
+            (g("play_pause"), "Play / pause"),
+            (p("seek_back_5", "seek_forward_5"), "Back / forward 5 seconds"),
+            (p("seek_back_10", "seek_forward_10"), "Back / forward 10 seconds"),
+            (g("fullscreen"), "Fullscreen (Esc or f to leave)"),
+            (g("mute"), "Mute"),
+            (g("subtitles"), "Subtitles on / off"),
+            (g("cast"), "Cast the video to the first cast target (config.toml)"),
+            (p("volume_up", "volume_down"), "Volume up / down 5%"),
+            (p("next", "prev"), "Next / previous video"),
+            (g("copy_link"), "Copy the video's link"),
+            (g("copy_link_time"), "Copy the link at the current time"),
+            (g("open_browser"), "Open the video in your browser"),
+            (g("watch_later"), "Add the video to Watch later"),
+            ("Click / Double-click".into(), "Pause / fullscreen (on the video)"),
+            (p("move_down", "move_up"), "Move down / up the list"),
+            (format!("{} / {}", g("go_first"), g("go_last")), "First / last item"),
+            (p("page_down", "page_up"), "Move 10 down / up"),
+            (p("open", "open_alt"), "Open or play"),
+            (format!("{} / Backspace", g("back")), "Back"),
+            (p("tab_prev", "tab_next"), "Previous / next tab"),
+            (g("enqueue"), "Add the selected video to Up next"),
+            (g("hints"), "Click hints: type the label to click"),
+            ("Alt+← / Alt+→".into(), "Back / forward through the videos you played"),
+            (g("lower_full"), "Lower pane full height, and back"),
+            (g("player_full"), "Player full height (hide the lower pane), and back"),
+            (p("list_tab_prev", "list_tab_next"), "Previous / next tab (header tabs, then the lower pane's)"),
+            ("1 - 9".into(), "Switch tab, in the order shown: header tabs, then the lower pane's"),
+            ("Tab / ⇧Tab".into(), "Move the focus ring (Enter or Space presses, Esc clears)"),
+            (g("left_column"), "Hide or show the left column"),
+            (g("right_column"), "Hide or show the right column"),
+            (
+                format!("{} / {} / {} / {} / {}", g("resize_left_grow"), g("resize_left_shrink"), g("resize_player_grow"), g("resize_player_shrink"), g("resize_reset")),
+                "Resize columns and player split ( = resets)",
+            ),
+            (g("search"), "Search (a pasted YouTube link plays)"),
+            ("Ctrl-v".into(), "Play the YouTube link on the clipboard"),
+            (g("filter"), "Filter the list (channels, videos, history)"),
+            ("?".into(), "Show these shortcuts"),
+            ("Esc".into(), "Cancel / close / back"),
+        ]
+    }
+
+    pub fn normal_cheatsheet_items(&self) -> Vec<(String, &'static str)> {
+        let g = |a: &str| self.normal.get(a).cloned().unwrap_or_default();
+        let p = |a: &str, b: &str| format!("{} / {}", g(a), g(b));
+        vec![
+            (p("play_pause", "play_pause_alt"), "Play / pause"),
+            (p("seek_back_5", "seek_forward_5"), "Back / forward 5 seconds"),
+            (p("seek_back_10", "seek_forward_10"), "Back / forward 10 seconds"),
+            (g("fullscreen"), "Fullscreen (Esc or f to leave)"),
+            (g("mute"), "Mute"),
+            (g("subtitles"), "Subtitles on / off"),
+            (g("cast"), "Cast the video to the first cast target (config.toml)"),
+            (p("volume_up", "volume_down"), "Volume up / down 5%"),
+            (p("next", "prev"), "Next / previous video"),
+            (g("copy_link"), "Copy the video's link"),
+            (g("copy_link_time"), "Copy the link at the current time"),
+            (g("open_browser"), "Open the video in your browser"),
+            (g("watch_later"), "Add the video to Watch later"),
+            ("Click / Double-click".into(), "Pause / fullscreen (on the video)"),
+            ("Alt+← / Alt+→".into(), "Back / forward through the videos you played"),
+            (g("lower_full"), "Lower pane full height, and back"),
+            (g("player_full"), "Player full height (hide the lower pane), and back"),
+            (p("tab_prev", "tab_next"), "Previous / next tab (header tabs, then the lower pane's)"),
+            ("1 - 9".into(), "Switch tab, in the order shown: header tabs, then the lower pane's"),
+            ("Tab / ⇧Tab".into(), "Move the focus ring (Enter or Space presses, Esc clears)"),
+            (g("left_column"), "Hide or show the left column"),
+            (g("right_column"), "Hide or show the right column"),
+            (g("search"), "Search (a pasted YouTube link plays)"),
+            ("Ctrl-v".into(), "Play the YouTube link on the clipboard"),
+            ("Ctrl-f".into(), "Filter the list (channels, videos, history)"),
+            ("?".into(), "Show these shortcuts"),
+            ("Esc".into(), "Close the playlist picker, or go back from a channel"),
+            ("Esc".into(), "Close this sheet"),
+        ]
+    }
 }

@@ -159,7 +159,7 @@ pub(crate) const SHORTCUTS: [(&str, &str); 29] = [
 ];
 
 /// Cheatsheet groups: title, how many SHORTCUTS entries it takes (in order), and its column.
-pub(crate) const SHEET_GROUPS: [(&str, usize, usize); 2] = [("Playback", 9, 0), ("Navigation", 15, 1)];
+pub(crate) const SHEET_GROUPS: [(&str, usize, usize); 2] = [("Playback", 9, 0), ("Navigation", 19, 1)];
 
 /// Vim mode's keys (case matters: ⇧ means Shift).
 pub(crate) const VIM_SHORTCUTS: [(&str, &str); 36] = [
