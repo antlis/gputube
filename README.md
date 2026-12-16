@@ -8,7 +8,7 @@
 > and changes between versions (settings, shortcuts and files may change). Linux (X11 and Wayland)
 > and Windows x86_64; macOS is not supported. Bug reports and feedback are welcome.
 
-A lightweight, configurable YouTube desktop client, written in Rust with
+A configurable YouTube desktop client, written in Rust with
 [GPUI](https://crates.io/crates/gpui) (the UI framework behind the Zed editor), with
 [mpv](https://mpv.io) for playback and [yt-dlp](https://github.com/yt-dlp/yt-dlp) for data.
 
