@@ -477,8 +477,17 @@ fn window_options(_cfg: &Config, s: &Settings, own_window: bool, corner: bool) -
     // window has nothing else, so it keeps them). `mpv_args` below can still override these.
     if !pip && !s.native_controls {
         out.extend(
-            ["--osc=no", "--osd-level=0", "--input-default-bindings=no", "--input-builtin-bindings=no", "--input-vo-keyboard=no"]
-                .map(String::from),
+            [
+                "--osc=no",
+                "--osd-level=0",
+                "--input-default-bindings=no",
+                "--input-builtin-bindings=no",
+                "--input-vo-keyboard=no",
+                // Left-drag would move mpv's own window; under --wid that is the video square.
+                "--window-dragging=no",
+                "--input-builtin-dragging=no",
+            ]
+            .map(String::from),
         );
     }
     // Subtitles are downloaded by the app (YouTube refuses mpv's own request for them) and
