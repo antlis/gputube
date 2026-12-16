@@ -359,7 +359,7 @@ impl GpuTube {
                     )
                     .child(
                         div().px_4().pb_2().text_xs().text_color(themed(MUTED)).child(
-                            "Signing in keeps failing, or the browser says you are signed out? Clear the cookies of youtube.com and google.com in the browser (its Settings → Privacy → Cookies and site data), then sign in again. The app can't clear a browser's cookies for you.",
+                            "Signing in keeps failing, or the browser says you are signed out? Close the browser fully and open it again, then press Try again: a browser left running can keep its newest cookies in memory only. If that doesn't help, clear the cookies of youtube.com and google.com in the browser (its Settings → Privacy → Cookies and site data), then sign in again. The app can't clear a browser's cookies for you.",
                         ),
                     );
             }
