@@ -162,7 +162,7 @@ pub(crate) const SHORTCUTS: [(&str, &str); 29] = [
 pub(crate) const SHEET_GROUPS: [(&str, usize, usize); 2] = [("Playback", 9, 0), ("Navigation", 15, 1)];
 
 /// Vim mode's keys (case matters: ⇧ means Shift).
-pub(crate) const VIM_SHORTCUTS: [(&str, &str); 35] = [
+pub(crate) const VIM_SHORTCUTS: [(&str, &str); 36] = [
     ("Space", "Play / pause"),
     ("← / →", "Back / forward 5 seconds"),
     (", / .", "Back / forward 10 seconds"),
@@ -193,6 +193,7 @@ pub(crate) const VIM_SHORTCUTS: [(&str, &str); 35] = [
     ("Tab / ⇧Tab", "Move the focus ring (Enter or Space presses, Esc clears)"),
     ("b", "Hide or show the left column"),
     ("⇧B", "Hide or show the right column"),
+    ("Ctrl-w > / < / + / - / =", "Resize columns and player split ( = resets)"),
     ("/", "Search (a pasted YouTube link plays)"),
     ("Ctrl-v", "Play the YouTube link on the clipboard"),
     ("Ctrl-f", "Filter the list (channels, videos, history)"),
@@ -200,4 +201,4 @@ pub(crate) const VIM_SHORTCUTS: [(&str, &str); 35] = [
     ("Esc", "Cancel / close / back"),
 ];
 
-pub(crate) const VIM_SHEET_GROUPS: [(&str, usize, usize); 3] = [("Playback", 10, 0), ("Navigation", 16, 1), ("General", 4, 0)];
+pub(crate) const VIM_SHEET_GROUPS: [(&str, usize, usize); 3] = [("Playback", 10, 0), ("Navigation", 16, 1), ("General", 10, 0)];
