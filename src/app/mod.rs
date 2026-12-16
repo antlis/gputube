@@ -509,6 +509,7 @@ impl GpuTube {
             chapter_shown: None,
             vim_g: false,
             vim_y: false,
+            vim_w: false,
             vim_positions: HashMap::new(),
             hint_targets: Rc::new(RefCell::new(Vec::new())),
             kb_focus: None,

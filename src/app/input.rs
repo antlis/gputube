@@ -177,6 +177,19 @@ impl GpuTube {
         }
         let pending_g = std::mem::take(&mut self.vim_g);
         let pending_y = std::mem::take(&mut self.vim_y);
+        let pending_w = std::mem::take(&mut self.vim_w);
+        if pending_w {
+            match token.as_str() {
+                ">" | "l" => self.resize_split(Split::Columns, 0.05, cx),
+                "<" | "h" => self.resize_split(Split::Columns, -0.05, cx),
+                "+" | "k" => self.resize_split(Split::Player, 0.05, cx),
+                "-" | "j" => self.resize_split(Split::Player, -0.05, cx),
+                "=" => self.reset_splits(cx),
+                "escape" => {}
+                _ => return false,
+            }
+            return true;
+        }
         let active = self.state.is_some() || self.casting.is_some();
         let len = self.left_items().len();
         let page = 10;
@@ -210,6 +223,7 @@ impl GpuTube {
             "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => self.tab_number(token.parse().unwrap_or(0), cx),
             "y" => self.vim_y = true,
             "g" => self.vim_g = true,
+            "C-w" => self.vim_w = true,
             "G" => self.vim_move(isize::MAX, len, window),
             "enter" | "l" => self.vim_activate(cx),
             "h" | "backspace" | "escape" => {

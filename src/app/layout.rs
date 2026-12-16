@@ -129,4 +129,36 @@ impl GpuTube {
         tabs.push(Tab::Settings);
         tabs
     }
+
+    /// Resize a layout split by `delta` and persist.
+    pub(crate) fn resize_split(&mut self, split: Split, delta: f32, cx: &mut Context<Self>) {
+        match split {
+            Split::Columns => {
+                self.left_collapsed = false;
+                self.right_collapsed = false;
+                self.settings.split = (self.settings.split + delta).clamp(0.2, 0.8);
+                self.sync_embed();
+            }
+            Split::Player => {
+                self.player_full = false;
+                self.lower_full = false;
+                self.settings.player = (self.settings.player + delta).clamp(0.02, 0.9);
+            }
+            Split::Continue => {}
+        }
+        self.settings.save();
+        cx.notify();
+    }
+
+    pub(crate) fn reset_splits(&mut self, cx: &mut Context<Self>) {
+        self.settings.split = 0.5;
+        self.settings.player = 0.5;
+        self.left_collapsed = false;
+        self.right_collapsed = false;
+        self.player_full = false;
+        self.lower_full = false;
+        self.sync_embed();
+        self.settings.save();
+        cx.notify();
+    }
 }
