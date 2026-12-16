@@ -60,7 +60,7 @@ libmpv=$(ldconfig -p | awk '/libmpv\.so\.[0-9]+ / { print $NF; exit }')
   --custom-apprun "$here/AppRun"
 # linuxdeploy leaves out libraries it assumes every desktop has (its excludelist), and libmpv needs
 # some a clean machine may lack (found by check-clean.sh): copy those and what they need.
-host_only='^(linux-vdso|ld-linux|libc|libm|libdl|libpthread|librt|libresolv|libutil|libnsl|libgcc_s|libstdc\+\+|libGL|libEGL|libGLX|libGLdispatch|libOpenGL|libvulkan|libdrm|libgbm|libxcb|libX|libxkbcommon|libwayland)[.-]'
+host_only='^(linux-vdso|ld-linux|libc|libm|libdl|libpthread|librt|libresolv|libutil|libnsl|libgcc_s|libstdc\+\+|libGL|libEGL|libGLX|libGLdispatch|libOpenGL|libvulkan|libdrm|libgbm|libxcb|libX|libwayland)[.-]'
 extra() {
   local name=$1 path
   [ -e "AppDir/usr/lib/$name" ] && return 0

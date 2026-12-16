@@ -4,7 +4,7 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
-## 0.53.18 - 2026-12-16
+## 0.53.19 - 2026-12-16
 
 ### Fixed
 - AppImage: bundle `libxkbcommon-x11.so.0`/`libxkbcommon.so.0` so the AppImage starts; ship `packaging/gputube.png` as `.DirIcon` (file-manager icon) instead of the SVG, which appimagetool rejects.
