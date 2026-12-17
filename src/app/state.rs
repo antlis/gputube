@@ -139,6 +139,16 @@ pub(crate) struct Casting {
     pub(crate) sent: usize,
 }
 
+/// An in-progress TV/Google device-code sign-in.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DeviceLogin {
+    /// Bumped on start/cancel, so a stale browser poll stops updating the UI.
+    pub(crate) attempt: u64,
+    pub(crate) starting: bool,
+    pub(crate) code: Option<crate::backend::oauth::DeviceCode>,
+    pub(crate) error: Option<String>,
+}
+
 /// Progress of the Connect YouTube / Test connection flow in Settings.
 #[derive(Clone, Default)]
 pub(crate) enum Connect {
@@ -257,11 +267,13 @@ pub(crate) fn clear_failed<T>(load: &mut Load<T>) {
 /// Whether a list's error reads like a login problem (and not, say, a network one).
 pub(crate) fn looks_like_login_error(error: &str) -> bool {
     let e = error.to_lowercase();
-    ["sign in", "log in", "login", "cookie", "unauthorized", "403"].iter().any(|p| e.contains(p))
+    ["sign in", "sign-in", "log in", "login", "cookie", "unauthorized", "403"].iter().any(|p| e.contains(p))
 }
 
 pub(crate) fn session_hint(error: String) -> String {
-    if error.contains("cookies database") {
+    if error.contains("no longer accepts") {
+        error
+    } else if error.contains("cookies database") {
         "Couldn't find that browser's profile: is it installed, and has it been opened once?".into()
     } else if error.contains("no YouTube login cookies") {
         "That browser has no YouTube login cookies: open youtube.com in it while signed in, then try again (signing in only at accounts.google.com is not enough; Chromium browsers also need an unlocked keyring).".into()

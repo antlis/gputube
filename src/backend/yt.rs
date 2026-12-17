@@ -623,6 +623,9 @@ pub fn feed(cfg: &Config, on: &mut dyn FnMut(Video)) -> Result<(), String> {
 /// player answers carry no formats), and the feed answers "Login details are needed"
 /// without a login.
 pub fn auth_probe(cfg: &Config) -> Result<(), String> {
+    if matches!(cfg.auth, crate::backend::auth::Auth::Device) {
+        return crate::backend::account::with_shared(cfg, |a| a.me().map(drop));
+    }
     let out = crate::backend::prefetch::ytdlp()
         .env("PYCRYPTODOME_DISABLE_GMP", "1")
         .args(["--no-update", "--flat-playlist", "-j", "--no-warnings", "--playlist-end", "1"])
@@ -1166,6 +1169,10 @@ pub fn group_videos(cfg: &Config, url: &str, on: &mut dyn FnMut(Video)) -> Resul
 /// Put a video in the account's YouTube history, as watching it does (yt-dlp's `--mark-watched`
 /// sends the same playback ping the site does). Needs the login; no download happens.
 pub fn mark_watched(cfg: &Config, id: &str) -> Result<(), String> {
+    // shortcut: TV device login does not report watch time yet; playback stays anonymous.
+    if matches!(cfg.auth, crate::backend::auth::Auth::Device) {
+        return Ok(());
+    }
     let out = crate::backend::prefetch::ytdlp()
         .env("PYCRYPTODOME_DISABLE_GMP", "1")
         .args(["--no-update", "--no-warnings", "--skip-download", "--no-playlist", "--mark-watched", "--ignore-no-formats-error"])

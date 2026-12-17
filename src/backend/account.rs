@@ -3,6 +3,7 @@
 //! cookies plus a SAPISIDHASH Authorization header. Cookies stay in memory only.
 
 use crate::backend::auth::Auth;
+use crate::backend::oauth;
 use crate::backend::store::Config;
 use crate::backend::yt::{Comment, Group, Video};
 use serde_json::{Value, json};
@@ -20,6 +21,8 @@ pub struct Account {
     sapisid: String,
     /// Made from cookies kept from an earlier export (`kept`), which YouTube may have rotated since.
     pub from_kept: bool,
+    /// Uses the TV device login's bearer token instead of browser cookies.
+    tv: bool,
 }
 
 /// The account the list fetches use (see `yt.rs`), so each doesn't export the browser's cookies
@@ -57,7 +60,7 @@ pub fn with_shared<R>(cfg: &Config, mut f: impl FnMut(&Account) -> Result<R, Str
     match f(&a) {
         // Kept cookies, or ones read at start that YouTube has rotated since (a long-running app):
         // read the browser's again, which is what restarting the app did.
-        Err(e) if a.from_kept || e == SIGNED_OUT => {
+        Err(e) if a.from_kept || (e == SIGNED_OUT && !a.tv) => {
             crate::backend::yt::timing(&format!("cookies refused ({e})"), std::time::Instant::now());
             f(&*refresh(cfg, &a)?)
         }
@@ -181,6 +184,7 @@ pub struct HistoryPage {
 /// "@username", and the avatar the guide draws next to it.
 #[derive(Clone, Debug, Default)]
 pub struct Me {
+    pub name: Option<String>,
     pub handle: Option<String>,
     pub avatar: Option<String>,
 }
@@ -212,7 +216,7 @@ pub struct SaveOption {
 }
 
 /// What a failed account call says when YouTube no longer accepts the login (see `signed_out`).
-pub const SIGNED_OUT: &str = "YouTube no longer accepts your saved login. Open youtube.com in your browser (log in again if it asks), then press Try again in Settings → Account.";
+pub const SIGNED_OUT: &str = "YouTube no longer accepts this account's sign-in. Sign in again in Settings → Account.";
 
 /// Whether YouTube answered as to a signed-out visitor (its responses say so in `loggedOut`).
 fn signed_out(response: &Value) -> bool {
@@ -244,6 +248,9 @@ impl Account {
     /// Read the YouTube cookies: from a cookies file, or exported from the browser via yt-dlp
     /// into a private runtime file that is deleted right after reading (and kept, see `KEEP`).
     pub fn load_fresh(cfg: &Config) -> Result<Self, String> {
+        if matches!(cfg.auth, Auth::Device) {
+            return Self::tv();
+        }
         let text = match &cfg.auth {
             Auth::CookiesFile(f) => std::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?,
             Auth::Browser(browser) => {
@@ -261,7 +268,7 @@ impl Account {
                 }
                 text
             }
-            Auth::None => return Err("not logged in".into()),
+            Auth::Device | Auth::None => return Err("not logged in".into()),
         };
         let account = Self::from_cookies(&text)?;
         // Only a login is kept: anything else would stand in for the browser's for hours.
@@ -273,7 +280,16 @@ impl Account {
 
     /// No login: what YouTube answers anyone (search, public playlists).
     pub fn anonymous() -> Self {
-        Self { cookie_header: String::new(), sapisid: String::new(), from_kept: false }
+        Self { cookie_header: String::new(), sapisid: String::new(), from_kept: false, tv: false }
+    }
+
+    /// The TV device login's account (tokens live in oauth.json).
+    fn tv() -> Result<Self, String> {
+        if oauth::signed_in() {
+            Ok(Self { cookie_header: String::new(), sapisid: String::new(), from_kept: false, tv: true })
+        } else {
+            Err("not logged in".into())
+        }
     }
 
     /// Parse a Netscape cookies.txt; needs at least one YouTube login cookie.
@@ -292,12 +308,16 @@ impl Account {
         // YouTube itself falls back to __Secure-3PAPISID when SAPISID is missing.
         let sapisid = get("SAPISID").or_else(|| get("__Secure-3PAPISID")).ok_or("no YouTube login cookies")?;
         let cookie_header = cookies.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; ");
-        Ok(Self { cookie_header, sapisid, from_kept: false })
+        Ok(Self { cookie_header, sapisid, from_kept: false, tv: false })
     }
 
     /// Who is signed in: the guide endpoint's entry for your own channel. A missing handle
     /// is not an error — only a failed request is (expired cookies answer 401/403).
     pub fn me(&self) -> Result<Me, String> {
+        if self.tv {
+            let info = oauth::fetch_me()?;
+            return Ok(Me { name: Some(info.name), handle: info.handle, avatar: info.avatar });
+        }
         let guide = self.post("guide", json!({}))?;
         let (mut handle, mut avatar) = (None, None);
         walk(&guide, &mut |key, v| match key {
@@ -308,7 +328,12 @@ impl Account {
             "accountName" if handle.is_none() => handle = renderer_text(v),
             _ => {}
         });
-        Ok(Me { handle, avatar })
+        Ok(Me { name: None, handle, avatar })
+    }
+
+    /// Account-level request: the TV client when signed in with Google, else the cookie client.
+    fn account_post(&self, endpoint: &str, body: Value) -> Result<Value, String> {
+        if self.tv { oauth::tv_call(endpoint, body) } else { self.post(endpoint, body) }
     }
 
     fn post(&self, endpoint: &str, mut body: Value) -> Result<Value, String> {
@@ -347,7 +372,11 @@ impl Account {
 
     /// Like and subscription state for a video (read-only).
     pub fn status(&self, video_id: &str) -> Result<VideoStatus, String> {
-        let next = self.watch_page(video_id)?;
+        let next = if self.tv {
+            Arc::new(self.account_post("next", json!({ "videoId": video_id }))?)
+        } else {
+            self.watch_page(video_id)?
+        };
         // The first subscribe button / like state is the watched video's; related videos come later.
         let (mut sub, mut like, mut owner, mut primary) = (None, None, None, None);
         walk(&next, &mut |key, v| match key {
@@ -388,13 +417,13 @@ impl Account {
     /// `watched`. Shorts are in it too (`short`). A video watched on several
     /// days is listed once, at its latest.
     pub fn history(&self, limit: usize) -> Result<HistoryPage, String> {
-        let resp = self.post("browse", json!({ "browseId": "FEhistory" }))?;
+        let resp = self.account_post("browse", json!({ "browseId": "FEhistory" }))?;
         self.history_pages(resp, limit)
     }
 
     /// The history page after one already read, continuing from its `next` token.
     pub fn history_more(&self, token: &str, limit: usize) -> Result<HistoryPage, String> {
-        let resp = self.post("browse", json!({ "continuation": token }))?;
+        let resp = self.account_post("browse", json!({ "continuation": token }))?;
         self.history_pages(resp, limit)
     }
 
@@ -412,7 +441,7 @@ impl Account {
             if out.len() >= limit || next.is_none() {
                 return Ok(HistoryPage { videos: out, next });
             }
-            resp = self.post("browse", json!({ "continuation": next.as_deref() }))?;
+            resp = self.account_post("browse", json!({ "continuation": next.as_deref() }))?;
         }
         Ok(HistoryPage { videos: out, next })
     }
@@ -421,9 +450,17 @@ impl Account {
     /// which YouTube lists elsewhere. Follows the continuation pages.
     pub fn playlists(&self) -> Result<Vec<crate::backend::yt::Group>, String> {
         let mut out = Vec::new();
-        let mut resp = self.post("browse", json!({ "browseId": "FEplaylist_aggregation" }))?;
+        let mut resp = self.account_post("browse", json!({ "browseId": "FEplaylist_aggregation" }))?;
         for _ in 0..8 {
             walk(&resp, &mut |key, v| {
+                if key == "tileRenderer" {
+                    if let Some(g) = tv_playlist_group(v) {
+                        if g.id != "WL" && g.id != "LL" {
+                            out.push(g);
+                        }
+                    }
+                    return;
+                }
                 if key != "lockupViewModel" || v["contentType"] != "LOCKUP_CONTENT_TYPE_PLAYLIST" {
                     return;
                 }
@@ -450,7 +487,7 @@ impl Account {
                 }
             });
             match token {
-                Some(token) => resp = self.post("browse", json!({ "continuation": token }))?,
+                Some(token) => resp = self.account_post("browse", json!({ "continuation": token }))?,
                 None => break,
             }
         }
@@ -462,8 +499,8 @@ impl Account {
     /// The videos of a browse page ("FEsubscriptions", "FEwhat_to_watch", "VL<playlist id>"),
     /// handed to `on` page by page as they arrive, until `limit`. The number delivered.
     pub fn browse_videos(&self, browse_id: &str, limit: usize, on: &mut dyn FnMut(Video)) -> Result<usize, String> {
-        let first = self.post("browse", json!({ "browseId": browse_id }))?;
-        self.paged("browse", first, limit, collect_videos, |v| &v.id, on)
+        let first = self.account_post("browse", json!({ "browseId": browse_id }))?;
+        self.paged(self.tv, "browse", first, limit, collect_videos, |v| &v.id, on)
     }
 
     /// Search results, page by page, until `limit`. `params` is the base64 protobuf of the UI's filters.
@@ -473,7 +510,7 @@ impl Account {
             body["params"] = json!(params);
         }
         let first = self.post("search", body)?;
-        self.paged("search", first, limit, collect_videos, |v| &v.id, on)
+        self.paged(false, "search", first, limit, collect_videos, |v| &v.id, on)
     }
 
     /// A video's watch page data (`next`): its like and subscribe state, the way to its comments.
@@ -515,7 +552,7 @@ impl Account {
         });
         let token = token.ok_or("no comments")?;
         let first = self.post("next", json!({ "continuation": token }))?;
-        self.paged("next", first, limit, collect_comments, |c: &(String, Comment)| &c.0, &mut |(_, c)| on(c))
+        self.paged(false, "next", first, limit, collect_comments, |c: &(String, Comment)| &c.0, &mut |(_, c)| on(c))
     }
 
     /// One tab of a channel, page by page, until `limit`. `channel`: a channel id (UC…), or a
@@ -548,20 +585,30 @@ impl Account {
             v.channel_url = v.channel_url.or_else(|| Some(url.clone()));
             on(v)
         };
-        self.paged("browse", first, limit, collect_videos, |v| &v.id, &mut named)
+        self.paged(false, "browse", first, limit, collect_videos, |v| &v.id, &mut named)
     }
 
     /// The channels the account is subscribed to (YouTube's own list of them), page by page.
     pub fn subscribed_channels(&self, on: &mut dyn FnMut(Group)) -> Result<usize, String> {
+        if self.tv {
+            let resp = self.account_post("browse", json!({ "browseId": "FEsubscriptions" }))?;
+            let mut seen = std::collections::HashSet::new();
+            for g in tv_subscribed_channels(&resp) {
+                if seen.insert(g.id.clone()) {
+                    on(g);
+                }
+            }
+            return Ok(seen.len());
+        }
         let first = self.post("browse", json!({ "browseId": "FEchannels" }))?;
         // The page itself is a random slice of the list, cut short (YouTube's "A-Z" order).
         // The sort chip's other order asks for the list afresh and answers with all of it.
         match sort_token(&first) {
             Some(token) => {
                 let all = self.post("browse", json!({ "continuation": token }))?;
-                self.paged("browse", all, 5000, collect_channels, |g| &g.id, on)
+                self.paged(false, "browse", all, 5000, collect_channels, |g| &g.id, on)
             }
-            None => self.paged("browse", first, 5000, collect_channels, |g| &g.id, on),
+            None => self.paged(false, "browse", first, 5000, collect_channels, |g| &g.id, on),
         }
     }
 
@@ -569,6 +616,7 @@ impl Account {
     /// nothing new; a failed later page keeps what arrived.
     fn paged<T>(
         &self,
+        tv: bool,
         endpoint: &str,
         mut resp: Value,
         limit: usize,
@@ -588,7 +636,12 @@ impl Account {
                 break;
             }
             let Some(token) = continuation_token(&resp) else { break };
-            match self.post(endpoint, json!({ "continuation": token })) {
+            let page = if tv {
+                self.account_post(endpoint, json!({ "continuation": token }))
+            } else {
+                self.post(endpoint, json!({ "continuation": token }))
+            };
+            match page {
                 Ok(next) => resp = next,
                 Err(_) if !seen.is_empty() => break,
                 Err(e) => return Err(e),
@@ -599,23 +652,23 @@ impl Account {
 
     pub fn subscribe(&self, channel_id: &str, on: bool) -> Result<(), String> {
         let ep = if on { "subscription/subscribe" } else { "subscription/unsubscribe" };
-        self.post(ep, json!({ "channelIds": [channel_id] })).map(drop)
+        self.account_post(ep, json!({ "channelIds": [channel_id] })).map(drop)
     }
 
     pub fn like(&self, video_id: &str, on: bool) -> Result<(), String> {
         let ep = if on { "like/like" } else { "like/removelike" };
-        self.post(ep, json!({ "target": { "videoId": video_id } })).map(drop)
+        self.account_post(ep, json!({ "target": { "videoId": video_id } })).map(drop)
     }
 
     pub fn dislike(&self, video_id: &str, on: bool) -> Result<(), String> {
         let ep = if on { "like/dislike" } else { "like/removelike" };
-        self.post(ep, json!({ "target": { "videoId": video_id } })).map(drop)
+        self.account_post(ep, json!({ "target": { "videoId": video_id } })).map(drop)
     }
 
     /// The playlists the video can be saved to (only your own, Watch later left out) and which
     /// already hold it: what YouTube's own Save menu shows. Read-only.
     pub fn save_options(&self, video_id: &str) -> Result<Vec<SaveOption>, String> {
-        let resp = self.post("playlist/get_add_to_playlist", json!({ "videoIds": [video_id], "excludeWatchLater": true }))?;
+        let resp = self.account_post("playlist/get_add_to_playlist", json!({ "videoIds": [video_id], "excludeWatchLater": true }))?;
         let mut out = Vec::new();
         walk(&resp, &mut |key, v| {
             if key == "playlistAddToOptionRenderer" {
@@ -634,7 +687,7 @@ impl Account {
             "actions": [{ "action": "ACTION_ADD_VIDEO", "addedVideoId": video_id }],
         });
         // YouTube answers 200 either way; the status says whether it really happened.
-        let resp = self.post("browse/edit_playlist", body)?;
+        let resp = self.account_post("browse/edit_playlist", body)?;
         match resp["status"].as_str() {
             Some("STATUS_SUCCEEDED") => Ok(()),
             _ => Err(format!("YouTube didn't add it ({})", refusal(&resp))),
@@ -643,7 +696,7 @@ impl Account {
 
     /// One `edit_playlist` action on a playlist of yours; `what` names it in the error.
     fn edit_playlist(&self, playlist_id: &str, action: Value, what: &str) -> Result<(), String> {
-        let resp = self.post("browse/edit_playlist", json!({ "playlistId": playlist_id, "actions": [action] }))?;
+        let resp = self.account_post("browse/edit_playlist", json!({ "playlistId": playlist_id, "actions": [action] }))?;
         match resp["status"].as_str() {
             Some("STATUS_SUCCEEDED") => Ok(()),
             _ => Err(format!("YouTube didn't {what} ({})", refusal(&resp))),
@@ -667,13 +720,13 @@ impl Account {
 
     /// Make a new, private playlist holding `video_ids`; its id.
     pub fn create_playlist(&self, title: &str, video_ids: &[String]) -> Result<String, String> {
-        let resp = self.post("playlist/create", json!({ "title": title, "privacyStatus": "PRIVATE", "videoIds": video_ids }))?;
+        let resp = self.account_post("playlist/create", json!({ "title": title, "privacyStatus": "PRIVATE", "videoIds": video_ids }))?;
         resp["playlistId"].as_str().map(String::from).ok_or_else(|| format!("YouTube didn't create it ({})", refusal(&resp)))
     }
 
     /// Delete one of your playlists for good.
     pub fn delete_playlist(&self, playlist_id: &str) -> Result<(), String> {
-        let resp = self.post("playlist/delete", json!({ "playlistId": playlist_id }))?;
+        let resp = self.account_post("playlist/delete", json!({ "playlistId": playlist_id }))?;
         // Delete answers with a command (reload the page, show "Playlist deleted"), not a status.
         if resp["command"].is_object() || resp["status"].as_str() == Some("STATUS_SUCCEEDED") {
             Ok(())
@@ -688,7 +741,7 @@ impl Account {
         let mut body = json!({ "browseId": format!("VL{playlist_id}") });
         // Pages hold 100 entries; a playlist is at most 5000 long.
         for _ in 0..60 {
-            let resp = self.post("browse", body)?;
+            let resp = self.account_post("browse", body)?;
             let mut found = None;
             let mut next = None;
             walk(&resp, &mut |key, v| match key {
@@ -710,6 +763,17 @@ impl Account {
     /// Remove one copy of `video_id` from `playlist_id`. (`ACTION_REMOVE_VIDEO_BY_VIDEO_ID` would
     /// remove every copy of it.)
     pub fn remove_from_playlist(&self, playlist_id: &str, video_id: &str) -> Result<(), String> {
+        if self.tv {
+            let body = json!({
+                "playlistId": playlist_id,
+                "actions": [{ "action": "ACTION_REMOVE_VIDEO_BY_VIDEO_ID", "removedVideoId": video_id }],
+            });
+            let resp = self.account_post("browse/edit_playlist", body)?;
+            return match resp["status"].as_str() {
+                Some("STATUS_SUCCEEDED") => Ok(()),
+                _ => Err(format!("YouTube didn't remove it ({})", refusal(&resp))),
+            };
+        }
         let Some(entry) = self.playlist_entry(playlist_id, video_id)? else {
             return Err("It is not in that playlist (any more)".into());
         };
@@ -717,7 +781,7 @@ impl Account {
             "playlistId": playlist_id,
             "actions": [{ "action": "ACTION_REMOVE_VIDEO", "setVideoId": entry }],
         });
-        let resp = self.post("browse/edit_playlist", body)?;
+        let resp = self.account_post("browse/edit_playlist", body)?;
         match resp["status"].as_str() {
             Some("STATUS_SUCCEEDED") => Ok(()),
             _ => Err(format!("YouTube didn't remove it ({})", refusal(&resp))),
@@ -727,10 +791,21 @@ impl Account {
     /// Remove every entry of `playlist_id` whose video is in `ids`, reading the playlist once.
     /// How many entries went.
     pub fn remove_videos(&self, playlist_id: &str, ids: &std::collections::HashSet<String>) -> Result<usize, String> {
+        if self.tv {
+            let all: Vec<String> = ids.iter().cloned().collect();
+            for chunk in all.chunks(50) {
+                let actions: Vec<_> = chunk.iter().map(|id| json!({ "action": "ACTION_REMOVE_VIDEO_BY_VIDEO_ID", "removedVideoId": id })).collect();
+                let resp = self.account_post("browse/edit_playlist", json!({ "playlistId": playlist_id, "actions": actions }))?;
+                if resp["status"].as_str() != Some("STATUS_SUCCEEDED") {
+                    return Err(format!("YouTube didn't remove them ({})", refusal(&resp)));
+                }
+            }
+            return Ok(all.len());
+        }
         let mut entries = Vec::new();
         let mut body = json!({ "browseId": format!("VL{playlist_id}") });
         for _ in 0..60 {
-            let resp = self.post("browse", body)?;
+            let resp = self.account_post("browse", body)?;
             let mut next = None;
             walk(&resp, &mut |key, v| match key {
                 "playlistVideoRenderer" if v["videoId"].as_str().is_some_and(|id| ids.contains(id)) => {
@@ -744,7 +819,7 @@ impl Account {
         }
         for chunk in entries.chunks(50) {
             let actions: Vec<_> = chunk.iter().map(|e| json!({ "action": "ACTION_REMOVE_VIDEO", "setVideoId": e })).collect();
-            let resp = self.post("browse/edit_playlist", json!({ "playlistId": playlist_id, "actions": actions }))?;
+            let resp = self.account_post("browse/edit_playlist", json!({ "playlistId": playlist_id, "actions": actions }))?;
             if resp["status"].as_str() != Some("STATUS_SUCCEEDED") {
                 return Err(format!("YouTube didn't remove them ({})", refusal(&resp)));
             }
@@ -775,6 +850,7 @@ fn collect_history(v: &Value, day: &mut String, out: &mut Vec<Video>) {
                 walk(section, &mut |key, v| match key {
                     "lockupViewModel" => out.extend(history_video(v, day)),
                     "shortsLockupViewModel" => out.extend(history_short(v, day)),
+                    "tileRenderer" => out.extend(tile_video(v, day)),
                     _ => {}
                 });
             }
@@ -917,6 +993,7 @@ fn collect_videos(page: &Value) -> Vec<Video> {
     walk(page, &mut |key, v| match key {
         "lockupViewModel" => out.extend(history_video(v, "")),
         "shortsLockupViewModel" => out.extend(history_short(v, "")),
+        "tileRenderer" => out.extend(tile_video(v, "")),
         "videoRenderer" | "gridVideoRenderer" | "compactVideoRenderer" | "playlistVideoRenderer" => out.extend(renderer_video(v)),
         _ => {}
     });
@@ -974,6 +1051,190 @@ fn history_short(v: &Value, day: &str) -> Option<Video> {
         live: false,
         id,
     })
+}
+
+/// Text in the newer renderer shapes: a plain string, content, SimpleText, or runs.
+fn node_text(v: &Value) -> Option<String> {
+    if let Some(s) = v.as_str() {
+        return (!s.is_empty()).then(|| s.to_string());
+    }
+    if let Some(s) = v.get("content").and_then(node_text) {
+        return Some(s);
+    }
+    full_text(v)
+}
+
+fn tile_parts(meta: &Value) -> (Vec<String>, Option<String>) {
+    let mut parts = Vec::new();
+    let mut channel_id = None;
+    for line in meta["lines"].as_array().into_iter().flatten() {
+        for item in line.pointer("/lineRenderer/items").and_then(Value::as_array).into_iter().flatten() {
+            let r = item.get("lineItemRenderer").unwrap_or(item);
+            if channel_id.is_none() {
+                let mut id = None;
+                walk(r, &mut |key, v| {
+                    if key == "browseEndpoint" && id.is_none() {
+                        id = v["browseId"].as_str().filter(|x| x.starts_with("UC")).map(String::from);
+                    }
+                });
+                channel_id = id;
+            }
+            let tx = r.get("text").and_then(node_text).unwrap_or_default();
+            let tx = tx.trim().trim_matches('•').trim();
+            if !tx.is_empty() {
+                parts.push(tx.to_string());
+            }
+        }
+    }
+    (parts, channel_id)
+}
+
+/// A TV feed/history/playlist tile (`tileRenderer`).
+fn tile_video(t: &Value, day: &str) -> Option<Video> {
+    let ctype = t["contentType"].as_str().unwrap_or("");
+    if !ctype.is_empty() && ctype != "TILE_CONTENT_TYPE_VIDEO" {
+        return None;
+    }
+    let id = t["contentId"]
+        .as_str()
+        .or_else(|| t.pointer("/onSelectCommand/watchEndpoint/videoId").and_then(Value::as_str))?
+        .to_string();
+    let meta = t.pointer("/metadata/tileMetadataRenderer")?;
+    let title = meta.get("title").and_then(node_text).unwrap_or_else(|| id.clone());
+    let (parts, mut channel_id) = tile_parts(meta);
+    if channel_id.is_none() {
+        walk(t, &mut |key, v| {
+            if key == "browseEndpoint" && channel_id.is_none() {
+                channel_id = v["browseId"].as_str().filter(|x| x.starts_with("UC")).map(String::from);
+            }
+        });
+    }
+    let mut live = false;
+    let mut duration = None;
+    walk(t, &mut |key, v| {
+        if key == "thumbnailOverlayTimeStatusRenderer" {
+            let tx = v.get("text").and_then(node_text).unwrap_or_default();
+            live |= v["style"].as_str() == Some("LIVE") || tx.eq_ignore_ascii_case("live");
+            if duration.is_none() {
+                duration = parse_duration(&tx);
+            }
+        }
+    });
+    let published = parts.iter().find(|p| {
+        let p = p.to_ascii_lowercase();
+        p.contains("ago") || p.contains("streamed")
+    });
+    let views = parts
+        .iter()
+        .find(|p| {
+            let p = p.to_ascii_lowercase();
+            p.contains("view") || p.contains("watching")
+        })
+        .or_else(|| parts.iter().find(|p| Some(*p) != published && p.chars().next().is_some_and(|c| c.is_ascii_digit())));
+    let channel = parts.iter().find(|p| Some(*p) != views && Some(*p) != published).cloned();
+    Some(Video {
+        id,
+        title,
+        channel,
+        channel_url: channel_id.map(|c| format!("https://www.youtube.com/channel/{c}")),
+        duration,
+        short: false,
+        views: views.and_then(|v| parse_views(v)),
+        watched: Some(day.to_string()).filter(|d| !d.is_empty()),
+        live,
+    })
+}
+
+/// A TV playlist tile (`FEplaylist_aggregation`).
+fn tv_playlist_group(t: &Value) -> Option<Group> {
+    if t["contentType"].as_str() != Some("TILE_CONTENT_TYPE_PLAYLIST") {
+        return None;
+    }
+    let id = t["contentId"].as_str()?;
+    let meta = t.pointer("/metadata/tileMetadataRenderer");
+    let title = meta.and_then(|m| m.get("title")).and_then(node_text).unwrap_or_else(|| id.to_string());
+    let parts = meta.map(|m| tile_parts(m).0).unwrap_or_default();
+    let privacy = parts.iter().find(|p| matches!(p.as_str(), "Private" | "Public" | "Unlisted")).cloned();
+    let thumb = t
+        .pointer("/header/tileHeaderRenderer/thumbnail/thumbnails")
+        .and_then(Value::as_array)
+        .and_then(|a| a.last())
+        .and_then(|x| x.get("url"))
+        .and_then(Value::as_str)
+        .map(|u| if u.starts_with("//") { format!("https:{u}") } else { u.to_string() });
+    Some(Group { id: id.into(), title, url: format!("https://www.youtube.com/playlist?list={id}"), thumb, subscribers: None, privacy })
+}
+
+/// The channel tabs of the TV subscriptions page (`FEsubscriptions`).
+fn tv_subscribed_channels(page: &Value) -> Vec<Group> {
+    let mut out = Vec::new();
+    walk(page, &mut |key, t| {
+        if key != "tabRenderer" {
+            return;
+        }
+        let mut ep = None;
+        walk(t, &mut |key, v| {
+            if key == "browseEndpoint" && ep.is_none() {
+                ep = Some(v.clone());
+            }
+        });
+        let Some(ep) = ep else { return };
+        let id = ep
+            .get("browseId")
+            .and_then(Value::as_str)
+            .filter(|b| b.starts_with("UC"))
+            .map(String::from)
+            .or_else(|| ep.get("params").and_then(Value::as_str).and_then(channel_id_from_params));
+        let Some(id) = id else { return };
+        if out.iter().any(|g: &Group| g.id == id) {
+            return;
+        }
+        let title = t.get("title").and_then(node_text).unwrap_or_default();
+        let thumb = t
+            .pointer("/thumbnail/thumbnails")
+            .and_then(Value::as_array)
+            .and_then(|a| a.last())
+            .and_then(|x| x.get("url"))
+            .and_then(Value::as_str)
+            .map(|u| if u.starts_with("//") { format!("https:{u}") } else { u.to_string() });
+        out.push(Group { id: id.clone(), title, url: format!("https://www.youtube.com/channel/{id}/videos"), thumb, subscribers: None, privacy: None });
+    });
+    out
+}
+
+/// Pulls a "UC…" channel id out of the base64 protobuf browse params TV uses in its tabs.
+fn channel_id_from_params(params: &str) -> Option<String> {
+    let p = params.replace("%3D", "=").replace("%3d", "=");
+    let bytes = decode_base64(p.trim_end_matches('='))?;
+    let s = String::from_utf8_lossy(&bytes);
+    let i = s.find("UC")?;
+    let id: String = s[i..].chars().take(24).collect();
+    (id.len() == 24 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')).then_some(id)
+}
+
+fn decode_base64(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for b in s.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b'\n' | b'\r' => continue,
+            _ => return None,
+        } as u32;
+        buf = (buf << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
 }
 
 /// "38:32" or "1:24:57" in seconds; None for "LIVE" and the like.
@@ -1359,5 +1620,58 @@ mod tests {
         assert_eq!(channels[0].thumb.as_deref(), Some("https://example/thumb"));
         assert_eq!(channels[0].subscribers, Some(1200));
         assert_eq!(channels[1].id, "UCLIST00000000000000000");
+    }
+
+    #[test]
+    fn tv_tiles_and_channels_parse() {
+        let tile = json!({
+            "contentType": "TILE_CONTENT_TYPE_VIDEO",
+            "contentId": "dQw4w9WgXcQ",
+            "metadata": { "tileMetadataRenderer": {
+                "title": { "simpleText": "Song" },
+                "lines": [
+                    { "lineRenderer": { "items": [{ "lineItemRenderer": {
+                        "text": { "simpleText": "Example Channel" },
+                        "navigationEndpoint": { "browseEndpoint": { "browseId": "UCabc" } }
+                    }}]}},
+                    { "lineRenderer": { "items": [{ "lineItemRenderer": { "text": { "simpleText": "1.2K views" } } }] } },
+                    { "lineRenderer": { "items": [{ "lineItemRenderer": { "text": { "simpleText": "3:32" } } }] } }
+                ]
+            }},
+            "thumbnailOverlays": [{ "thumbnailOverlayTimeStatusRenderer": {
+                "text": { "simpleText": "3:32" }, "style": "DEFAULT"
+            }}]
+        });
+        let v = tile_video(&tile, "Dec 5").unwrap();
+        assert_eq!(v.id, "dQw4w9WgXcQ");
+        assert_eq!(v.title, "Song");
+        assert_eq!(v.channel.as_deref(), Some("Example Channel"));
+        assert_eq!(v.channel_url.as_deref(), Some("https://www.youtube.com/channel/UCabc"));
+        assert_eq!(v.views, Some(1200));
+        assert_eq!(v.duration, Some(212.0));
+        assert_eq!(v.watched.as_deref(), Some("Dec 5"));
+
+        let playlist = json!({
+            "contentType": "TILE_CONTENT_TYPE_PLAYLIST",
+            "contentId": "PL123",
+            "metadata": { "tileMetadataRenderer": {
+                "title": { "simpleText": "My playlist" },
+                "lines": [{ "lineRenderer": { "items": [{ "lineItemRenderer": { "text": { "simpleText": "Private" } } }] } }]
+            }},
+            "header": { "tileHeaderRenderer": { "thumbnail": { "thumbnails": [{ "url": "//example/p.jpg" }] } } }
+        });
+        let p = tv_playlist_group(&playlist).unwrap();
+        assert_eq!((p.id.as_str(), p.title.as_str(), p.privacy.as_deref()), ("PL123", "My playlist", Some("Private")));
+        assert_eq!(p.thumb.as_deref(), Some("https://example/p.jpg"));
+
+        let params = crate::backend::proxy::base64(b"\x08\x01UCabcdefghijklmnopqrstuv");
+        assert_eq!(channel_id_from_params(&params).as_deref(), Some("UCabcdefghijklmnopqrstuv"));
+        let page = json!({ "tabs": [{ "tabRenderer": {
+            "title": { "simpleText": "Channel" },
+            "endpoint": { "browseEndpoint": { "browseId": "UCtab" } }
+        }}]});
+        let channels = tv_subscribed_channels(&page);
+        assert_eq!(channels.len(), 1);
+        assert_eq!(channels[0].id, "UCtab");
     }
 }

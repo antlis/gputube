@@ -190,7 +190,7 @@ Everything is a toggle or a field on the Settings page, which has its own search
 
 | Group | Options |
 | --- | --- |
-| Account | **Connect YouTube**: pick a browser and test its session, or import a `cookies.txt` (see [Login](login.md)) |
+| Account | **Sign in with Google** (TV device-code sign-in; add or switch saved accounts), or **Use browser cookies instead** and import a `cookies.txt` (see [Login](login.md)) |
 | Tabs & lists | Subscriptions, Playlists, History, Downloads, Recommendations, Description, Transcript, Chapters, Comments and Watch later tabs (the last two off by default), **Shorts** (everywhere) |
 | Buttons | Back / forward, Subscribe, Save to playlist, Watch later, Like, Dislike, Volume, Subtitles, Cast, Share, Share at current time, Open in browser, Download |
 | Subtitles | On/off, language(s), auto-generated captions, size |

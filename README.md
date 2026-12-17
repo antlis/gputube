@@ -90,8 +90,10 @@ yet. Details and the Wayland notes are in [docs/install.md](docs/install.md).
 ## Getting started
 
 1. Start it. Search and public playlists work without an account.
-2. For your subscriptions, playlists and history: Settings → **Connect YouTube**, pick the browser
-   you are logged in with ([how the login works and its limits](docs/login.md)).
+2. For your subscriptions, playlists and history: Settings → **Sign in with Google** (or the
+   welcome screen). The app shows a short code; approve it at youtube.com/activate in any browser
+   ([how the login works and its limits](docs/login.md)). Browser cookies are still available under
+   **Use browser cookies instead**.
 3. Press `?` for the shortcuts. Almost everything can be turned off in Settings.
 
 ## Documentation
@@ -100,7 +102,7 @@ yet. Details and the Wayland notes are in [docs/install.md](docs/install.md).
 |---|---|
 | [Features](docs/features.md) | everything the app does, and the keyboard shortcuts |
 | [Install and run](docs/install.md) | packages, dependencies, Wayland, Nix, where files live |
-| [Logging in](docs/login.md) | how the cookie login works, and its limits |
+| [Logging in](docs/login.md) | Google sign-in, browser cookies, and their limits |
 | [Blocked or slow YouTube](docs/network.md) | bypass, proxy, troubleshooting the connection |
 | [Command line, media keys, casting](docs/integrations.md) | `gputube <link>`, MPRIS, cast targets |
 | [Roadmap](docs/roadmap.md) | what is next, ranked |
@@ -110,7 +112,7 @@ yet. Details and the Wayland notes are in [docs/install.md](docs/install.md).
 
 ## Files
 
-- `~/.config/gputube/`: `config.toml` (optional login override), `auth.json` (the app's own login choice, set from Settings), `settings.json` (everything from the Settings page)
+- `~/.config/gputube/`: `config.toml` (optional login override), `auth.json` (the app's own login choice, set from Settings), `oauth.json` (Google sign-in tokens, visible only to you), `settings.json` (everything from the Settings page)
 - `~/.local/share/gputube/`: watch history with resume positions, seen videos, groups, channel flags, Up next, recent searches
 - `~/.cache/gputube/`: thumbnails, cached lists, `mpv.log`
 

@@ -4,6 +4,12 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## 0.53.31 - 2026-12-18
+
+### Added
+- Sign in with Google using YouTube's TV device-code flow: Settings → Account (and the welcome screen) shows a code to approve at youtube.com/activate, stores tokens privately in `oauth.json`, supports adding and switching saved accounts, and uses the TV client for subscriptions, playlists, history, recommendations and account actions. Browser cookies and `cookies.txt` remain under **Use browser cookies instead**.
+- Playback still uses anonymous streams (yt-dlp has no OAuth support); YouTube watch-history reporting from playback with the TV token is not wired yet.
+
 ## 0.53.30 - 2026-12-18
 
 ### Fixed

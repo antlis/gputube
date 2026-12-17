@@ -1,16 +1,36 @@
 # Logging in
 
-How the app uses your YouTube account, and the limits of the browser-cookie login.
+How the app uses your YouTube account, the Google sign-in, and the limits of the browser-cookie
+login.
 
 Subscriptions, playlists, history, recommendations and the account buttons need your YouTube
-login, taken from your browser's cookies. On first run the app offers **Connect YouTube**, and
-later under Settings → Connect YouTube: pick a browser, the app reads that browser's own
-YouTube session (you stay signed in in your browser; no password is ever asked or stored),
-checks it in three quick steps and shows your account. An exported `cookies.txt` can be
-imported under Advanced instead: export a Netscape `cookies.txt` from a browser signed in to
-YouTube, paste its path into Settings → Account → Advanced (quotes copied from Windows Explorer
-are accepted) and press **Import**. The app keeps its own private copy. **Log out** forgets that
-copy; for a `config.toml` login it comments those lines out instead (uncomment them to return).
+login. The primary way is **Sign in with Google**, on the welcome screen or in Settings → Account:
+
+1. Press **Sign in with Google**. The app shows a short code and opens
+   `youtube.com/activate` in your browser.
+2. Choose the Google account and approve the code there (open the link on another device and
+   enter the code by hand works too).
+3. The app checks the connection and shows the account. **Add account** saves another account on
+   this device; **Switch account** moves between saved accounts; **Sign out** removes all saved
+   accounts. The token file `~/.config/gputube/oauth.json` is readable only by you.
+
+Google sign-in uses YouTube's TV client, so it provides your subscriptions, playlists, watch
+history, recommendations and account actions (like, subscribe, save to playlist, create/edit/delete
+playlists). Playback still uses anonymous public streams through yt-dlp/mpv (yt-dlp has no OAuth
+support): age-restricted and private videos are not unlocked by it, and YouTube watch-history
+reporting from the player is not yet wired to the TV token. A `config.toml` login below still wins
+over the app's login. Local history stays on this device.
+
+## Browser cookies
+
+If you prefer not to use Google sign-in, **Use browser cookies instead** reads the browser's own
+YouTube session: pick a browser, the app checks it in three quick steps and shows your account
+(you stay signed in in your browser; no password is ever asked or stored). An exported
+`cookies.txt` can be imported under **Advanced**: export a Netscape `cookies.txt` from a browser
+signed in to YouTube, paste its path into Settings → Account → Advanced (quotes copied from
+Windows Explorer are accepted) and press **Import**. The app keeps its own private copy. **Log
+out** forgets that copy; for a `config.toml` login it comments those lines out instead (uncomment
+them to return).
 
 Reading a browser's cookies takes a few seconds, so the app keeps the last read for the next
 start, for up to 12 hours: in `$XDG_RUNTIME_DIR/gputube-cookies.txt` (a private folder
@@ -70,17 +90,20 @@ convenient, nothing to type, and it has limits worth knowing:
   `cookies_from_browser = 'brave:C:\Users\me\AppData\Local\BraveSoftware\Brave-Browser\User Data\Profile 1'`.
   macOS is untested; newer Chromium versions may encrypt cookies in a way yt-dlp cannot read.
 
-What would remove most of these: a login the app owns (its own browser profile you sign in to
-once, refreshed in the background). Not built yet; see the TODO.
+The **Sign in with Google** login above avoids most of these browser-cookie limits (no cookie
+file to decrypt, refreshed in the background, and multiple accounts can stay saved). Its own
+limits: the token can be revoked from your Google account page, after which the app asks you to
+sign in again; the TV client is YouTube's internal API and can change; and playback remains
+anonymous because yt-dlp does not take OAuth tokens.
 
-While logged out, the app starts on that same **Connect YouTube** screen (or shows it after
-logging out), the header's account tabs are replaced by **Home** and **Sign in** (which opens
-Settings, with Account at the top), and the left column and Recommendations pane show an
+While logged out, the app shows the sign-in welcome (and **Sign in** opens Settings with Account
+at the top), the header's account tabs are replaced by **Home** and **Sign in**, and the left
+column and Recommendations pane show an
 **anonymous feed** — YouTube's own home and trending
 need a login, so the app shuffles random topic searches into a mixed video list instead (a
 new mix per refresh, cached); a random video of it waits in the player, not playing. Search
 and channels work without an account; groups, searches and resume positions are kept locally.
-Right after the first Connect, the latest video of your YouTube history waits there instead.
+Right after the first sign-in, the latest video of your YouTube history waits there instead.
 
 A `~/.config/gputube/config.toml` login still works and wins over the app's choice:
 

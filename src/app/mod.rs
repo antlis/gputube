@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use crate::backend::store::{ChannelFlags, ChannelGroup, Config, History, Seen, Settings};
 use crate::backend::yt::{Comment, Group, Video, fmt_count, fmt_duration};
 use crate::backend::storyboard::{self, Storyboard};
-use crate::backend::{account, cast, cli, dearrow, http, links, player, prefetch, proxy, store, thumbs, tools, yt};
+use crate::backend::{account, cast, cli, dearrow, http, links, oauth, player, prefetch, proxy, store, thumbs, tools, yt};
 use crate::platform::{self, mpris};
 use crate::ui::{icons, textsel};
 use crate::ui::*;
@@ -312,6 +312,8 @@ pub(crate) struct GpuTube {
     pub(crate) account: Option<Arc<Account>>,
     /// The Connect YouTube flow (Settings, and offered on first run).
     pub(crate) connect: Connect,
+    /// In-progress Google TV device sign-in code/polling.
+    pub(crate) device_login: DeviceLogin,
     /// The browser the Connect panel has selected (yt-dlp spec, e.g. "firefox").
     pub(crate) connect_browser: String,
     /// Pending cookies.txt path in Settings → Advanced.
@@ -564,6 +566,7 @@ impl GpuTube {
             thumbs_failed: HashSet::new(),
             account: None,
             connect: Connect::Idle,
+            device_login: DeviceLogin::default(),
             connect_browser,
             import_path: String::new(),
             import_focus: cx.focus_handle(),

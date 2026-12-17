@@ -8,6 +8,7 @@ pub(crate) mod dearrow;
 pub(crate) mod http;
 pub(crate) mod keybindings;
 pub(crate) mod links;
+pub(crate) mod oauth;
 pub(crate) mod mpv;
 pub(crate) mod player;
 pub(crate) mod prefetch;

@@ -211,6 +211,7 @@ impl GpuTube {
     /// the three-step check, and cookies.txt import under Advanced.
     pub(crate) fn connect_section(&mut self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let from_toml = self.cfg.cookies_file.is_some() || self.cfg.cookies_from_browser.is_some();
+        let is_device = matches!(self.cfg.auth, Auth::Device);
         let source = self.cfg.auth.source_label().unwrap_or_default();
         let config_toml = store::config_dir().join("config.toml");
         let connect = self.connect.clone();
@@ -227,12 +228,72 @@ impl GpuTube {
                 .child(div().text_color(themed(color)).child(text))
         };
         let mut d = div().flex().flex_col().child(div().px_4().pt_4().pb_2().text_xs().text_color(themed(MUTED)).child("ACCOUNT"));
+        if self.device_login_active() {
+            let device = self.device_login.clone();
+            d = d
+                .child(div().px_4().text_sm().text_color(themed(TEXT)).child("Sign in with Google"))
+                .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child(
+                    "No password is asked. The app shows a code; open youtube.com/activate in any browser, choose your account and approve it.",
+                ));
+            if device.starting {
+                d = d
+                    .child(div().px_4().pt_3().text_sm().text_color(themed(MUTED)).child("Requesting a sign-in code…"))
+                    .child(div().px_4().pt_2().child(self.cta("device-cancel", "Cancel", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                        this.cancel_device_login(cx);
+                    })));
+            } else if let Some(code) = device.code.clone() {
+                let code_text = code.user_code.clone();
+                let code_url = code.sign_in_url();
+                d = d
+                    .child(div().px_4().pt_3().text_sm().text_color(themed(TEXT)).child("Go to youtube.com/activate and enter this code:"))
+                    .child(div().px_4().py_2().text_2xl().text_color(themed(TEXT)).child(code_text.clone()))
+                    .child(
+                        div().px_4().py_1().flex().flex_wrap().gap_2()
+                            .child(self.cta("device-copy", "Copy code", false).on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(code_text.clone()));
+                                this.notice = Some("Sign-in code copied".into());
+                                cx.notify();
+                            }))
+                            .child(self.cta("device-open", "Open youtube.com/activate", true).on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                                this.open_url(&code_url, cx);
+                            }))
+                            .child(self.cta("device-cancel", "Cancel", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                                this.cancel_device_login(cx);
+                            })),
+                    )
+                    .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child("Waiting for you to approve the code…"));
+                if let Some(err) = &device.error {
+                    d = d.child(div().px_4().pt_1().text_xs().text_color(themed(ACCENT)).child(err.clone()));
+                }
+            } else if let Some(err) = &device.error {
+                d = d
+                    .child(div().px_4().pt_3().text_sm().text_color(themed(ACCENT)).child(format!("✕ {err}")))
+                    .child(
+                        div().px_4().pt_2().flex().gap_2()
+                            .child(self.cta("device-retry", "Try again", true).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                                this.start_device_login(cx);
+                            }))
+                            .child(self.cta("device-cancel", "Cancel", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                                this.cancel_device_login(cx);
+                            })),
+                    );
+            }
+            return d;
+        }
         match &connect {
             Connect::Idle if !self.cfg.has_auth() => {
                 d = d
-                    .child(div().px_4().text_sm().text_color(themed(TEXT)).child("Connect YouTube"))
+                    .child(div().px_4().text_sm().text_color(themed(TEXT)).child("Sign in with Google"))
                     .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child(
-                        "See your subscriptions, playlists and history. No password is ever asked: the app uses your browser's own YouTube session.",
+                        "See your subscriptions, playlists and history. No password is asked: approve a short code at youtube.com/activate in any browser.",
+                    ))
+                    .child(div().px_4().pt_3().child(self.cta("device-go", "Sign in with Google", true).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                        this.start_device_login(cx);
+                    })))
+                    .child(div().px_4().pt_4().pb_1().text_xs().text_color(themed(MUTED)).child("OR USE BROWSER COOKIES"))
+                    .child(div().px_4().text_sm().text_color(themed(TEXT)).child("Use browser cookies instead"))
+                    .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child(
+                        "Reads youtube.com's session from a browser you are signed in to. No password is ever asked.",
                     ))
                     .child(
                         div().px_4().py_3().flex().flex_wrap().gap_1().children(BROWSERS.iter().enumerate().map(|(i, (name, spec, _))| {
@@ -248,7 +309,7 @@ impl GpuTube {
                     } else {
                         format!("Detected: {}", detected.join(", "))
                     }))
-                    .child(div().px_4().pt_3().child(self.cta("connect-go", "Connect", true).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                    .child(div().px_4().pt_3().child(self.cta("connect-go", "Connect browser", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
                         this.start_connect(cx);
                     })))
                     .child(div().px_4().pt_4().pb_1().text_xs().text_color(themed(MUTED)).child("ADVANCED"));
@@ -308,13 +369,47 @@ impl GpuTube {
                     "A Netscape cookies.txt exported from a browser. It contains your YouTube session, so keep it private.",
                 ));
             }
-            Connect::Idle => {
-                d = d.child(dot_line("●", format!("Connected via {source}"), TEXT));
+            Connect::Idle if is_device => {
+                let info = oauth::account().unwrap_or_default();
+                let accounts = oauth::other_accounts();
+                d = d.child(dot_line("●", format!("Signed in with Google as {}", info.name), TEXT));
+                let avatar = info.avatar.clone().map(|url| self.thumb_el("connect-avatar", Some(url), 20., 20., px(10.), cx));
+                if info.handle.is_some() || avatar.is_some() {
+                    let word = info.handle.as_ref().map(|h| format!("Connected as {h}")).unwrap_or_default();
+                    d = d.child(div().px_4().pb_1().flex().items_center().gap_2().text_sm().text_color(themed(MUTED)).children(avatar).child(word));
+                }
                 d = d.child(
-                    div().px_4().py_2().flex().gap_2()
+                    div().px_4().py_2().flex().flex_wrap().gap_2()
                         .child(self.cta("connect-test", "Test connection", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
                             this.connect = Connect::Running(1);
                             this.run_probe(false, cx);
+                        }))
+                        .child(self.cta("device-add", "Add account", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                            this.start_device_login(cx);
+                        }))
+                        .child(self.cta("connect-drop", "Sign out", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                            this.logout(cx);
+                        })),
+                );
+                if !accounts.is_empty() {
+                    d = d.child(div().px_4().pt_2().pb_1().text_xs().text_color(themed(MUTED)).child("SWITCH ACCOUNT"));
+                    d = d.children(accounts.iter().enumerate().map(|(i, acc)| {
+                        self.cta(("switch-account", i), acc.name.clone(), false).on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                            this.switch_account(i, cx);
+                        })
+                    }));
+                }
+            }
+            Connect::Idle => {
+                d = d.child(dot_line("●", format!("Connected via {source}"), TEXT));
+                d = d.child(
+                    div().px_4().py_2().flex().flex_wrap().gap_2()
+                        .child(self.cta("connect-test", "Test connection", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                            this.connect = Connect::Running(1);
+                            this.run_probe(false, cx);
+                        }))
+                        .child(self.cta("device-go", "Sign in with Google instead", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                            this.start_device_login(cx);
                         }))
                         .child(self.cta("connect-drop", "Log out", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
                             this.logout(cx);
@@ -343,45 +438,70 @@ impl GpuTube {
                                     this.start_connect(cx);
                                 }
                             }))
-                            .child(self.cta("connect-signin", "Sign in again", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
-                                this.sign_in_again(cx);
+                            .child(self.cta("connect-signin", "Sign in again", false).on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                                if is_device {
+                                    this.start_device_login(cx);
+                                } else {
+                                    this.sign_in_again(cx);
+                                }
                             }))
-                            .when(!from_toml, |d| {
+                            .when(!from_toml && !is_device, |d| {
                                 d.child(self.cta("connect-other", "Choose another browser", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
                                     this.choose_another_browser(cx);
                                 }))
                             })
-                            .when(from_toml, |d| {
+                            .when(from_toml || is_device, |d| {
                                 d.child(self.cta("connect-drop", "Log out", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
                                     this.logout(cx);
                                 }))
                             }),
                     )
-                    .child(
-                        div().px_4().pb_2().text_xs().text_color(themed(MUTED)).child(
-                            "Signing in keeps failing, or the browser says you are signed out? Close the browser fully and open it again, then press Try again: a browser left running can keep its newest cookies in memory only. If that doesn't help, clear the cookies of youtube.com and google.com in the browser (its Settings → Privacy → Cookies and site data), then sign in again. The app can't clear a browser's cookies for you.",
-                        ),
-                    );
+                    .when(!is_device, |d| {
+                        d.child(
+                            div().px_4().pb_2().text_xs().text_color(themed(MUTED)).child(
+                                "Signing in keeps failing, or the browser says you are signed out? Close the browser fully and open it again, then press Try again: a browser left running can keep its newest cookies in memory only. If that doesn't help, clear the cookies of youtube.com and google.com in the browser (its Settings → Privacy → Cookies and site data), then sign in again. The app can't clear a browser's cookies for you.",
+                            ),
+                        )
+                    });
             }
             Connect::Done { me } => {
-                d = d.child(dot_line("●", format!("Connected via {source}"), TEXT));
+                let connected = if is_device {
+                    format!("Signed in with Google as {}", me.name.clone().unwrap_or_else(|| "YouTube account".into()))
+                } else {
+                    format!("Connected via {source}")
+                };
+                d = d.child(dot_line("●", connected, TEXT));
                 let avatar = me.avatar.clone().map(|url| self.thumb_el("connect-avatar", Some(url), 20., 20., px(10.), cx));
-                let word = match &me.handle {
-                    Some(handle) => format!("Signed in as {handle}"),
-                    None => "Everything checks out.".to_string(),
+                let word = match (&me.name, &me.handle) {
+                    (Some(name), Some(handle)) if !name.is_empty() => format!("{name} · {handle}"),
+                    (Some(name), _) if !name.is_empty() => name.clone(),
+                    (_, Some(handle)) => format!("Signed in as {handle}"),
+                    _ => "Everything checks out.".to_string(),
                 };
                 d = d.child(div().px_4().pb_1().flex().items_center().gap_2().text_sm().text_color(themed(MUTED)).children(avatar).child(word));
                 d = d.children(connect.steps());
+                let accounts = if is_device { oauth::other_accounts() } else { Vec::new() };
                 d = d.child(
-                    div().px_4().py_2().flex().gap_2()
+                    div().px_4().py_2().flex().flex_wrap().gap_2()
                         .child(self.cta("connect-test", "Test connection", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
                             this.connect = Connect::Running(1);
                             this.run_probe(false, cx);
                         }))
+                        .when(is_device, |d| d.child(self.cta("device-add", "Add account", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                            this.start_device_login(cx);
+                        })))
                         .child(self.cta("connect-drop", "Log out", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
                             this.logout(cx);
                         })),
                 );
+                if !accounts.is_empty() {
+                    d = d.child(div().px_4().pt_2().pb_1().text_xs().text_color(themed(MUTED)).child("SWITCH ACCOUNT"));
+                    d = d.children(accounts.iter().enumerate().map(|(i, acc)| {
+                        self.cta(("switch-account", i), acc.name.clone(), false).on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                            this.switch_account(i, cx);
+                        })
+                    }));
+                }
             }
         }
         if from_toml {
@@ -427,11 +547,11 @@ impl GpuTube {
                     .gap_3()
                     .child(div().text_2xl().text_color(themed(TEXT)).child("GPUTube"))
                     .child(div().text_sm().text_color(themed(MUTED)).child(
-                        "Connect your YouTube account to see your subscriptions, playlists and history. The app never asks for a password: it uses your browser's own YouTube session.",
+                        "Connect your YouTube account to see your subscriptions, playlists and history. No password is ever asked: sign in with Google by approving a short code in your browser.",
                     ))
                     .child(
-                        div().pt_2().flex().gap_2().child(self.cta("welcome-connect", "Connect YouTube", true).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
-                            this.welcome_connect(cx);
+                        div().pt_2().flex().gap_2().child(self.cta("welcome-connect", "Sign in with Google", true).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                            this.welcome_google(cx);
                         })).child(
                             self.cta("welcome-skip", "Continue without account", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
                                 this.finish_welcome(cx);
@@ -589,7 +709,7 @@ impl GpuTube {
         }
         let net = self.network_rows(&query, window, cx);
         sections.push(("NETWORK", net));
-        let show_account = matches("Connect YouTube", "account login logged in sign in browser connect cookies import");
+        let show_account = matches("Connect YouTube", "account login logged in sign in with google tv device code switch account add account browser connect cookies import");
         let nothing = sections.iter().all(|(_, rows)| rows.is_empty())
             && !show_account
             && !self.shortcuts().iter().any(|(k, what)| matches(k, what))

@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 pub enum Auth {
     #[default]
     None,
+    /// Signed in with Google's TV device flow (tokens live in oauth.json).
+    Device,
     Browser(String),
     CookiesFile(PathBuf),
 }
@@ -122,7 +124,7 @@ impl Auth {
         match self {
             Auth::CookiesFile(p) => vec!["--cookies".into(), p.display().to_string()],
             Auth::Browser(spec) => vec!["--cookies-from-browser".into(), Self::resolved_spec(spec)],
-            Auth::None => vec![],
+            Auth::Device | Auth::None => vec![],
         }
     }
 
@@ -161,6 +163,7 @@ impl Auth {
     /// cookies file's path.
     pub fn source_label(&self) -> Option<String> {
         match self {
+            Auth::Device => Some("Google account".into()),
             Auth::Browser(spec) => Some(
                 BROWSERS
                     .iter()
@@ -260,6 +263,7 @@ impl Auth {
     pub fn clear() {
         let _ = std::fs::remove_file(Self::path());
         let _ = std::fs::remove_file(Self::imported_cookies_path());
+        crate::backend::oauth::clear();
     }
 }
 

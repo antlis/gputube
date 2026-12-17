@@ -173,10 +173,150 @@ impl GpuTube {
         cx.notify();
     }
 
-    /// "Connect YouTube" on the first-run screen: go to Settings, where the Connect panel lives.
-    pub(crate) fn welcome_connect(&mut self, cx: &mut Context<Self>) {
+    /// The first-run screen's primary button: start Google's TV device sign-in in Settings.
+    pub(crate) fn welcome_google(&mut self, cx: &mut Context<Self>) {
         self.finish_welcome(cx);
         self.select_tab(Tab::Settings, cx);
+        self.start_device_login(cx);
+    }
+
+    pub(crate) fn device_login_active(&self) -> bool {
+        self.device_login.starting || self.device_login.code.is_some() || self.device_login.error.is_some()
+    }
+
+    /// Start Google's TV device sign-in: ask for a code, open youtube.com/activate, poll until approved.
+    pub(crate) fn start_device_login(&mut self, cx: &mut Context<Self>) {
+        if self.cfg.cookies_file.is_some() || self.cfg.cookies_from_browser.is_some() {
+            self.device_login = DeviceLogin {
+                attempt: self.device_login.attempt + 1,
+                error: Some("config.toml sets a login, which wins over this one: remove it there first.".into()),
+                ..Default::default()
+            };
+            cx.notify();
+            return;
+        }
+        self.device_login.attempt += 1;
+        let attempt = self.device_login.attempt;
+        self.device_login = DeviceLogin { attempt, starting: true, ..Default::default() };
+        self.connect = Connect::Idle;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            use crate::backend::oauth;
+            let dc = match blocking::unblock(oauth::start_login).await {
+                Ok(dc) => dc,
+                Err(e) => {
+                    let _ = this.update(cx, |t, cx| {
+                        if t.device_login.attempt == attempt {
+                            t.device_login.starting = false;
+                            t.device_login.error = Some(e);
+                            cx.notify();
+                        }
+                    });
+                    return;
+                }
+            };
+            let started = this
+                .update(cx, |t, cx| {
+                    if t.device_login.attempt != attempt {
+                        return false;
+                    }
+                    t.device_login.starting = false;
+                    t.device_login.code = Some(dc.clone());
+                    if let Err(e) = platform::desktop::open_url(&dc.sign_in_url()) {
+                        t.device_login.error = Some(format!(
+                            "Couldn't open the browser: {e}. Open {} and enter the code.",
+                            oauth::DeviceCode::manual_url()
+                        ));
+                    }
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !started {
+                return;
+            }
+            use std::time::{Duration, Instant};
+            let deadline = Instant::now() + Duration::from_secs(dc.expires_in);
+            let mut interval = dc.interval.max(3);
+            let mut errors = 0;
+            loop {
+                cx.background_executor().timer(Duration::from_secs(interval)).await;
+                let waiting = this
+                    .update(cx, |t, _| {
+                        t.device_login.attempt == attempt
+                            && t.device_login.code.as_ref().is_some_and(|c| c.device_code == dc.device_code)
+                    })
+                    .unwrap_or(false);
+                if !waiting {
+                    return;
+                }
+                if Instant::now() > deadline {
+                    let _ = this.update(cx, |t, cx| {
+                        if t.device_login.attempt == attempt {
+                            t.device_login.code = None;
+                            t.device_login.error = Some("The code expired. Try again.".into());
+                            cx.notify();
+                        }
+                    });
+                    return;
+                }
+                let d = dc.clone();
+                match blocking::unblock(move || oauth::poll_login(&d)).await {
+                    Ok(oauth::PollResult::Pending) => errors = 0,
+                    Ok(oauth::PollResult::SlowDown) => interval += 2,
+                    Ok(oauth::PollResult::Approved(grant)) => {
+                        let _ = this.update(cx, |t, cx| {
+                            if t.device_login.attempt != attempt {
+                                return;
+                            }
+                            let _ = grant.activate();
+                            Auth::Device.save();
+                            t.device_login = DeviceLogin { attempt, ..Default::default() };
+                            t.connect = Connect::Running(1);
+                            t.reload_auth(cx);
+                            t.run_probe(false, cx);
+                            cx.notify();
+                        });
+                        return;
+                    }
+                    Err(e) => {
+                        errors += 1;
+                        if errors >= 3 || e.contains("expired") || e.contains("cancelled") || e.contains("failed") {
+                            let _ = this.update(cx, |t, cx| {
+                                if t.device_login.attempt == attempt {
+                                    t.device_login.code = None;
+                                    t.device_login.error = Some(e);
+                                    cx.notify();
+                                }
+                            });
+                            return;
+                        }
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn cancel_device_login(&mut self, cx: &mut Context<Self>) {
+        self.device_login.attempt += 1;
+        self.device_login = DeviceLogin { attempt: self.device_login.attempt, ..Default::default() };
+        cx.notify();
+    }
+
+    /// Make another saved Google account the active one.
+    pub(crate) fn switch_account(&mut self, index: usize, cx: &mut Context<Self>) {
+        if crate::backend::oauth::switch_to(index).is_some() {
+            Auth::Device.save();
+            self.account = None;
+            account::forget();
+            self.reload_auth(cx);
+            self.connect = Connect::Running(1);
+            self.run_probe(false, cx);
+        } else {
+            self.notice = Some("That account is no longer saved.".into());
+            cx.notify();
+        }
     }
 
     /// Pick up the login from disk again (config.toml + auth.json) after it changed, and let
@@ -213,6 +353,9 @@ impl GpuTube {
             cx.notify();
             return;
         }
+        // A device-code poll from before must not make that account active after this.
+        self.device_login.attempt += 1;
+        self.device_login = DeviceLogin { attempt: self.device_login.attempt, ..Default::default() };
         Auth::Browser(self.connect_browser.clone()).save();
         self.reload_auth(cx);
         self.connect = Connect::Running(1);
@@ -366,6 +509,8 @@ impl GpuTube {
         self.lower = Lower::Recommended;
         self.comments = Load::Idle;
         self.comments_for = None;
+        self.device_login.attempt += 1;
+        self.device_login = DeviceLogin { attempt: self.device_login.attempt, ..Default::default() };
         Auth::clear();
         self.reload_auth(cx);
         // Account fetches still running must not land in the slots cleared below.
