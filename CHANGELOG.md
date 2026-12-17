@@ -4,6 +4,11 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## Unreleased
+
+### Fixed
+- Nix: include the app's branding assets in the flake source so `gputube` and `gputube-shaka` build (the play-overlay logo is embedded at compile time).
+
 ## 0.53.26 - 2026-12-17
 
 ### Fixed

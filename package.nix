@@ -53,7 +53,7 @@ let
 
     src = lib.fileset.toSource {
       root = ./.;
-      fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./packaging ./vendor ];
+      fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./assets ./packaging ./vendor ];
     };
 
     # There are no automated tests; running them would also compile the whole test profile.
