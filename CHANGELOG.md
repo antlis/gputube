@@ -4,7 +4,7 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
-## Unreleased
+## 0.53.30 - 2026-12-18
 
 ### Fixed
 - Playback with the mpv backend no longer falls back to a separate mpv process with "mpv_create failed" after the Shaka webview has run: GTK's `setlocale(LC_ALL, "")` changes LC_NUMERIC from C on non-C locales (e.g. `ru_RU.UTF-8`), and libmpv requires C. Reset LC_NUMERIC to C before creating each libmpv player.
