@@ -4,6 +4,11 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## Unreleased
+
+### Fixed
+- Nix: pass `--features shaka` to crane when building `gputube-shaka` (it was setting crane's ignored `cargoBuildFlags`, so the Nix package compiled the mpv-only binary despite bundling the WebKitGTK/GStreamer wrapper libraries), and fail the build if the Shaka feature is missing.
+
 ## 0.53.27 - 2026-12-17
 
 ### Fixed

@@ -46,6 +46,8 @@ let
   gstPluginPath = lib.makeSearchPath "lib/gstreamer-1.0" (with gst_all_1; [
     gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav
   ]);
+  # rustPlatform.buildRustPackage reads cargoBuildFlags; crane reads cargoBuildExtraArgs.
+  shakaBuildFlags = lib.optionalString withShaka "--features shaka";
 
   common = {
     pname = "gputube";
@@ -89,6 +91,12 @@ let
         ${lib.optionalString withShaka "--prefix GST_PLUGIN_SYSTEM_PATH_1_0 : ${gstPluginPath}"} \
         --set-default GPUTUBE_LIBMPV ${mpv}/lib/libmpv.so.2 \
         --set-default GPUTUBE_SPONSORBLOCK ${mpvScripts.sponsorblock-minimal}/share/mpv/scripts/sponsorblock_minimal.lua
+      ${lib.optionalString withShaka ''
+        if grep -aqF 'Shaka/SABR is not enabled in this build' $out/bin/.gputube-wrapped; then
+          echo "gputube-shaka was built without the shaka Cargo feature" >&2
+          exit 1
+        fi
+      ''}
       # Old command names, so key bindings and scripts keep working.
       ln -s gputube $out/bin/ubt
       ln -s gputube $out/bin/unbloatedtube
@@ -108,6 +116,11 @@ if craneLib == null then
   rustPlatform.buildRustPackage (common // rest // { cargoLock.lockFile = ./Cargo.lock; })
 else
   craneLib.buildPackage (common // rest // {
+    cargoBuildExtraArgs = shakaBuildFlags;
     # Compiled from depsSrc (see above), so it is reused from release to release.
-    cargoArtifacts = craneLib.buildDepsOnly (common // { src = depsSrc; version = "0.0.0"; });
+    cargoArtifacts = craneLib.buildDepsOnly (common // {
+      src = depsSrc;
+      version = "0.0.0";
+      cargoBuildExtraArgs = shakaBuildFlags;
+    });
   })
