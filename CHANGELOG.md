@@ -4,7 +4,7 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
-## Unreleased
+## 0.53.26 - 2026-12-17
 
 ### Fixed
 - Shaka/SABR: keep Shaka's HTTP(S) networking plugins registered after disposing a SABR adapter, fixing `Shaka Error 1000` (unsupported scheme) on videos loaded after a SABR video.
