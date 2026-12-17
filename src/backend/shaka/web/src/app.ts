@@ -70,7 +70,7 @@ function post(msg: any) {
 function postState() {
   if (!video) return;
   const activeTrack = player?.getVariantTracks().find((t) => t.active);
-  const height = (video.videoHeight || activeTrack?.height || 0) || undefined;
+  const height = (activeTrack?.height || video.videoHeight || 0) || undefined;
   const buffering = loading || video.readyState < 3 || !!(player && (player as any).isBuffering?.());
   const ended = video.ended && !loop;
   const playing = mode !== 'none' && !loadFailed && (video.readyState >= 1 || video.currentTime > 0) && !ended;
@@ -121,6 +121,23 @@ function toBase64(bytes: Uint8Array): string {
   const chunk = 0x8000;
   for (let i = 0; i < bytes.length; i += chunk) bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
   return btoa(bin);
+}
+
+function applyQualityChoice(quality: number, maxHeight: number) {
+  if (!player) return;
+  const p: any = player;
+  const cap = maxHeight > 0 ? maxHeight : Infinity;
+  const heights: number[] = Array.from(new Set<number>(
+    p.getVariantTracks().map((t: any) => Number(t.height) || 0).filter((h: number) => h > 0),
+  ));
+  let min = 0;
+  let max = cap;
+  if (quality > 0) {
+    const below = heights.filter((h) => h <= quality);
+    const target = below.length ? Math.max(...below) : (heights.length ? Math.min(...heights) : quality);
+    min = max = target;
+  }
+  p.configure({ abr: { enabled: true, restrictions: { minHeight: min, maxHeight: max } } });
 }
 
 function filterDash(xml: string, audioOnly: boolean, skipAv1: boolean): string {
@@ -364,11 +381,13 @@ async function loadYoutube(cmd: any, gen: number) {
   if (!manifestUri) throw new Error('could not find a manifest URI');
 
   const maxHeight = Number(cmd.maxHeight) || 0;
+  const qualityPick = Number(cmd.quality) || 0;
   p.configure({
-    abr: { enabled: true, switchInterval: 4, useNetworkInformation: false, restrictions: { maxHeight: maxHeight > 0 ? maxHeight : Infinity } },
+    abr: { enabled: true, switchInterval: 4, useNetworkInformation: false, restrictions: { minHeight: 0, maxHeight: maxHeight > 0 ? maxHeight : Infinity } },
   });
   await p.load(manifestUri, currentIsLive ? undefined : start);
   if (gen !== generation) return;
+  if (qualityPick > 0) applyQualityChoice(qualityPick, maxHeight);
   // A SABR player reload can leave the fresh load at 0:00 despite the start argument.
   if (!currentIsLive && start > 0 && Math.abs(video.currentTime - start) > 2) video.currentTime = start;
   video.playbackRate = speed;
@@ -484,7 +503,7 @@ function updateStats() {
   const active = p?.getVariantTracks?.().find((t: any) => t.active);
   const lines = [
     `pos ${video.currentTime.toFixed(2)} / ${(Number.isFinite(video.duration) ? video.duration : 0).toFixed(2)}`,
-    `res ${video.videoWidth}x${video.videoHeight} (${active?.height ?? video.videoHeight}p)`,
+    `res ${active?.width ?? video.videoWidth}x${active?.height ?? video.videoHeight} (${active?.height ?? video.videoHeight}p)`,
     `track ${active?.videoCodecs || ''} / ${active?.audioCodecs || ''}`,
     `buffered ${video.buffered.length ? (video.buffered.end(video.buffered.length - 1) - video.currentTime).toFixed(2) : '0'}s`,
     `bandwidth ${stats?.estimatedBandwidth ? Math.round(stats.estimatedBandwidth / 1000) + ' kbps' : '-'}`,
@@ -886,6 +905,10 @@ const commands: Record<string, (arg?: any) => any> = {
   setVolume: (arg: any) => setVolumeNow(Number(arg?.volume) || 0, false),
   toggleMute: () => toggleMuteNow(),
   setSpeed: (arg: any) => { speed = Number(arg?.speed) || 1; video.playbackRate = speed; updateControls(); },
+  setQuality: (arg: any) => {
+    applyQualityChoice(Number(arg?.quality) || 0, Number(arg?.maxHeight) || 0);
+    postState();
+  },
   setControls: (arg: any) => {
     if (arg?.videoControls !== undefined) videoControls = !!arg.videoControls;
     if (arg?.subtitlesButton !== undefined) subtitlesButton = !!arg.subtitlesButton;

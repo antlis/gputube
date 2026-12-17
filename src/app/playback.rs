@@ -488,14 +488,20 @@ impl GpuTube {
         }
         self.settings.save();
         self.quality = pick.map(|h| (video.id.clone(), h));
-        self.link_start = Some(position);
-        self.start(video, paused);
-        // After `start`, which clears notices.
-        self.notice = Some(match pick {
+        let notice = match pick {
             None => format!("Quality: up to {}p (Settings)", self.settings.max_quality),
             Some(0) => "Quality: audio only".into(),
             Some(h) => format!("Quality: up to {h}p"),
-        });
+        };
+        if self.player.set_quality(pick, &self.settings) {
+            self.notice = Some(notice);
+            cx.notify();
+            return;
+        }
+        self.link_start = Some(position);
+        self.start(video, paused);
+        // After `start`, which clears notices.
+        self.notice = Some(notice);
         self.sync_embed();
         cx.notify();
     }

@@ -230,6 +230,15 @@ impl Player {
         self.active = None;
     }
 
+    /// Apply a quality pick to the running player if it supports changing it live
+    /// (Shaka); otherwise the caller restarts the video with the new settings.
+    pub fn set_quality(&mut self, pick: Option<u32>, settings: &Settings) -> bool {
+        match &self.active {
+            Some(Active::Shaka(s)) => s.set_quality(pick, settings),
+            _ => false,
+        }
+    }
+
     pub fn bind_mouse(&mut self) {
         if let Some(Active::Mpv(m)) = &mut self.active {
             m.bind_mouse();

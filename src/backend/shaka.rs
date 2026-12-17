@@ -193,6 +193,7 @@ impl Shaka {
             "volume": volume,
             "speed": req.speed,
             "maxHeight": max_height,
+            "quality": req.quality,
             "audioOnly": audio_only,
             "preferHwCodecs": req.settings.prefer_hw_codecs,
             "videoControls": req.settings.video_controls,
@@ -221,6 +222,20 @@ impl Shaka {
 
     pub(crate) fn set_speed(&self, speed: f32) {
         self.eval_cmd(json!({ "cmd": "setSpeed", "speed": speed }));
+    }
+
+    /// Switch video quality without reloading; audio-only still needs a fresh manifest.
+    pub(crate) fn set_quality(&self, pick: Option<u32>, s: &Settings) -> bool {
+        let (audio_only, max_height) = super::player::quality_plan(pick, s);
+        if audio_only {
+            return false;
+        }
+        self.eval_cmd(json!({
+            "cmd": "setQuality",
+            "quality": pick.unwrap_or(0),
+            "maxHeight": max_height,
+        }));
+        true
     }
 
     pub(crate) fn set_ui_settings(&self, s: &Settings) {

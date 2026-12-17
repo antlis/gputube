@@ -9,6 +9,7 @@ may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 ### Fixed
 - Shaka/SABR: keep Shaka's HTTP(S) networking plugins registered after disposing a SABR adapter, fixing `Shaka Error 1000` (unsupported scheme) on videos loaded after a SABR video.
 - Shaka/SABR: mint a fresh BotGuard WebPo token per video through the Google JNN endpoints (fixes stream-protection stalls after about a minute) and apply server-requested stream reloads in place instead of restarting the player.
+- Shaka/SABR: choosing a quality in the player menu now switches the video track immediately without reloading the stream; a specific quality pins the highest track at or below it while Auto keeps adaptive ABR up to the settings maximum.
 - Shaka/SABR: retry a stalled or failed stream from the current playback position instead of the beginning.
 - UI: the startup/restored-video play overlay now dims the thumbnail and shows the GPUTube logo in a dark translucent circle, improving contrast against bright thumbnails.
 - Shaka on Linux: show the play overlay again on the startup/restored video when hover controls are on (the click hint wrapper was overriding its absolute position).
