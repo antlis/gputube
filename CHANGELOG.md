@@ -4,6 +4,11 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## 0.53.29 - 2026-12-17
+
+### Fixed
+- Nix: `gputube-shaka` now includes GStreamer's coreelements plugin output in `GST_PLUGIN_SYSTEM_PATH_1_0` (and its libraries in `LD_LIBRARY_PATH`). The wrapper previously pointed at the `-bin` output, which has no plugins, so WebKitWebProcess crashed creating the video sink (`gstObjectHasProperty` in `createVideoSink`) and Shaka playback stayed loading forever. AppImage/source builds were unaffected.
+
 ## 0.53.28 - 2026-12-17
 
 ### Fixed

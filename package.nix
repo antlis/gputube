@@ -33,19 +33,19 @@
 , craneLib ? null
 }:
 let
+  # gstreamer's default output is its -bin output (no plugins); the plugins and libraries are in
+  # its out output. Without coreelements from out, WebKitWebProcess segfaults creating the video sink.
+  gstInputs = with gst_all_1; [
+    gstreamer.out gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav
+  ];
+
   buildInputs = [
     fontconfig freetype libxkbcommon wayland vulkan-loader libglvnd
     libxcb libx11 libxcursor libxi libxrandr
     openssl zstd alsa-lib
-  ] ++ lib.optionals withShaka (
-    [ webkitgtk_4_1 gtk3 ] ++ (with gst_all_1; [
-      gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav
-    ])
-  );
+  ] ++ lib.optionals withShaka ([ webkitgtk_4_1 gtk3 ] ++ gstInputs);
 
-  gstPluginPath = lib.makeSearchPath "lib/gstreamer-1.0" (with gst_all_1; [
-    gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav
-  ]);
+  gstPluginPath = lib.makeSearchPath "lib/gstreamer-1.0" gstInputs;
   # rustPlatform.buildRustPackage reads cargoBuildFlags; crane reads cargoBuildExtraArgs.
   shakaBuildFlags = lib.optionalString withShaka "--features shaka";
 
