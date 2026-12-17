@@ -3,6 +3,7 @@
 //! playing.
 
 use super::mpv::{self, Mpv};
+#[cfg(feature = "shaka")]
 use super::shaka::{self, Shaka};
 use crate::backend::store::{Config, Settings};
 use crate::platform::Host;
@@ -82,7 +83,7 @@ pub enum BackendKind {
 
 impl BackendKind {
     pub fn from_settings(s: &Settings) -> Self {
-        if s.player_backend == "shaka" { Self::Shaka } else { Self::Mpv }
+        if cfg!(feature = "shaka") && s.player_backend == "shaka" { Self::Shaka } else { Self::Mpv }
     }
 }
 
@@ -104,6 +105,7 @@ pub struct PlayRequest<'a> {
 /// A cheap handle to ask a backend for its current state off the UI thread.
 pub enum Poller {
     Mpv(PathBuf),
+    #[cfg(feature = "shaka")]
     Shaka(Arc<Mutex<shaka::Shared>>),
 }
 
@@ -111,6 +113,7 @@ impl Poller {
     pub fn query(self) -> Option<State> {
         match self {
             Poller::Mpv(socket) => mpv::query(&socket),
+            #[cfg(feature = "shaka")]
             Poller::Shaka(shared) => shaka::query(&shared),
         }
     }
@@ -124,6 +127,7 @@ pub struct Player {
 
 enum Active {
     Mpv(Mpv),
+    #[cfg(feature = "shaka")]
     Shaka(Shaka),
 }
 
@@ -146,15 +150,18 @@ impl Player {
     }
 
     fn active_matches(&self) -> bool {
-        matches!(
-            (&self.kind, &self.active),
-            (BackendKind::Mpv, Some(Active::Mpv(_))) | (BackendKind::Shaka, Some(Active::Shaka(_)))
-        )
+        match (&self.kind, &self.active) {
+            (BackendKind::Mpv, Some(Active::Mpv(_))) => true,
+            #[cfg(feature = "shaka")]
+            (BackendKind::Shaka, Some(Active::Shaka(_))) => true,
+            _ => false,
+        }
     }
 
     pub fn alive(&mut self) -> bool {
         match &mut self.active {
             Some(Active::Mpv(m)) => m.alive(),
+            #[cfg(feature = "shaka")]
             Some(Active::Shaka(s)) => s.alive(),
             None => false,
         }
@@ -171,6 +178,7 @@ impl Player {
                 let options = mpv::options(cfg, settings, pip);
                 !m.alive() || m.options() != options.as_slice()
             }
+            #[cfg(feature = "shaka")]
             Some(Active::Shaka(s)) => s.will_restart(),
             None => true,
         }
@@ -183,6 +191,7 @@ impl Player {
         }
         match &mut self.active {
             Some(Active::Mpv(m)) => m.alive() && m.options() != mpv::options(cfg, settings, pip).as_slice(),
+            #[cfg(feature = "shaka")]
             Some(Active::Shaka(s)) => s.config_changed(settings),
             None => false,
         }
@@ -205,6 +214,9 @@ impl Player {
                 }
                 m.play(&options, req.url, req.start, req.speed, req.wid, req.host, req.paused)
             }
+            #[cfg(not(feature = "shaka"))]
+            BackendKind::Shaka => Err("Shaka/SABR is not enabled in this build".into()),
+            #[cfg(feature = "shaka")]
             BackendKind::Shaka => {
                 if !matches!(self.active, Some(Active::Shaka(_))) {
                     self.active = Some(Active::Shaka(Shaka::new()?));
@@ -218,6 +230,7 @@ impl Player {
     pub fn stop(&mut self) {
         match &mut self.active {
             Some(Active::Mpv(m)) => m.stop(),
+            #[cfg(feature = "shaka")]
             Some(Active::Shaka(s)) => s.stop(),
             None => {}
         }
@@ -233,7 +246,10 @@ impl Player {
     /// Apply a quality pick to the running player if it supports changing it live
     /// (Shaka); otherwise the caller restarts the video with the new settings.
     pub fn set_quality(&mut self, pick: Option<u32>, settings: &Settings) -> bool {
+        #[cfg(not(feature = "shaka"))]
+        let _ = (pick, settings);
         match &self.active {
+            #[cfg(feature = "shaka")]
             Some(Active::Shaka(s)) => s.set_quality(pick, settings),
             _ => false,
         }
@@ -260,6 +276,7 @@ impl Player {
     pub fn needs_pointer(&self) -> bool {
         match &self.active {
             Some(Active::Mpv(m)) => m.needs_pointer(),
+            #[cfg(feature = "shaka")]
             Some(Active::Shaka(_)) => true,
             None => false,
         }
@@ -268,6 +285,7 @@ impl Player {
     pub fn pointer(&self, at: Option<(i32, i32)>, button: Option<u8>, double: bool) {
         match &self.active {
             Some(Active::Mpv(m)) => m.pointer(at, button, double),
+            #[cfg(feature = "shaka")]
             Some(Active::Shaka(s)) => s.pointer(at, button, double),
             None => {}
         }
@@ -277,6 +295,7 @@ impl Player {
         self.volume = volume;
         match &mut self.active {
             Some(Active::Mpv(m)) => m.set_volume(volume),
+            #[cfg(feature = "shaka")]
             Some(Active::Shaka(s)) => s.set_volume(volume),
             None => {}
         }
@@ -285,6 +304,7 @@ impl Player {
     pub fn set_speed(&self, speed: f32) {
         match &self.active {
             Some(Active::Mpv(m)) => m.set_speed(speed),
+            #[cfg(feature = "shaka")]
             Some(Active::Shaka(s)) => s.set_speed(speed),
             None => {}
         }
@@ -292,14 +312,18 @@ impl Player {
 
     /// Settings that only change the Shaka page's hover bar, without reloading the video.
     pub fn set_ui_settings(&self, settings: &Settings) {
+        #[cfg(feature = "shaka")]
         if let Some(Active::Shaka(s)) = &self.active {
             s.set_ui_settings(settings);
         }
+        #[cfg(not(feature = "shaka"))]
+        let _ = settings;
     }
 
     pub fn toggle_pause(&self) {
         match &self.active {
             Some(Active::Mpv(m)) => m.toggle_pause(),
+            #[cfg(feature = "shaka")]
             Some(Active::Shaka(s)) => s.toggle_pause(),
             None => {}
         }
@@ -308,6 +332,7 @@ impl Player {
     pub fn pause(&self) {
         match &self.active {
             Some(Active::Mpv(m)) => m.pause(),
+            #[cfg(feature = "shaka")]
             Some(Active::Shaka(s)) => s.pause(),
             None => {}
         }
@@ -316,6 +341,7 @@ impl Player {
     pub fn seek_relative(&self, secs: f64) {
         match &self.active {
             Some(Active::Mpv(m)) => m.seek_relative(secs),
+            #[cfg(feature = "shaka")]
             Some(Active::Shaka(s)) => s.seek_relative(secs),
             None => {}
         }
@@ -324,6 +350,7 @@ impl Player {
     pub fn seek_absolute(&self, secs: f64) {
         match &self.active {
             Some(Active::Mpv(m)) => m.seek_absolute(secs),
+            #[cfg(feature = "shaka")]
             Some(Active::Shaka(s)) => s.seek_absolute(secs),
             None => {}
         }
@@ -332,6 +359,7 @@ impl Player {
     pub fn toggle_mute(&self) {
         match &self.active {
             Some(Active::Mpv(m)) => m.toggle_mute(),
+            #[cfg(feature = "shaka")]
             Some(Active::Shaka(s)) => s.toggle_mute(),
             None => {}
         }
@@ -340,6 +368,7 @@ impl Player {
     pub fn set_fullscreen(&self, on: bool) {
         match &self.active {
             Some(Active::Mpv(m)) => m.set_fullscreen(on),
+            #[cfg(feature = "shaka")]
             Some(Active::Shaka(s)) => s.set_fullscreen(on),
             None => {}
         }
@@ -348,6 +377,7 @@ impl Player {
     pub fn add_subtitle(&self, file: &std::path::Path) {
         match &self.active {
             Some(Active::Mpv(m)) => m.add_subtitle(file),
+            #[cfg(feature = "shaka")]
             Some(Active::Shaka(s)) => s.add_subtitle(file),
             None => {}
         }
@@ -356,6 +386,7 @@ impl Player {
     pub fn show_subtitles(&self, on: bool, id: Option<i64>) {
         match &self.active {
             Some(Active::Mpv(m)) => m.show_subtitles(on, id),
+            #[cfg(feature = "shaka")]
             Some(Active::Shaka(s)) => s.show_subtitles(on),
             None => {}
         }
@@ -364,6 +395,7 @@ impl Player {
     pub fn set_storyboard(&self, storyboard: &str) {
         match &self.active {
             Some(Active::Mpv(m)) => m.set_storyboard(storyboard),
+            #[cfg(feature = "shaka")]
             Some(Active::Shaka(s)) => s.set_storyboard(storyboard),
             None => {}
         }
@@ -372,6 +404,7 @@ impl Player {
     pub fn toggle_loop(&self) {
         match &self.active {
             Some(Active::Mpv(m)) => m.toggle_loop(),
+            #[cfg(feature = "shaka")]
             Some(Active::Shaka(s)) => s.toggle_loop(),
             None => {}
         }
@@ -380,6 +413,7 @@ impl Player {
     pub fn toggle_stats(&self) {
         match &self.active {
             Some(Active::Mpv(m)) => m.toggle_stats(),
+            #[cfg(feature = "shaka")]
             Some(Active::Shaka(s)) => s.toggle_stats(),
             None => {}
         }
@@ -389,6 +423,7 @@ impl Player {
     pub fn poller(&mut self) -> Option<Poller> {
         match &mut self.active {
             Some(Active::Mpv(m)) => m.socket_if_alive().map(Poller::Mpv),
+            #[cfg(feature = "shaka")]
             Some(Active::Shaka(s)) => s.poller().map(Poller::Shaka),
             None => None,
         }

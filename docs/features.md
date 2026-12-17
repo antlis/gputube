@@ -95,8 +95,12 @@ Everything the app can do today. For installing it see [install.md](install.md);
   with the app's playback buttons under the video when hover controls are off. Subtitles,
   chapters, quality, speed, volume and seeking all work there. Picture-in-picture, SponsorBlock,
   mpv controls and extra mpv options stay with mpv, and the mpv-only settings are hidden while
-  Shaka is selected. On Linux it needs X11/XWayland (the app starts on X11/XWayland when this
-  backend is selected) and WebKitGTK with GStreamer codecs; Windows uses WebView2.
+  Shaka is selected. Shaka is an optional Cargo feature (`--features shaka`): the Linux release
+  archive and Windows builds include it; plain `cargo build`, the default Nix package and the
+  AppImage are mpv-only. On Linux it needs X11/XWayland (the app starts on X11/XWayland when this
+  backend is selected) and system WebKitGTK 4.1, GTK 3 and GStreamer codecs; Windows uses
+  WebView2. In an mpv-only build, Settings → Player notes that Shaka is not compiled in and gives
+  the rebuild command.
 - Opens on **the last video you watched, at the position you left it**; every video resumes
   where you stopped.
 - **Up next** queue (add with the `+` on any row); otherwise Next/autoplay continues through the

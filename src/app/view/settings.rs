@@ -506,8 +506,8 @@ impl GpuTube {
             sections.push((title, rows));
         }
         let mut backend_rows: Vec<AnyElement> = Vec::new();
-        if matches("Player backend", "backend mpv shaka sabr experimental webview") {
-            let current = self.settings.player_backend.clone();
+        if matches("Player backend", "backend mpv shaka sabr experimental webview feature webkitgtk gstreamer appimage rebuild") {
+            let current = if cfg!(feature = "shaka") { self.settings.player_backend.clone() } else { "mpv".to_string() };
             backend_rows.push(
                 self.choice_row(
                     "Player backend",
@@ -517,13 +517,17 @@ impl GpuTube {
                 )
                 .into_any_element(),
             );
+            #[cfg(feature = "shaka")]
+            let backend_hint = "mpv is the default embedded player. Shaka/SABR (experimental) streams YouTube through Shaka Player in a WebKit webview: it uses more memory, and the mpv-only settings (hardware decoding, mpv controls, SponsorBlock, extra mpv options, subtitle size) are hidden while it is selected. On Linux it needs X11/XWayland, system WebKitGTK 4.1, GTK 3 and GStreamer codecs; Windows uses WebView2.";
+            #[cfg(not(feature = "shaka"))]
+            let backend_hint = "This build was compiled without Shaka/SABR support — the AppImage ships mpv only. Rebuild with the shaka Cargo feature to enable it: cargo build --release --features shaka. On Linux, that build needs system WebKitGTK 4.1, GTK 3 and GStreamer codecs; an AppImage built with it uses those system libraries instead of bundling them.";
             backend_rows.push(
                 div()
                     .px_4()
                     .pb_3()
                     .text_xs()
                     .text_color(themed(MUTED))
-                    .child("mpv is the default embedded player. Shaka/SABR (experimental) streams YouTube through Shaka Player in a WebKit webview: it uses more memory, and the mpv-only settings (hardware decoding, mpv controls, SponsorBlock, extra mpv options, subtitle size) are hidden while it is selected. On Linux it needs X11/XWayland.")
+                    .child(backend_hint)
                     .into_any_element(),
             );
         }

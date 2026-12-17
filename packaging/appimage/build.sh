@@ -53,6 +53,12 @@ libmpv=$(ldconfig -p | awk '/libmpv\.so\.[0-9]+ / { print $NF; exit }')
 [ -n "$libmpv" ] || { echo "libmpv is not installed here (apt install libmpv2)" >&2; exit 1; }
 ./linuxdeploy --appimage-extract-and-run --appdir AppDir \
   --exclude-library 'libxkbcommon*' \
+  --exclude-library 'libgtk-3*' \
+  --exclude-library 'libgdk-3*' \
+  --exclude-library 'libwebkit2gtk*' \
+  --exclude-library 'libjavascriptcoregtk*' \
+  --exclude-library 'libsoup-3*' \
+  --exclude-library 'libgst*' \
   --library "$libmpv" \
   --executable "$dir/gputube" \
   --desktop-file "$dir/gputube.desktop" \
@@ -74,29 +80,7 @@ extra() {
 }
 for name in libharfbuzz.so.0 libfribidi.so.0 libusb-1.0.so.0 libjack.so.0 libxkbcommon-x11.so.0 libxkbcommon.so.0; do extra "$name"; done
 
-# WebKitGTK helpers/injected bundle and GStreamer plugins for the experimental Shaka backend.
-webkit_dir=
-for dir in /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1 /usr/libexec/webkit2gtk-4.1; do
-  if [ -d "$dir" ]; then
-    cp -rL "$dir" AppDir/usr/lib/
-    webkit_dir="AppDir/usr/lib/$(basename "$dir")"
-    break
-  fi
-done
-gst_dir=/usr/lib/x86_64-linux-gnu/gstreamer-1.0
-if [ -d "$gst_dir" ]; then
-  mkdir -p AppDir/usr/lib/gstreamer-1.0
-  cp -L "$gst_dir"/*.so AppDir/usr/lib/gstreamer-1.0/
-fi
-helpers=()
-[ -n "$webkit_dir" ] && helpers+=("$webkit_dir"/* "$webkit_dir"/injected-bundle/*.so*)
-helpers+=(AppDir/usr/lib/gstreamer-1.0/*.so)
-for bin in "${helpers[@]}"; do
-  [ -f "$bin" ] || continue
-  patchelf --set-rpath '$ORIGIN/../..:$ORIGIN/..' "$bin" 2>/dev/null || true
-  ldd "$bin" 2>/dev/null | awk '/=> \//{ print $1 }' | while read -r dep; do extra "$dep"; done
-done
-
+# The released AppImage is built from the mpv-only binary; Shaka/WebKitGTK is not bundled.
 mkdir -p AppDir/usr/helpers
 cp helpers/yt-dlp helpers/deno AppDir/usr/helpers/
 cp "$dir/LICENSE" AppDir/usr/share/doc-LICENSE 2>/dev/null || true

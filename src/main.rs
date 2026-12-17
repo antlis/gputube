@@ -64,7 +64,7 @@ fn main() {
     };
     // Shaka's WebKitGTK webview can only be embedded in an X11 window. Under a Wayland session,
     // start on X11/XWayland when that backend is selected (if an X display exists).
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "shaka"))]
     if store::Settings::load().player_backend == "shaka" && std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty()) {
         // SAFETY: before any window, thread or library is started.
         unsafe {

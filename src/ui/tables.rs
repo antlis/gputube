@@ -24,7 +24,11 @@ pub(crate) const TOGGLES: &[Toggle] = &[
 ];
 
 /// Playback backends: label, Settings.player_backend value.
-pub(crate) const BACKENDS: [(&str, &str); 2] = [("mpv", "mpv"), ("Shaka/SABR (experimental)", "shaka")];
+pub(crate) const BACKENDS: &[(&str, &str)] = &[
+    ("mpv", "mpv"),
+    #[cfg(feature = "shaka")]
+    ("Shaka/SABR (experimental)", "shaka"),
+];
 
 pub(crate) const PLAYER_TOGGLES: [Toggle; 8] = [
     ("Autoplay next", "Play the next video of the list when one ends", |s| &mut s.autoplay),

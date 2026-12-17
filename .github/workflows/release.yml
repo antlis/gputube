@@ -16,6 +16,7 @@ jobs:
     runs-on: ubuntu-22.04
     outputs:
       archive: ${{ steps.pkg.outputs.archive }}
+      appimage_archive: ${{ steps.pkg_appimage.outputs.archive }}
     steps:
       - uses: actions/checkout@v4
 
@@ -31,7 +32,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build
-        run: cargo build --release --locked
+        run: cargo build --release --locked --features shaka
 
       - name: Package
         id: pkg
@@ -52,6 +53,30 @@ jobs:
           path: |
             ${{ steps.pkg.outputs.archive }}
             ${{ steps.pkg.outputs.archive }}.sha256
+
+      - name: Build AppImage binary (mpv only)
+        run: cargo build --release --locked --no-default-features
+
+      - name: Package AppImage binary
+        id: pkg_appimage
+        run: |
+          version=${{ steps.pkg.outputs.version }}
+          name="gputube-${version}-x86_64-linux"
+          rm -rf "$name"
+          mkdir "$name"
+          strip -o "$name/gputube" target/release/gputube
+          cp LICENSE README.md CHANGELOG.md packaging/gputube.desktop packaging/gputube.svg packaging/gputube.png "$name/"
+          archive="gputube-${version}-x86_64-linux-appimage.tar.gz"
+          tar czf "$archive" "$name"
+          sha256sum "$archive" > "$archive.sha256"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg_appimage.outputs.archive }}
+          path: |
+            ${{ steps.pkg_appimage.outputs.archive }}
+            ${{ steps.pkg_appimage.outputs.archive }}.sha256
 
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -80,7 +105,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: ${{ needs.linux-x86_64.outputs.archive }}
+          name: ${{ needs.linux-x86_64.outputs.appimage_archive }}
           path: dl
 
       # linuxdeploy copies the libraries from this machine, so they have to be installed here.
@@ -90,12 +115,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libfuse2 file patchelf unzip desktop-file-utils zsync \
             libasound2 libfontconfig1 libfreetype6 libwayland-client0 libxkbcommon0 \
-            libxkbcommon-x11-0 libx11-xcb1 libxcb1 libssl1.1 libzstd1 libmpv1 \
-            libgtk-3-0 libwebkit2gtk-4.1-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-            gstreamer1.0-plugins-bad gstreamer1.0-libav
+            libxkbcommon-x11-0 libx11-xcb1 libxcb1 libssl1.1 libzstd1 libmpv1
 
       - name: Build
-        run: packaging/appimage/build.sh "dl/${{ needs.linux-x86_64.outputs.archive }}"
+        run: packaging/appimage/build.sh "dl/${{ needs.linux-x86_64.outputs.appimage_archive }}"
 
       # The build host has every library installed, so ldd there proves nothing: look in a clean one.
       - name: Check a clean machine has every library
@@ -182,7 +205,7 @@ jobs:
           echo "GPUI_FXC_PATH=$(cygpath -w "$fxc")" >> "$GITHUB_ENV"
 
       - name: Build
-        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+        run: cargo build --release --locked --features shaka --target x86_64-pc-windows-msvc
 
       - name: Packaging tools
         shell: bash
@@ -239,7 +262,7 @@ jobs:
 
       - name: Build
         if: env.CACHIX_AUTH_TOKEN != '' && env.CACHIX_CACHE != ''
-        run: nix build .#default -L
+        run: nix build .#default .#gputube-shaka -L
 
       - name: Not configured
         if: env.CACHIX_AUTH_TOKEN == '' || env.CACHIX_CACHE == ''
