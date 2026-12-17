@@ -1168,7 +1168,7 @@ pub fn group_videos(cfg: &Config, url: &str, on: &mut dyn FnMut(Video)) -> Resul
 pub fn mark_watched(cfg: &Config, id: &str) -> Result<(), String> {
     let out = crate::backend::prefetch::ytdlp()
         .env("PYCRYPTODOME_DISABLE_GMP", "1")
-        .args(["--no-update", "--no-warnings", "--skip-download", "--no-playlist", "--mark-watched"])
+        .args(["--no-update", "--no-warnings", "--skip-download", "--no-playlist", "--mark-watched", "--ignore-no-formats-error"])
         .args(cfg.cookie_args())
         .arg(format!("https://www.youtube.com/watch?v={id}"))
         .stdin(Stdio::null())

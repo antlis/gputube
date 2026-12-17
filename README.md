@@ -70,19 +70,22 @@ The full list is in [docs/features.md](docs/features.md).
 
 | How | Notes |
 |---|---|
-| **AppImage** | one file from the [Releases](https://github.com/antlis/gputube/releases): `chmod +x` and run |
+| **AppImage** | one file from the [Releases](https://github.com/antlis/gputube/releases): `gputube-…-x86_64.AppImage` (mpv only) or `gputube-shaka-…-x86_64.AppImage` (mpv or Shaka/SABR with system WebKitGTK); `chmod +x` and run |
 | **Prebuilt archive** | Linux x86_64 from the Releases (glibc 2.35 or newer) |
 | **Windows installer** | x86_64 setup from the Releases: one file, with mpv, yt-dlp, ffmpeg and deno inside |
 | **Windows zip** | the same files without an installer |
 | **Arch (AUR)** | `gputube-bin` |
-| **Nix / NixOS** | `nix run github:antlis/gputube` (a flake; a binary cache avoids the long build) |
-| **From source** | `cargo build --release` (needs the libraries listed in the install guide) |
+| **Nix / NixOS** | `nix run github:antlis/gputube` (mpv-only) or `github:antlis/gputube#gputube-shaka` (with Shaka/SABR); a binary cache avoids the long build |
+| **From source** | `cargo build --release` for mpv only, or add `--features shaka` for the experimental Shaka/SABR backend (needs the libraries listed in the install guide) |
 
 It needs `mpv` and `yt-dlp` at run time (Linux also `libmpv`; `deno` for YouTube's JavaScript
 challenges), except where a package brings them: the Windows installer and AppImage carry
-everything. On Windows the video plays inside GPUTube; media keys and single-instance command
-forwarding are not there yet. Details and the Wayland notes are in
-[docs/install.md](docs/install.md).
+everything. The experimental Shaka/SABR backend is an optional Cargo feature (`--features shaka`):
+the Linux release archive and Windows builds include it, while plain `cargo build --release`,
+the default Nix package and the AppImage are mpv-only. On Linux a Shaka-enabled build also needs
+system GTK 3, WebKitGTK 4.1 and GStreamer codecs (the AppImage does not bundle them). On Windows
+the video plays inside GPUTube; media keys and single-instance command forwarding are not there
+yet. Details and the Wayland notes are in [docs/install.md](docs/install.md).
 
 ## Getting started
 

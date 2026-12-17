@@ -11,14 +11,22 @@
 , wayland
 , vulkan-loader
 , libglvnd
-, xorg
+, libxcb
+, libx11
+, libxcursor
+, libxi
+, libxrandr
 , openssl
 , zstd
 , alsa-lib
+, webkitgtk_4_1
+, gtk3
+, gst_all_1
 , mpv
 , yt-dlp
 , deno
 , mpvScripts
+, withShaka ? false
   # crane's library (the flake passes it): it builds the dependencies as a derivation of their own,
   # so a new version of this app recompiles only this crate. Without it (default.nix) everything
   # is built in one go.
@@ -27,9 +35,17 @@
 let
   buildInputs = [
     fontconfig freetype libxkbcommon wayland vulkan-loader libglvnd
-    xorg.libxcb xorg.libX11 xorg.libXcursor xorg.libXi xorg.libXrandr
+    libxcb libx11 libxcursor libxi libxrandr
     openssl zstd alsa-lib
-  ];
+  ] ++ lib.optionals withShaka (
+    [ webkitgtk_4_1 gtk3 ] ++ (with gst_all_1; [
+      gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav
+    ])
+  );
+
+  gstPluginPath = lib.makeSearchPath "lib/gstreamer-1.0" (with gst_all_1; [
+    gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav
+  ]);
 
   common = {
     pname = "gputube";
@@ -42,6 +58,7 @@ let
 
     # There are no automated tests; running them would also compile the whole test profile.
     doCheck = false;
+    cargoBuildFlags = lib.optionals withShaka [ "--features" "shaka" ];
 
     nativeBuildInputs = [ pkg-config cmake clang makeWrapper ];
     inherit buildInputs;
@@ -69,6 +86,7 @@ let
       wrapProgram $out/bin/gputube \
         --prefix PATH : ${lib.makeBinPath [ mpv yt-dlp deno ]} \
         --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath buildInputs} \
+        ${lib.optionalString withShaka "--prefix GST_PLUGIN_SYSTEM_PATH_1_0 : ${gstPluginPath}"} \
         --set-default GPUTUBE_LIBMPV ${mpv}/lib/libmpv.so.2 \
         --set-default GPUTUBE_SPONSORBLOCK ${mpvScripts.sponsorblock-minimal}/share/mpv/scripts/sponsorblock_minimal.lua
       # Old command names, so key bindings and scripts keep working.

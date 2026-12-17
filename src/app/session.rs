@@ -90,7 +90,7 @@ impl GpuTube {
     /// The CC button under the player: only where the hover bar's can't be used (hover controls
     /// off, picture-in-picture, casting), since that one does the same.
     pub(crate) fn cc_under_player(&self) -> bool {
-        self.settings.subtitles_button && (!self.settings.video_controls || self.pip || self.casting.is_some())
+        self.settings.subtitles_button && (!self.hover_controls() || self.pip || self.casting.is_some())
     }
 
     pub(crate) fn account_buttons(&self) -> bool {

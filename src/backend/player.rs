@@ -1,14 +1,17 @@
-//! A single long-lived mpv (a process, or libmpv inside this one), controlled over its JSON IPC socket.
+//! The playback backend the app talks to: mpv (the default) or the experimental Shaka/SABR
+//! webview. Both expose the same state (`State`) and commands; the app does not know which one is
+//! playing.
 
+use super::mpv::{self, Mpv};
+#[cfg(feature = "shaka")]
+use super::shaka::{self, Shaka};
 use crate::backend::store::{Config, Settings};
-use crate::backend::tools;
-use crate::platform::{Host, Inline, ipc, paths, process};
-use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
-use std::sync::Arc;
-use std::time::Duration;
+use crate::platform::Host;
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+pub(crate) use super::mpv::{format, play_separate, sponsorblock_script};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
@@ -16,13 +19,13 @@ pub struct State {
     pub path: String,
     /// Nothing loaded (e.g. the last load failed).
     pub idle: bool,
-    /// mpv has a playback position, i.e. the file at `path` is actually playing.
+    /// The player has a playback position, i.e. the file at `path` is actually playing.
     pub playing: bool,
     /// Playback reached the end (mpv keeps the last frame, `--keep-open`).
     pub ended: bool,
     /// YouTube chapters: start time and title.
     pub chapters: Vec<(f64, String)>,
-    /// "?" was pressed over the video since the last query.
+    /// "?" was pressed over the video since the last query (mpv's hover controls).
     pub help: bool,
     /// Something the hover bar (controls.lua) wants the app to do: "prev", "next", "speed", "pip"
     /// or "menu X Y" / "menu {json with x and y}" (right click; see `menu_position`).
@@ -31,9 +34,9 @@ pub struct State {
     pub duration: f64,
     pub paused: bool,
     pub muted: bool,
-    /// mpv's volume, 0-100 (also changed by its own key bindings over the video).
+    /// The player's volume, 0-100 (also changed by its own key bindings over the video).
     pub volume: Option<f64>,
-    /// mpv's own fullscreen flag (toggled by f / double-click / Esc); gputube mirrors it.
+    /// The player's own fullscreen flag; gputube mirrors it.
     pub fullscreen: bool,
     /// Subtitle tracks the app added (downloaded files). mpv's own ones, which are URLs that
     /// YouTube refuses to serve it, don't count.
@@ -44,12 +47,20 @@ pub struct State {
     pub sub_on: bool,
     /// Height of the video stream playing (None: audio only, or not known yet).
     pub height: Option<u32>,
-    /// mpv's last error string (e.g. HTTP 403), if any.
+    /// The player's last error string (e.g. HTTP 403), if any.
     pub error: Option<String>,
-    /// mpv is running a seek: it fetches the new range before the picture moves.
+    /// The player is running a seek.
     pub seeking: bool,
     /// Playback is waiting for the network (the cache ran dry).
     pub paused_for_cache: bool,
+}
+
+/// A per-video quality pick (height, or 0 for audio only) resolved with the settings defaults:
+/// whether it is audio only and the maximum video height.
+pub fn quality_plan(pick: Option<u32>, s: &Settings) -> (bool, u32) {
+    let audio_only = pick.map_or(s.audio_only, |h| h == 0);
+    let max_height = pick.filter(|h| *h > 0).unwrap_or(s.max_quality);
+    (audio_only, max_height)
 }
 
 /// Where a right click happened, in mpv's window pixels, from its `menu ...` action: the hover
@@ -63,568 +74,374 @@ pub fn menu_position(action: &str) -> Option<(f64, f64)> {
     Some((n.next()?.ok()?, n.next()?.ok()?))
 }
 
-/// mpv is pointed at this program as its yt-dlp, so it answers from the lookups the app made ahead
-/// of time instead of running yt-dlp itself. Unix goes through the helper and prefetched answers;
-/// Windows serves its kept files and runs yt-dlp for the rest (see `backend::prefetch`).
-fn ytdl_hook_arg() -> Option<String> {
-    process::own_exe().map(|exe| format!("--script-opts-append=ytdl_hook-ytdl_path={}", exe.display()))
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BackendKind {
+    #[default]
+    Mpv,
+    Shaka,
+}
+
+impl BackendKind {
+    pub fn from_settings(s: &Settings) -> Self {
+        if cfg!(feature = "shaka") && s.player_backend == "shaka" { Self::Shaka } else { Self::Mpv }
+    }
+}
+
+/// Everything a backend needs to start playing one video.
+pub struct PlayRequest<'a> {
+    pub url: &'a str,
+    pub start: f64,
+    pub paused: bool,
+    pub speed: f32,
+    /// A quality picked for this video (a height, or 0 for audio only).
+    pub quality: Option<u32>,
+    pub cfg: &'a Config,
+    pub settings: &'a Settings,
+    pub wid: Option<u32>,
+    pub host: Option<Arc<Host>>,
+    pub pip: bool,
+}
+
+/// A cheap handle to ask a backend for its current state off the UI thread.
+pub enum Poller {
+    Mpv(PathBuf),
+    #[cfg(feature = "shaka")]
+    Shaka(Arc<Mutex<shaka::Shared>>),
+}
+
+impl Poller {
+    pub fn query(self) -> Option<State> {
+        match self {
+            Poller::Mpv(socket) => mpv::query(&socket),
+            #[cfg(feature = "shaka")]
+            Poller::Shaka(shared) => shaka::query(&shared),
+        }
+    }
 }
 
 pub struct Player {
-    socket: PathBuf,
-    child: Option<Child>,
-    /// mpv running in this process instead (`play` with a host: Wayland), and what runs it.
-    host: Option<Arc<Host>>,
-    inproc: bool,
-    /// mpv running in process instead, drawing into an X11 window (`play` with `wid`).
-    inline: Option<Inline>,
-    /// Options the running mpv was started with.
-    options: Vec<String>,
-    /// Our mouse bindings were sent to the running mpv.
-    bound: bool,
-    /// Volume (0-100) for the next mpv start; a running mpv is changed with `set_volume`.
+    kind: BackendKind,
+    active: Option<Active>,
     volume: f32,
 }
 
+enum Active {
+    Mpv(Mpv),
+    #[cfg(feature = "shaka")]
+    Shaka(Shaka),
+}
+
 impl Player {
-    pub fn new(volume: f32) -> Self {
-        let dir = paths::runtime_dir();
-        // Sockets of gputube instances that were killed (and so never cleaned up after themselves).
-        ipc::remove_stale_sockets(&dir, "gputube-mpv-");
-        Self { socket: ipc::mpv_path(&dir, std::process::id()), child: None, host: None, inproc: false, inline: None, options: Vec::new(), bound: false, volume }
+    pub fn new(volume: f32, kind: BackendKind) -> Self {
+        Self { kind, active: None, volume }
+    }
+
+    pub fn kind(&self) -> BackendKind {
+        self.kind
+    }
+
+    /// Switch the selected backend; the old one is stopped and dropped. The caller restarts the
+    /// current video if there is one.
+    pub fn set_kind(&mut self, kind: BackendKind) {
+        if self.kind != kind {
+            self.active = None;
+            self.kind = kind;
+        }
+    }
+
+    fn active_matches(&self) -> bool {
+        match (&self.kind, &self.active) {
+            (BackendKind::Mpv, Some(Active::Mpv(_))) => true,
+            #[cfg(feature = "shaka")]
+            (BackendKind::Shaka, Some(Active::Shaka(_))) => true,
+            _ => false,
+        }
     }
 
     pub fn alive(&mut self) -> bool {
-        if self.inline.is_some() {
+        match &mut self.active {
+            Some(Active::Mpv(m)) => m.alive(),
+            #[cfg(feature = "shaka")]
+            Some(Active::Shaka(s)) => s.alive(),
+            None => false,
+        }
+    }
+
+    /// Whether starting the current video would restart the engine (used to keep the old frame
+    /// hidden only while the running engine still shows it).
+    pub fn will_restart(&mut self, cfg: &Config, settings: &Settings, pip: bool) -> bool {
+        if !self.active_matches() {
             return true;
         }
-        if self.inproc {
-            return self.host.as_ref().is_some_and(|h| h.alive());
-        }
-        matches!(self.child.as_mut().map(|c| c.try_wait()), Some(Ok(None)))
-    }
-
-    /// The pointer over the video, for an mpv that has no window of its own to get it from (the one
-    /// in this process, see `play_in_process`): `x`, `y` in video pixels, or off the video (`None`).
-    /// `button` (0 left, 2 right) clicks there; `double` makes it a double click.
-    pub fn pointer(&self, at: Option<(i32, i32)>, button: Option<u8>, double: bool) {
-        if std::env::var_os("GPUTUBE_WAYLAND_DEBUG").is_some() {
-            eprintln!("pointer {at:?} button {button:?} double {double} (in process: {})", self.inproc);
-        }
-        let Some(host) = self.host.as_ref().filter(|_| self.inproc) else { return };
-        let (x, y) = at.unwrap_or((-1, -1));
-        let mut cmd = vec!["mouse".to_string(), x.to_string(), y.to_string()];
-        if let Some(b) = button {
-            cmd.push(b.to_string());
-            cmd.push(if double { "double" } else { "single" }.to_string());
-        }
-        host.command(cmd);
-    }
-
-    /// Whether the pointer has to be passed on (see `pointer`).
-    pub fn needs_pointer(&self) -> bool {
-        self.inproc
-    }
-
-    /// End mpv, wherever it runs.
-    fn kill(&mut self) {
-        // Dropping it stops mpv.
-        self.inline = None;
-        if let Some(mut c) = self.child.take() {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
-        if self.inproc {
-            if let Some(h) = &self.host {
-                h.stop();
+        match &mut self.active {
+            Some(Active::Mpv(m)) => {
+                let options = mpv::options(cfg, settings, pip);
+                !m.alive() || m.options() != options.as_slice()
             }
-            self.inproc = false;
+            #[cfg(feature = "shaka")]
+            Some(Active::Shaka(s)) => s.will_restart(),
+            None => true,
         }
     }
 
-    /// `wid`: child window to render into (X11 Window or Windows HWND); None opens mpv's own window,
-    /// unless `host` (Wayland) runs mpv in this process, drawing into the app's window. `options` come from
-    /// `options()`; if they differ from the running mpv's, mpv is restarted to apply them.
-    pub fn play(
-        &mut self,
-        options: &[String],
-        url: &str,
-        start: f64,
-        speed: f32,
-        wid: Option<u32>,
-        host: Option<Arc<Host>>,
-        paused: bool,
-    ) -> Result<(), String> {
-        let host = host.filter(|_| wid.is_none());
-        if self.alive() && (self.options != options || self.inproc != host.is_some() || (self.inline.is_some() && wid.is_none())) {
-            self.kill();
+    /// Whether a setting change needs the current video reloaded.
+    pub fn config_changed(&mut self, cfg: &Config, settings: &Settings, pip: bool) -> bool {
+        if !self.active_matches() {
+            return false;
         }
-        if !self.alive() {
-            let _ = std::fs::remove_file(&self.socket);
-            if let Some(host) = host {
-                return self.play_in_process(host, options, url, start, speed, paused);
-            }
-            // X11: mpv in this process through libmpv; without it, the mpv program below.
-            // Windows embeds through --wid on the external mpv, so no libmpv load is tried.
-            if !cfg!(windows) {
-                if let Some(wid) = wid {
-                    match self.play_inline(wid, options, url, start, speed, paused) {
-                        Ok(()) => return Ok(()),
-                        Err(e) => eprintln!("gputube: {e}; starting the mpv program instead"),
-                    }
+        match &mut self.active {
+            Some(Active::Mpv(m)) => m.alive() && m.options() != mpv::options(cfg, settings, pip).as_slice(),
+            #[cfg(feature = "shaka")]
+            Some(Active::Shaka(s)) => s.config_changed(settings),
+            None => false,
+        }
+    }
+
+    pub fn play(&mut self, req: PlayRequest) -> Result<(), String> {
+        if !self.active_matches() {
+            self.active = None;
+        }
+        match self.kind {
+            BackendKind::Mpv => {
+                if !matches!(self.active, Some(Active::Mpv(_))) {
+                    self.active = Some(Active::Mpv(Mpv::new(self.volume)));
                 }
-            }
-            // X11 needs EGL picked directly: mpv's auto-probing of GPU contexts segfaults with the
-            // nixos-unstable mpv on some drivers (Intel/Mesa 25.2). Windows lets mpv pick its D3D
-            // context for the child HWND; x11egl there would break the embed.
-            let gpu_context = if cfg!(windows) { None } else { wid.map(|_| "--gpu-context=x11egl") };
-            let mut cmd = tools::mpv();
-            // mpv's yt-dlp inherits this; see `crate::backend::yt` for why it matters.
-            cmd.env("PYCRYPTODOME_DISABLE_GMP", "1")
-                .arg(format!("--input-ipc-server={}", self.socket.display()))
-                .args(["--idle=yes", "--force-window=yes", "--keep-open=yes", "--title=gputube"])
-                // Before `options`, so a --gpu-context in the user's extra options still wins.
-                .args(gpu_context)
-                // mpv's yt-dlp is this program, which answers from what was resolved ahead of time.
-                .args(ytdl_hook_arg())
-                .envs(crate::backend::prefetch::environment())
-                .envs(crate::backend::proxy::url().map(|_| (crate::backend::prefetch::RELAY_ENV, "1")))
-                .args(options)
-                .args(["--volume-max=100".to_string(), format!("--volume={}", self.volume)])
-                .arg(format!("--speed={speed}"))
-                .arg(format!("--start={start}"))
-                .args(wid.map(|w| format!("--wid={w}")))
-                .args(paused.then_some("--pause"))
-                .arg(url)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(mpv_log());
-            // Stop mpv when we exit: closing the window ends the process without running our
-            // Drop, and a crash wouldn't either, which would leave the video playing.
-            process::die_with_parent(&mut cmd);
-            self.child = Some(cmd.spawn().map_err(|e| format!("cannot start mpv: {e}"))?);
-            self.options = options.to_vec();
-            self.bound = false;
-            return Ok(());
-        }
-        // A replaced file stops playing only once the new one opens, and looking the new links up
-        // can take a while: stop the old one now so its sound doesn't play over the wait.
-        let _ = self.command(json!(["stop"]));
-        self.command(json!(["set_property", "start", start.to_string()]))?;
-        // mpv keeps "subtitles off" across files, so a CC click would silently hide the
-        // captions of every later video: each new video starts with them on again.
-        let _ = self.command(json!(["set_property", "sub-visibility", true]));
-        self.command(json!(["set_property", "pause", paused]))?;
-        self.command(json!(["loadfile", url, "replace"]))
-    }
-
-    /// Start mpv inside this process, drawing through `host` (see `embed_wayland.rs`), with the
-    /// options the mpv program would get; its IPC socket is the same.
-    fn play_in_process(&mut self, host: Arc<Host>, options: &[String], url: &str, start: f64, speed: f32, paused: bool) -> Result<(), String> {
-        // Windowing is the app's: these only mean something to the mpv program.
-        let own = ["wid", "gpu-context", "gpu-api", "vo", "force-window", "ontop", "geometry"];
-        let pairs = self.library_options(&[], options, speed, start, paused, &own);
-        host.start(pairs, url.to_string())?;
-        self.host = Some(host);
-        self.inproc = true;
-        self.options = options.to_vec();
-        self.bound = false;
-        Ok(())
-    }
-
-    /// Start mpv inside this process drawing into the X11 window `wid`, with the options the mpv
-    /// program would get; its IPC socket is the same.
-    fn play_inline(&mut self, wid: u32, options: &[String], url: &str, start: f64, speed: f32, paused: bool) -> Result<(), String> {
-        // Pick X11 EGL directly: mpv's auto-probing of GPU contexts segfaults with the nixos-unstable
-        // mpv on some drivers (Intel/Mesa 25.2). Before `options`, so a --gpu-context there still wins.
-        let windowing = ["--force-window=yes".to_string(), "--gpu-context=x11egl".to_string(), format!("--wid={wid}")];
-        let pairs = self.library_options(&windowing, options, speed, start, paused, &[]);
-        self.inline = Some(Inline::start(pairs, url)?);
-        self.options = options.to_vec();
-        self.bound = false;
-        Ok(())
-    }
-
-    /// The command line of the mpv program as the (name, value) pairs libmpv takes, leaving out the
-    /// names in `skip`. `windowing` goes before `options`.
-    fn library_options(&self, windowing: &[String], options: &[String], speed: f32, start: f64, paused: bool, skip: &[&str]) -> Vec<(String, String)> {
-        // mpv's yt-dlp is a child of this process and inherits its environment: the shim's switches
-        // go there (an environment variable can't be given to just one library call).
-        // SAFETY: set before mpv starts; nothing here reads these concurrently.
-        unsafe {
-            std::env::set_var("PYCRYPTODOME_DISABLE_GMP", "1");
-            for (k, v) in crate::backend::prefetch::environment() {
-                std::env::set_var(k, v);
-            }
-            match crate::backend::proxy::url() {
-                Some(_) => std::env::set_var(crate::backend::prefetch::RELAY_ENV, "1"),
-                None => std::env::remove_var(crate::backend::prefetch::RELAY_ENV),
-            }
-        }
-        let mut args = vec![
-            format!("--input-ipc-server={}", self.socket.display()),
-            "--idle=yes".to_string(),
-            "--keep-open=yes".to_string(),
-            "--title=gputube".to_string(),
-            format!("--log-file={}", crate::backend::store::cache_dir().join("mpv.log").display()),
-        ];
-        args.extend(ytdl_hook_arg());
-        args.extend(windowing.iter().cloned());
-        args.extend(options.iter().cloned());
-        args.extend(["--volume-max=100".to_string(), format!("--volume={}", self.volume), format!("--speed={speed}"), format!("--start={start}")]);
-        args.extend(paused.then(|| "--pause".to_string()));
-        let mut pairs: Vec<(String, String)> = Vec::new();
-        for a in args.iter().filter_map(|a| a.strip_prefix("--")) {
-            let (k, v) = a.split_once('=').map_or((a.to_string(), "yes".to_string()), |(k, v)| (k.to_string(), v.to_string()));
-            if skip.contains(&k.as_str()) {
-                continue;
-            }
-            // The library API has no `--name-append=`: the values of one list option are joined
-            // into one (`:` between paths, `,` between `key=value` entries). `--script` is the
-            // command line's name for the list the library calls `scripts`, and is repeated.
-            let (base, append) = match (k.as_str(), k.strip_suffix("-append")) {
-                ("script", _) => ("scripts".to_string(), true),
-                (_, Some(base)) => (base.to_string(), true),
-                _ => (k.clone(), false),
-            };
-            match pairs.iter_mut().find(|(name, _)| append && *name == base) {
-                Some((_, joined)) => {
-                    joined.push(if base == "scripts" { ':' } else { ',' });
-                    joined.push_str(&v);
+                let Some(Active::Mpv(m)) = self.active.as_mut() else { unreachable!() };
+                let options = mpv::options(req.cfg, req.settings, req.pip);
+                let restarts = !m.alive() || m.options() != options.as_slice();
+                if !restarts {
+                    m.set_format(&mpv::format_at(req.settings, req.quality));
                 }
-                None => pairs.push((base, v)),
+                m.play(&options, req.url, req.start, req.speed, req.wid, req.host, req.paused)
+            }
+            #[cfg(not(feature = "shaka"))]
+            BackendKind::Shaka => Err("Shaka/SABR is not enabled in this build".into()),
+            #[cfg(feature = "shaka")]
+            BackendKind::Shaka => {
+                if !matches!(self.active, Some(Active::Shaka(_))) {
+                    self.active = Some(Active::Shaka(Shaka::new()?));
+                }
+                let Some(Active::Shaka(s)) = self.active.as_mut() else { unreachable!() };
+                s.play(&req, self.volume)
             }
         }
-        pairs
     }
 
-    /// The yt-dlp format mpv uses for the files it loads from now on (the quality picker).
-    pub fn set_format(&self, format: &str) {
-        let _ = self.command(json!(["set_property", "ytdl-format", format]));
-    }
-
-    /// Stop playback and exit mpv (logout, or the connect screen coming up).
     pub fn stop(&mut self) {
-        self.kill();
-        self.bound = false;
-        self.options.clear();
-    }
-
-    /// Options the running mpv was started with (empty if none).
-    pub fn options(&mut self) -> &[String] {
-        if self.alive() { &self.options } else { &[] }
-    }
-
-    /// Click on the video toggles pause (mpv's default double-click still toggles fullscreen).
-    /// Sent once mpv answers, since its IPC socket isn't up right after start.
-    pub fn bind_mouse(&mut self) {
-        if !self.bound && self.alive() {
-            // "?" over the video: flag it for us (read in `query`) instead of mpv's own help.
-            // Volume keys over the video (mpv's default Up/Down seek a minute).
-            self.bound = self.command(json!(["keybind", "MBTN_LEFT", "cycle pause"])).is_ok()
-                && self.command(json!(["keybind", "?", "set user-data/gputube/help yes"])).is_ok()
-                // mpv's default (a double click toggles fullscreen), which the setting above removes.
-                && self.command(json!(["keybind", "MBTN_LEFT_DBL", "cycle fullscreen"])).is_ok()
-                // Right click: the app's video menu, at the pointer (also without the hover bar's script).
-                && self
-                    .command(json!(["keybind", "MBTN_RIGHT", "expand-properties set user-data/gputube/action \"menu ${mouse-pos}\""]))
-                    .is_ok()
-                && [("UP", 5), ("=", 5), ("+", 5), ("DOWN", -5), ("-", -5)]
-                    .iter()
-                    .all(|(key, step)| self.command(json!(["keybind", key, format!("add volume {step}")])).is_ok());
+        match &mut self.active {
+            Some(Active::Mpv(m)) => m.stop(),
+            #[cfg(feature = "shaka")]
+            Some(Active::Shaka(s)) => s.stop(),
+            None => {}
         }
     }
 
-    /// Reset the hover bar's request after acting on it.
-    pub fn clear_action(&self) {
-        let _ = self.command(json!(["set", "user-data/gputube/action", ""]));
+    /// Stop and drop the backend before the app's window (and the embedded video window) is destroyed.
+    /// Shaka's WebKitGTK window is a child of that video window; if it outlives the parent, X11 destroys
+    /// it behind GDK's back and GDK panics on the next draw.
+    pub fn shutdown(&mut self) {
+        self.active = None;
     }
 
-    /// Reset the "?" flag after acting on it.
-    pub fn clear_help(&self) {
-        let _ = self.command(json!(["set", "user-data/gputube/help", "no"]));
+    /// Apply a quality pick to the running player if it supports changing it live
+    /// (Shaka); otherwise the caller restarts the video with the new settings.
+    pub fn set_quality(&mut self, pick: Option<u32>, settings: &Settings) -> bool {
+        #[cfg(not(feature = "shaka"))]
+        let _ = (pick, settings);
+        match &self.active {
+            #[cfg(feature = "shaka")]
+            Some(Active::Shaka(s)) => s.set_quality(pick, settings),
+            _ => false,
+        }
+    }
+
+    pub fn bind_mouse(&mut self) {
+        if let Some(Active::Mpv(m)) = &mut self.active {
+            m.bind_mouse();
+        }
+    }
+
+    pub fn clear_action(&mut self) {
+        if let Some(Active::Mpv(m)) = &self.active {
+            m.clear_action();
+        }
+    }
+
+    pub fn clear_help(&mut self) {
+        if let Some(Active::Mpv(m)) = &self.active {
+            m.clear_help();
+        }
+    }
+
+    pub fn needs_pointer(&self) -> bool {
+        match &self.active {
+            Some(Active::Mpv(m)) => m.needs_pointer(),
+            #[cfg(feature = "shaka")]
+            Some(Active::Shaka(_)) => true,
+            None => false,
+        }
+    }
+
+    pub fn pointer(&self, at: Option<(i32, i32)>, button: Option<u8>, double: bool) {
+        match &self.active {
+            Some(Active::Mpv(m)) => m.pointer(at, button, double),
+            #[cfg(feature = "shaka")]
+            Some(Active::Shaka(s)) => s.pointer(at, button, double),
+            None => {}
+        }
     }
 
     pub fn set_volume(&mut self, volume: f32) {
         self.volume = volume;
-        let _ = self.command(json!(["set_property", "volume", volume]));
+        match &mut self.active {
+            Some(Active::Mpv(m)) => m.set_volume(volume),
+            #[cfg(feature = "shaka")]
+            Some(Active::Shaka(s)) => s.set_volume(volume),
+            None => {}
+        }
     }
 
     pub fn set_speed(&self, speed: f32) {
-        let _ = self.command(json!(["set_property", "speed", speed]));
+        match &self.active {
+            Some(Active::Mpv(m)) => m.set_speed(speed),
+            #[cfg(feature = "shaka")]
+            Some(Active::Shaka(s)) => s.set_speed(speed),
+            None => {}
+        }
     }
 
-    fn connect(&self) -> Result<ipc::Stream, String> {
-        let mut s = ipc::Stream::connect(&self.socket).map_err(|e| e.to_string())?;
-        s.set_read_timeout(Some(Duration::from_millis(300))).ok();
-        Ok(s)
-    }
-
-    pub fn command(&self, cmd: Value) -> Result<(), String> {
-        let mut s = self.connect()?;
-        writeln!(s, "{}", json!({ "command": cmd })).map_err(|e| e.to_string())
+    /// Settings that only change the Shaka page's hover bar, without reloading the video.
+    pub fn set_ui_settings(&self, settings: &Settings) {
+        #[cfg(feature = "shaka")]
+        if let Some(Active::Shaka(s)) = &self.active {
+            s.set_ui_settings(settings);
+        }
+        #[cfg(not(feature = "shaka"))]
+        let _ = settings;
     }
 
     pub fn toggle_pause(&self) {
-        let _ = self.command(json!(["cycle", "pause"]));
-    }
-
-    pub fn seek_relative(&self, secs: f64) {
-        let _ = self.command(json!(["seek", secs, "relative"]));
+        match &self.active {
+            Some(Active::Mpv(m)) => m.toggle_pause(),
+            #[cfg(feature = "shaka")]
+            Some(Active::Shaka(s)) => s.toggle_pause(),
+            None => {}
+        }
     }
 
     pub fn pause(&self) {
-        let _ = self.command(json!(["set_property", "pause", true]));
+        match &self.active {
+            Some(Active::Mpv(m)) => m.pause(),
+            #[cfg(feature = "shaka")]
+            Some(Active::Shaka(s)) => s.pause(),
+            None => {}
+        }
     }
 
-    pub fn toggle_mute(&self) {
-        let _ = self.command(json!(["cycle", "mute"]));
-    }
-
-    /// Load a subtitle file and show it.
-    pub fn add_subtitle(&self, file: &Path) {
-        let _ = self.command(json!(["sub-add", file.display().to_string(), "select"]));
-        // Added to be seen: also after the CC button hid the previous track.
-        let _ = self.command(json!(["set_property", "sub-visibility", true]));
-    }
-
-    /// Show the subtitle track `id`, or hide the subtitles.
-    pub fn show_subtitles(&self, on: bool, id: Option<i64>) {
-        let _ = self.command(json!(["set_property", "sub-visibility", on]));
-        let _ = self.command(json!(["set_property", "sid", if on { json!(id.unwrap_or(1)) } else { json!("no") }]));
-    }
-
-    /// Hand the controls script the pictures for the seek bar (`storyboard::for_mpv`; empty: none).
-    pub fn set_storyboard(&self, json: &str) {
-        let _ = self.command(json!(["set", "user-data/gputube/storyboard", json]));
-    }
-
-    pub fn set_fullscreen(&self, on: bool) {
-        let _ = self.command(json!(["set_property", "fullscreen", on]));
-    }
-
-    /// Loop the current video (mpv's `loop-file`), showing the new state over the picture.
-    pub fn toggle_loop(&self) {
-        let _ = self.command(json!(["cycle-values", "loop-file", "inf", "no"]));
-    }
-
-    /// mpv's "stats for nerds" overlay.
-    pub fn toggle_stats(&self) {
-        let _ = self.command(json!(["script-binding", "stats/display-stats-toggle"]));
+    pub fn seek_relative(&self, secs: f64) {
+        match &self.active {
+            Some(Active::Mpv(m)) => m.seek_relative(secs),
+            #[cfg(feature = "shaka")]
+            Some(Active::Shaka(s)) => s.seek_relative(secs),
+            None => {}
+        }
     }
 
     pub fn seek_absolute(&self, secs: f64) {
-        let _ = self.command(json!(["seek", secs, "absolute"]));
-    }
-
-    /// The IPC socket if mpv is running, for `query` on a background thread.
-    pub fn socket_if_alive(&mut self) -> Option<PathBuf> {
-        self.alive().then(|| self.socket.clone())
-    }
-}
-
-/// yt-dlp format selector for the user's quality / codec / audio-only settings.
-pub fn format(s: &Settings) -> String {
-    format_at(s, None)
-}
-
-/// The yt-dlp format for a quality picked for one video (a height, or 0 for audio only) instead
-/// of the settings' maximum; None: the settings'.
-pub fn format_at(s: &Settings, pick: Option<u32>) -> String {
-    let q = pick.filter(|h| *h > 0).unwrap_or(s.max_quality);
-    let codec = if s.prefer_hw_codecs { "[vcodec!^=av01]" } else { "" };
-    if pick.map_or(s.audio_only, |h| h == 0) {
-        "bestaudio/best".to_string()
-    } else {
-        // Fall back to any codec, then to a single combined stream, if the preferred one is missing.
-        format!("bestvideo[height<=?{q}]{codec}+bestaudio/bestvideo[height<=?{q}]+bestaudio/best[height<=?{q}]/best")
-    }
-}
-
-/// mpv command-line options for the user's settings (everything but per-video ones).
-/// `pip`: play in mpv's own small always-on-top window instead of embedded.
-pub fn options(cfg: &Config, s: &Settings, pip: bool) -> Vec<String> {
-    // Without an embedded surface mpv always owns its window, so keep its own controls.
-    // Linux and Windows embed it in the app; only other platforms need mpv's window.
-    let pip = pip || cfg!(not(any(target_os = "linux", windows)));
-    window_options(cfg, s, pip, pip)
-}
-
-/// `own_window`: mpv's own window (with its own controls) instead of the app's; `corner`: the
-/// PiP placement, small and on top in the bottom-right corner.
-fn window_options(_cfg: &Config, s: &Settings, own_window: bool, corner: bool) -> Vec<String> {
-    let pip = own_window;
-    let mut out = vec![
-        format!("--ytdl-format={}", format(s)),
-        // Fetch in 10 MB range requests: YouTube throttles one long request to ~150 KB/s.
-        "--stream-lavf-o-append=request_size=10485760".into(),
-    ];
-    // No cookies here: with YouTube account cookies its player APIs return no formats at all, so
-    // playback fails even for public videos. The app still uses them for account features.
-    let mut raw = vec!["mark-watched=".to_string()];
-    // Settings → Network: mpv's streams and its yt-dlp through the app's proxy.
-    if let Some(proxy) = crate::backend::proxy::url() {
-        out.push(format!("--http-proxy={proxy}"));
-        raw.push(format!("proxy={proxy}"));
-    }
-    if !raw.is_empty() {
-        out.push(format!("--ytdl-raw-options={}", raw.join(",")));
-    }
-    if s.hwdec {
-        out.push("--hwdec=auto-safe".into());
-    }
-    // Embedded in the app, mpv's own controls and keys are off: the app has its own (the PiP
-    // window has nothing else, so it keeps them). `mpv_args` below can still override these.
-    if !pip && !s.native_controls {
-        out.extend(
-            [
-                "--osc=no",
-                "--osd-level=0",
-                "--input-default-bindings=no",
-                "--input-builtin-bindings=no",
-                "--input-vo-keyboard=no",
-                // Left-drag would move mpv's own window; under --wid that is the video square.
-                "--window-dragging=no",
-                "--input-builtin-dragging=no",
-            ]
-            .map(String::from),
-        );
-    }
-    // Subtitles are downloaded by the app (YouTube refuses mpv's own request for them) and
-    // added with `sub-add`, so mpv has none of its own.
-    out.push(format!("--sub-scale={}", s.sub_scale));
-    if let (true, Some(script)) = (s.sponsorblock, sponsorblock_script()) {
-        out.push(format!("--script={script}"));
-        // `-append`: a plain `--script-opts=` would replace the list, dropping the yt-dlp path
-        // above (mpv would run yt-dlp itself and never use the answers looked up ahead).
-        out.push(format!("--script-opts-append=sponsorblock_minimal-categories={}", s.skip_segments.join(";")));
-    }
-    // The app's hover bar, independent of mpv's own controls above.
-    if let (false, true, Some(script)) = (pip, s.video_controls, controls_script()) {
-        out.push(format!("--script={script}"));
-        out.push("--script-opts-append=gputube-controls-accent=454EFF".into());
-        // The subtitles button follows the one under the player (Settings → Player buttons).
-        out.push(format!("--script-opts-append=gputube-controls-cc={}", if s.subtitles_button { "yes" } else { "no" }));
-    }
-    if corner {
-        // Bottom-right corner; the title lets tiling WMs float it (e.g. i3 for_window rules).
-        out.extend(["--ontop", "--geometry=480x270-24-24", "--title=gputube PiP"].map(String::from));
-    }
-    out.extend(s.mpv_args.split_whitespace().map(String::from));
-    out
-}
-
-/// Play `url` from `start` in an mpv window of its own, beside the app's player (right click →
-/// Play in separate window): mpv's own controls and keys, the same quality, login, SponsorBlock
-/// and extra options, and this program as its yt-dlp. Like the main player it ends with the app.
-pub fn play_separate(cfg: &Config, s: &Settings, url: &str, start: f64) -> Result<(), String> {
-    let mut cmd = tools::mpv();
-    cmd.env("PYCRYPTODOME_DISABLE_GMP", "1")
-        .args(ytdl_hook_arg())
-        .envs(crate::backend::prefetch::environment())
-        .envs(crate::backend::proxy::url().map(|_| (crate::backend::prefetch::RELAY_ENV, "1")))
-        .args(window_options(cfg, s, true, false))
-        .arg("--force-window=immediate")
-        .arg(format!("--volume={}", s.volume))
-        .arg(format!("--speed={}", s.speed))
-        .arg(format!("--start={start}"))
-        .arg("--")
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    process::die_with_parent(&mut cmd);
-    let mut child = cmd.spawn().map_err(|e| format!("cannot start mpv: {e}"))?;
-    // Reaped when it is closed, so no zombie stays behind.
-    std::thread::spawn(move || child.wait());
-    Ok(())
-}
-
-/// The hover-controls script (controls.lua), written to the cache dir so mpv can load it.
-fn controls_script() -> Option<String> {
-    let src = include_str!("../controls.lua");
-    let dir = crate::backend::store::cache_dir();
-    let path = dir.join("controls.lua");
-    if std::fs::read_to_string(&path).ok().as_deref() != Some(src) {
-        std::fs::create_dir_all(&dir).ok()?;
-        std::fs::write(&path, src).ok()?;
-    }
-    Some(path.display().to_string())
-}
-
-/// Path of the SponsorBlock mpv script, if the environment provides it (see shell.nix).
-pub fn sponsorblock_script() -> Option<String> {
-    std::env::var("GPUTUBE_SPONSORBLOCK").ok().filter(|p| std::path::Path::new(p).exists())
-}
-
-/// Current playback state, or None if mpv doesn't answer. Blocks while mpv is busy opening a
-/// video (it answers only after yt-dlp finishes), so never call it on the UI thread.
-pub fn query(socket: &Path) -> Option<State> {
-    let mut s = ipc::Stream::connect(socket).ok()?;
-    s.set_read_timeout(Some(Duration::from_secs(2))).ok();
-    let props = ["time-pos", "duration", "pause", "fullscreen", "path", "idle-active", "eof-reached", "chapter-list", "user-data/gputube/help", "mute", "volume", "user-data/gputube/action", "track-list", "sub-visibility", "error", "seeking", "paused-for-cache"];
-    for (i, p) in props.iter().enumerate() {
-        writeln!(s, "{}", json!({ "command": ["get_property", p], "request_id": i })).ok()?;
-    }
-    let mut vals = vec![Value::Null; props.len()];
-    let mut got = 0;
-    for line in BufReader::new(s).lines() {
-        let v: Value = serde_json::from_str(&line.ok()?).ok()?;
-        if let Some(i) = v.get("request_id").and_then(Value::as_u64) {
-            vals[i as usize] = v.get("data").cloned().unwrap_or(Value::Null);
-            got += 1;
-            if got == props.len() {
-                break;
-            }
+        match &self.active {
+            Some(Active::Mpv(m)) => m.seek_absolute(secs),
+            #[cfg(feature = "shaka")]
+            Some(Active::Shaka(s)) => s.seek_absolute(secs),
+            None => {}
         }
     }
-    let tracks = vals[12].as_array().cloned().unwrap_or_default();
-    let ours: Vec<&Value> = tracks
-        .iter()
-        .filter(|t| t["type"] == "sub" && t["external-filename"].as_str().is_some_and(|f| f.starts_with('/')))
-        .collect();
-    Some(State {
-        position: vals[0].as_f64().unwrap_or(0.0),
-        playing: vals[0].is_number(),
-        duration: vals[1].as_f64().unwrap_or(0.0),
-        paused: vals[2].as_bool().unwrap_or(false),
-        fullscreen: vals[3].as_bool().unwrap_or(false),
-        path: vals[4].as_str().unwrap_or_default().to_string(),
-        idle: vals[5].as_bool().unwrap_or(false),
-        ended: vals[6].as_bool().unwrap_or(false),
-        chapters: vals[7]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|c| Some((c["time"].as_f64()?, c["title"].as_str().unwrap_or_default().to_string())))
-                    .collect()
-            })
-            .unwrap_or_default(),
-        help: vals[8].as_str() == Some("yes") || vals[8].as_bool() == Some(true),
-        muted: vals[9].as_bool().unwrap_or(false),
-        volume: vals[10].as_f64(),
-        action: vals[11].as_str().unwrap_or_default().to_string(),
-        sub_tracks: ours.len() as u32,
-        sub_id: ours.first().and_then(|t| t["id"].as_i64()),
-        sub_on: vals[13].as_bool().unwrap_or(false) && ours.iter().any(|t| t["selected"] == true),
-        height: tracks.iter().find(|t| t["type"] == "video" && t["selected"] == true).and_then(|t| t["demux-h"].as_u64()).map(|h| h as u32),
-        error: vals[14].as_str().map(String::from).filter(|s| !s.is_empty()),
-        seeking: vals[15].as_bool().unwrap_or(false),
-        paused_for_cache: vals[16].as_bool().unwrap_or(false),
-    })
-}
 
-impl Drop for Player {
-    fn drop(&mut self) {
-        if let Some(c) = self.child.as_mut() {
-            let _ = c.kill();
+    pub fn toggle_mute(&self) {
+        match &self.active {
+            Some(Active::Mpv(m)) => m.toggle_mute(),
+            #[cfg(feature = "shaka")]
+            Some(Active::Shaka(s)) => s.toggle_mute(),
+            None => {}
         }
-        let _ = std::fs::remove_file(&self.socket);
+    }
+
+    pub fn set_fullscreen(&self, on: bool) {
+        match &self.active {
+            Some(Active::Mpv(m)) => m.set_fullscreen(on),
+            #[cfg(feature = "shaka")]
+            Some(Active::Shaka(s)) => s.set_fullscreen(on),
+            None => {}
+        }
+    }
+
+    pub fn add_subtitle(&self, file: &std::path::Path) {
+        match &self.active {
+            Some(Active::Mpv(m)) => m.add_subtitle(file),
+            #[cfg(feature = "shaka")]
+            Some(Active::Shaka(s)) => s.add_subtitle(file),
+            None => {}
+        }
+    }
+
+    pub fn show_subtitles(&self, on: bool, id: Option<i64>) {
+        match &self.active {
+            Some(Active::Mpv(m)) => m.show_subtitles(on, id),
+            #[cfg(feature = "shaka")]
+            Some(Active::Shaka(s)) => s.show_subtitles(on),
+            None => {}
+        }
+    }
+
+    pub fn set_storyboard(&self, storyboard: &str) {
+        match &self.active {
+            Some(Active::Mpv(m)) => m.set_storyboard(storyboard),
+            #[cfg(feature = "shaka")]
+            Some(Active::Shaka(s)) => s.set_storyboard(storyboard),
+            None => {}
+        }
+    }
+
+    pub fn toggle_loop(&self) {
+        match &self.active {
+            Some(Active::Mpv(m)) => m.toggle_loop(),
+            #[cfg(feature = "shaka")]
+            Some(Active::Shaka(s)) => s.toggle_loop(),
+            None => {}
+        }
+    }
+
+    pub fn toggle_stats(&self) {
+        match &self.active {
+            Some(Active::Mpv(m)) => m.toggle_stats(),
+            #[cfg(feature = "shaka")]
+            Some(Active::Shaka(s)) => s.toggle_stats(),
+            None => {}
+        }
+    }
+
+    /// The handle for the tick loop to read the player's state on a background thread.
+    pub fn poller(&mut self) -> Option<Poller> {
+        match &mut self.active {
+            Some(Active::Mpv(m)) => m.socket_if_alive().map(Poller::Mpv),
+            #[cfg(feature = "shaka")]
+            Some(Active::Shaka(s)) => s.poller().map(Poller::Shaka),
+            None => None,
+        }
+    }
+
+    pub fn supports_pip(&self) -> bool {
+        self.kind == BackendKind::Mpv
     }
 }
 
-fn mpv_log() -> Stdio {
-    let dir = crate::backend::store::cache_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    std::fs::File::create(dir.join("mpv.log")).map_or(Stdio::null(), Stdio::from)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn right_click_actions_parse_both_forms() {
+        assert_eq!(menu_position("menu 12 34"), Some((12., 34.)));
+        assert_eq!(menu_position("menu {\"x\":5,\"y\":6}"), Some((5., 6.)));
+        assert_eq!(menu_position("next"), None);
+    }
 }

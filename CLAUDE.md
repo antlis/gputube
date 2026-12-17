@@ -8,6 +8,7 @@ every user-visible change).
 ## Build and run
 - Building needs the nix-shell environment (linking fails without it):
   `source .nix-env && cargo build` (debug) or `cargo build --release`. `./run` starts the newest build.
+  Shaka/SABR is an optional Cargo feature (`--features shaka`); plain builds are mpv-only.
 - Debug and release are separate binaries: rebuild the one the user runs.
 - `cargo test` runs the unit tests (parsing, cast, platform helpers); there are none for the UI: verify
   UI changes by running the app (see below).

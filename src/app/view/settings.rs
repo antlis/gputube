@@ -447,6 +447,8 @@ impl GpuTube {
         let matches = |label: &str, hint: &str| {
             query.is_empty() || label.to_lowercase().contains(&query) || hint.to_lowercase().contains(&query)
         };
+        let shaka = BackendKind::from_settings(&self.settings) == BackendKind::Shaka;
+        let mpv_only = ["Hardware decoding", "mpv controls and hotkeys", "Block in-video ads (SponsorBlock)"];
         let toggle_row = |i: usize, &(label, hint, field): &Toggle, cx: &mut Context<Self>| {
             let on = *field(&mut self.settings.clone());
             let switch = div()
@@ -497,14 +499,41 @@ impl GpuTube {
             let rows = toggles
                 .iter()
                 .enumerate()
-                .filter(|(_, t)| matches(t.0, t.1) && (self.cfg.has_auth() || !ACCOUNT_ONLY.contains(&t.0)))
+                .filter(|(_, t)| matches(t.0, t.1) && (self.cfg.has_auth() || !ACCOUNT_ONLY.contains(&t.0)) && !(shaka && mpv_only.contains(&t.0)))
                 .map(|(i, t)| toggle_row(offset + i, t, cx))
                 .collect();
             offset += toggles.len();
             sections.push((title, rows));
         }
+        let mut backend_rows: Vec<AnyElement> = Vec::new();
+        if matches("Player backend", "backend mpv shaka sabr experimental webview feature webkitgtk gstreamer appimage rebuild") {
+            let current = if cfg!(feature = "shaka") { self.settings.player_backend.clone() } else { "mpv".to_string() };
+            backend_rows.push(
+                self.choice_row(
+                    "Player backend",
+                    BACKENDS.iter().map(|(label, value)| (label.to_string(), *value == current)).collect(),
+                    |s, i| s.player_backend = BACKENDS[i].1.into(),
+                    cx,
+                )
+                .into_any_element(),
+            );
+            #[cfg(feature = "shaka")]
+            let backend_hint = "mpv is the default embedded player. Shaka/SABR (experimental) streams YouTube through Shaka Player in a WebKit webview: it uses more memory, and the mpv-only settings (hardware decoding, mpv controls, SponsorBlock, extra mpv options, subtitle size) are hidden while it is selected. On Linux it needs X11/XWayland, system WebKitGTK 4.1, GTK 3 and GStreamer codecs (the Shaka AppImage uses those system libraries); Windows uses WebView2.";
+            #[cfg(not(feature = "shaka"))]
+            let backend_hint = "This build was compiled without Shaka/SABR support (the mpv AppImage is mpv-only). Rebuild with the shaka Cargo feature to enable it: cargo build --release --features shaka, or use the gputube-shaka AppImage. A Shaka-enabled build needs system WebKitGTK 4.1, GTK 3 and GStreamer codecs on Linux; the Shaka AppImage uses those system libraries instead of bundling them.";
+            backend_rows.push(
+                div()
+                    .px_4()
+                    .pb_3()
+                    .text_xs()
+                    .text_color(themed(MUTED))
+                    .child(backend_hint)
+                    .into_any_element(),
+            );
+        }
+        sections[2].1.splice(0..0, backend_rows);
         let player = &mut sections[2].1;
-        if self.settings.sponsorblock && (matches("SponsorBlock segments", "sponsor ads skip")) {
+        if !shaka && self.settings.sponsorblock && (matches("SponsorBlock segments", "sponsor ads skip")) {
             player.push(self.segment_chips(cx).into_any_element());
         }
         if matches("Max quality", "resolution 1080p") {
@@ -532,12 +561,12 @@ impl GpuTube {
         let mut sub_rows: Vec<AnyElement> = Vec::new();
         for (i, (label, hint, _)) in TEXT_FIELDS.iter().enumerate() {
             // The proxy's address goes with the rest of Network.
-            if matches(label, hint) && *label != "Proxy address" {
+            if matches(label, hint) && *label != "Proxy address" && !(shaka && *label == "Extra mpv options") {
                 let row = self.text_field(i, window, cx).into_any_element();
                 if *label == "Subtitle language" { sub_rows.push(row) } else { player.push(row) }
             }
         }
-        if matches("Subtitle size", "subtitles captions text size") {
+        if !shaka && matches("Subtitle size", "subtitles captions text size") {
             sub_rows.push(
                 self.choice_row(
                     "Subtitle size",
@@ -632,7 +661,7 @@ impl GpuTube {
                         .child("Changes apply right away (text fields: after Enter)."),
                 )
             })
-            .when(self.settings.sponsorblock && player::sponsorblock_script().is_none(), |d| {
+            .when(!shaka && self.settings.sponsorblock && player::sponsorblock_script().is_none(), |d| {
                 d.child(div().px_4().pt_1().text_xs().text_color(themed(ACCENT)).child(
                     "SponsorBlock script not found: start the app from its nix-shell (sets GPUTUBE_SPONSORBLOCK).",
                 ))

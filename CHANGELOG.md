@@ -4,6 +4,22 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## Unreleased
+
+### Fixed
+- Shaka/SABR: keep Shaka's HTTP(S) networking plugins registered after disposing a SABR adapter, fixing `Shaka Error 1000` (unsupported scheme) on videos loaded after a SABR video.
+- Shaka/SABR: mint a fresh BotGuard WebPo token per video through the Google JNN endpoints (fixes stream-protection stalls after about a minute) and apply server-requested stream reloads in place instead of restarting the player.
+- Shaka/SABR: choosing a quality in the player menu now switches the video track immediately without reloading the stream; a specific quality pins the highest track at or below it while Auto keeps adaptive ABR up to the settings maximum.
+- Shaka/SABR: retry a stalled or failed stream from the current playback position instead of the beginning.
+- UI: the startup/restored-video play overlay now dims the thumbnail and shows the GPUTube logo in a dark translucent circle, improving contrast against bright thumbnails.
+- Shaka on Linux: show the play overlay again on the startup/restored video when hover controls are on (the click hint wrapper was overriding its absolute position).
+- Shaka on Linux: shut down the webview before the app's window is destroyed, avoiding X11 `BadDrawable` / GDK `GdkWindow unexpectedly destroyed` crashes when closing the window.
+- History: marking a video watched no longer fails with yt-dlp's `Requested format is not available` when signed in.
+
+### Added
+- Shaka/SABR is now an optional Cargo feature (`--features shaka`): plain `cargo build` and `cargo run`, the default Nix package and the mpv AppImage are mpv-only and no longer link GTK/WebKitGTK; the Linux release archive and Windows builds still include it, and Nix exposes `gputube-shaka`. The mpv AppImage no longer bundles WebKitGTK/GStreamer (much smaller); releases also publish a separate `gputube-shaka-X.Y.Z-x86_64.AppImage` that enables both backends and uses the system WebKitGTK 4.1/GTK 3/GStreamer codecs instead of bundling them. Settings → Player explains when Shaka is unavailable, the system-library requirement, and the `cargo build --release --features shaka` rebuild command.
+- Experimental Shaka/SABR playback backend (Settings → Player → Player backend): YouTube videos can play through Shaka Player and the SABR streaming protocol in an embedded WebKit webview instead of mpv, which stays the default. The player is now a backend facade (`backend/player.rs`) with mpv and Shaka implementations; Shaka has the same hover controls over the video (seek preview, play, volume, subtitles, speed and fullscreen), with the app's playback buttons under the video when hover controls are off. Picture-in-picture, SponsorBlock, hardware decoding and extra mpv options stay with mpv, and the mpv-only settings are hidden while Shaka is selected. On Linux the Shaka backend embeds on X11/XWayland and needs WebKitGTK and GStreamer plugins (the Nix/devenv environments include them); Windows uses WebView2.
+
 ## 0.53.25 - 2026-12-16
 
 ### Added

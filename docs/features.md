@@ -88,6 +88,19 @@ Everything the app can do today. For installing it see [install.md](install.md);
 
 - mpv **embedded in the window**, with seek bar, chapters (hover for title and time, and a small picture of the video at that moment, like YouTube's, on the bar over the video and the one under it), time
   display, prev/next, ±10 s, fullscreen and speed.
+- **Player backend**: Settings → Player → Player backend selects mpv (default) or the
+  experimental **Shaka/SABR** backend. Shaka plays YouTube's SABR streams through Shaka Player
+  and `googlevideo`'s SABR adapter in an embedded WebKit webview; it has the same hover bar over
+  the video (seek preview, play/pause, previous/next, volume, subtitles, speed and fullscreen),
+  with the app's playback buttons under the video when hover controls are off. Subtitles,
+  chapters, quality, speed, volume and seeking all work there. Picture-in-picture, SponsorBlock,
+  mpv controls and extra mpv options stay with mpv, and the mpv-only settings are hidden while
+  Shaka is selected. Shaka is an optional Cargo feature (`--features shaka`): the Linux release
+  archive and Windows builds include it; plain `cargo build`, the default Nix package and the
+  AppImage are mpv-only. On Linux it needs X11/XWayland (the app starts on X11/XWayland when this
+  backend is selected) and system WebKitGTK 4.1, GTK 3 and GStreamer codecs; Windows uses
+  WebView2. In an mpv-only build, Settings → Player notes that Shaka is not compiled in and gives
+  the rebuild command.
 - Opens on **the last video you watched, at the position you left it**; every video resumes
   where you stopped.
 - **Up next** queue (add with the `+` on any row); otherwise Next/autoplay continues through the

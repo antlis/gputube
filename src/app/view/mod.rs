@@ -690,21 +690,33 @@ impl GpuTube {
         }
         // Nothing playing yet (e.g. after startup): clicking the picture starts it. The playback
         // buttons under the video are replaced by the hover bar, which exists only in mpv's window.
-        if !full && !self.pip && !self.loading && self.state.is_none() && self.settings.video_controls {
+        if !full && !self.pip && !self.loading && self.state.is_none() && self.hover_controls() {
             let v = video.clone();
             screen = screen.child(
-                div()
-                    .id("screen-play")
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .child(svg().path(icons::path("play")).size(px(56.)).text_color(gpui::white().opacity(0.85)))
-                    .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.play(v.clone(), None, cx)),
+                div().id("screen-play").absolute().top_0().left_0().size_full().child(
+                    div()
+                        .id("screen-play-btn")
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .bg(gpui::black().opacity(0.32))
+                        .hover(|d| d.bg(gpui::black().opacity(0.4)))
+                        .child(
+                            div()
+                                .size(px(84.))
+                                .rounded_full()
+                                .bg(gpui::black().opacity(0.72))
+                                .border_1()
+                                .border_color(gpui::white().opacity(0.16))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(svg().path(icons::path("gputube-logo")).size(px(50.)).text_color(gpui::white())),
+                        )
+                        .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.play(v.clone(), None, cx)),
+                ),
             );
         }
         // mpv in this process has no window to get the pointer from: the app passes it on.

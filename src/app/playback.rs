@@ -50,6 +50,11 @@ impl GpuTube {
     }
 
     pub(crate) fn toggle_pip(&mut self, cx: &mut Context<Self>) {
+        if !self.player.supports_pip() {
+            self.notice = Some("Picture-in-picture needs the mpv player".into());
+            cx.notify();
+            return;
+        }
         self.pip = !self.pip;
         if let (true, Some(video)) = (self.player.alive(), self.current.clone()) {
             let paused = self.state.as_ref().is_some_and(|s| s.paused);
@@ -57,6 +62,12 @@ impl GpuTube {
         }
         self.sync_embed();
         cx.notify();
+    }
+
+    /// Whether the video has its hover bar (mpv's controls.lua, or the Shaka page's own bar);
+    /// when off, the app's playback buttons under the video are used.
+    pub(crate) fn hover_controls(&self) -> bool {
+        self.settings.video_controls
     }
 
     /// Show mpv's window only when it has something current to show and nothing covers it.
@@ -200,13 +211,17 @@ impl GpuTube {
         .detach();
     }
 
-    /// Load `video` into mpv at its resume position.
+    /// Load `video` into the selected playback backend at its resume position.
     pub(crate) fn start(&mut self, video: Video, paused: bool) {
         if self.embed.is_none() {
             self.embed = Embed::new().map(|e| Rc::new(RefCell::new(e)));
             if self.embed.is_none() {
-                eprintln!("gputube: can't create a video child window, using mpv's own window");
+                eprintln!("gputube: can't create a video window, using mpv's own window");
             }
+        }
+        if let Some(e) = &self.embed {
+            // The Shaka page's controls are driven by the app's pointer layer (keyboard focus stays in GPUI).
+            e.borrow_mut().set_input_transparent(self.player.kind() == BackendKind::Shaka);
         }
         // Wayland: mpv runs in this process and draws into the app's own surface.
         let host = self.embed.as_ref().filter(|_| !self.pip).and_then(|e| e.borrow().host());
@@ -225,17 +240,16 @@ impl GpuTube {
         let start = self.link_start.take().unwrap_or_else(|| self.history.position(&video.id));
         self.subs_pending = None;
         self.subs_wanted = self.settings.subtitles.then(|| video.id.clone());
-        let options = player::options(&self.cfg, &self.settings, self.pip);
-        // Hide the old video's last frame only when mpv keeps running: a freshly started mpv
-        // (first video, or changed options) never shows its picture if ours is hidden then.
-        let restarts = self.player.options() != options.as_slice();
+        // Hide the old video's last frame only when the backend keeps running: a freshly started
+        // one never shows its picture if our window is hidden then.
+        let restarts = self.player.will_restart(&self.cfg, &self.settings, self.pip);
         self.hide_while_loading = !restarts;
         if let (true, Some(e)) = (self.hide_while_loading, &self.embed) {
             // Show the new thumbnail right away instead of the old video's last frame.
             e.borrow_mut().set_visible(false);
         }
-        // A quality picked for another video is over; the running mpv gets this one's format (a
-        // restarted mpv starts with the settings' one from `options`).
+        // A quality picked for another video is over; the running player gets this one's format
+        // (a restarted mpv starts with the settings' one from `options`).
         if self.quality.as_ref().is_some_and(|(id, _)| *id != video.id) {
             self.quality = None;
         }
@@ -247,13 +261,24 @@ impl GpuTube {
                 }
             }
         }
-        if !restarts {
-            self.player.set_format(&player::format_at(&self.settings, self.quality.as_ref().map(|(_, h)| *h)));
-        }
+        let quality = self.picked_quality();
         self.saving = false;
         self.notice = None;
         // Windows has no console: a player that did not take the video has to say so on screen.
-        if let Err(e) = self.player.play(&options, &self.media_path(&video), start, self.settings.speed, wid, host, paused) {
+        let url = self.media_path(&video);
+        let req = player::PlayRequest {
+            url: &url,
+            start,
+            paused,
+            speed: self.settings.speed,
+            quality,
+            cfg: &self.cfg,
+            settings: &self.settings,
+            wid,
+            host,
+            pip: self.pip,
+        };
+        if let Err(e) = self.player.play(req) {
             self.notice = Some(format!("Couldn't start the player: {e}"));
         }
         self.current = Some(video);
@@ -329,7 +354,7 @@ impl GpuTube {
             }
             // If mpv went idle while we were loading (or just after), the streams likely failed
             // (e.g. 403 on cached URLs). Drop the prefetch cache and retry once.
-            if let (Some(_), Some(video), None, false) = (
+            if let (Some(s), Some(video), None, false) = (
                 state.filter(|s| s.idle && !s.ended && self.load_started.elapsed() > LOAD_GRACE),
                 self.current.clone(),
                 &self.casting,
@@ -338,7 +363,7 @@ impl GpuTube {
                 if self.stall_retried.as_ref().is_none_or(|(id, _)| id != &video.id) {
                     self.stall_retried = Some((video.id.clone(), true));
                     prefetch::forget(&video.id);
-                    self.link_start = Some(0.);
+                    self.link_start = Some(s.position);
                     self.start(video, false);
                     cx.notify();
                     return;
@@ -463,14 +488,20 @@ impl GpuTube {
         }
         self.settings.save();
         self.quality = pick.map(|h| (video.id.clone(), h));
-        self.link_start = Some(position);
-        self.start(video, paused);
-        // After `start`, which clears notices.
-        self.notice = Some(match pick {
+        let notice = match pick {
             None => format!("Quality: up to {}p (Settings)", self.settings.max_quality),
             Some(0) => "Quality: audio only".into(),
             Some(h) => format!("Quality: up to {h}p"),
-        });
+        };
+        if self.player.set_quality(pick, &self.settings) {
+            self.notice = Some(notice);
+            cx.notify();
+            return;
+        }
+        self.link_start = Some(position);
+        self.start(video, paused);
+        // After `start`, which clears notices.
+        self.notice = Some(notice);
         self.sync_embed();
         cx.notify();
     }
@@ -576,6 +607,11 @@ impl GpuTube {
     /// Load the last-watched video paused, so Resume starts instantly. Only when it can play
     /// inside gputube; our X11 window may need a few ticks to show up in the WM's client list.
     pub(crate) fn preload(&mut self, cx: &mut Context<Self>) {
+        // Shaka's webview is only worth starting when a video actually plays.
+        if self.player.kind() != BackendKind::Mpv {
+            self.preloaded = true;
+            return;
+        }
         if self.preloaded || self.player.alive() {
             self.preloaded = true;
             return;

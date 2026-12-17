@@ -248,6 +248,7 @@ impl GpuTube {
             self.quit_prompt = true;
             cx.notify();
         } else {
+            self.player.shutdown();
             window.remove_window();
         }
     }
@@ -258,6 +259,7 @@ impl GpuTube {
             let _ = c.remote.stop_within(Duration::from_secs(2));
         }
         self.casting = None;
+        self.player.shutdown();
         window.remove_window();
     }
 

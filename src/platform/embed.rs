@@ -6,8 +6,10 @@
 #[cfg(target_os = "linux")]
 use x11rb::connection::Connection;
 #[cfg(target_os = "linux")]
+use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
+#[cfg(target_os = "linux")]
 use x11rb::protocol::xproto::{
-    AtomEnum, ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask, WindowClass,
+    AtomEnum, ClipOrdering, ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask, Rectangle, WindowClass,
 };
 #[cfg(target_os = "linux")]
 use x11rb::rust_connection::RustConnection;
@@ -39,6 +41,10 @@ pub struct X11Video {
     /// The video area is too small to show anything (the player pane was dragged away).
     collapsed: bool,
     rect: (i32, i32, u32, u32),
+    /// Pointer and keys pass through to the app; the Shaka page is driven by the app's pointer layer.
+    input_transparent: bool,
+    /// An input shape has been set (and has to follow resizes).
+    shaped: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -69,7 +75,7 @@ impl X11Video {
         .map_err(|e| eprintln!("gputube: creating video window failed: {e}"))
         .ok()?;
         // collapsed=true: the real size arrives with the first place(); don't show a 16x9 stub.
-        Some(Self { conn, child, mapped: false, wanted: false, collapsed: true, rect: (0, 0, 16, 9) })
+        Some(Self { conn, child, mapped: false, wanted: false, collapsed: true, rect: (0, 0, 16, 9), input_transparent: false, shaped: false })
     }
 
     fn id(&self) -> u32 {
@@ -90,6 +96,30 @@ impl X11Video {
             self.collapsed = collapsed;
             self.apply();
         }
+        if self.shaped {
+            self.apply_input_shape();
+        }
+    }
+
+    fn set_input_transparent(&mut self, on: bool) {
+        self.input_transparent = on;
+        self.shaped = true;
+        self.apply_input_shape();
+    }
+
+    fn apply_input_shape(&mut self) {
+        let rects = if self.input_transparent {
+            Vec::new()
+        } else {
+            vec![Rectangle {
+                x: 0,
+                y: 0,
+                width: self.rect.2.min(u16::MAX as u32) as u16,
+                height: self.rect.3.min(u16::MAX as u32) as u16,
+            }]
+        };
+        let _ = self.conn.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, self.child, 0, 0, &rects);
+        let _ = self.conn.flush();
     }
 
     /// Where the video area starts, in device pixels relative to the app's window.
@@ -620,6 +650,21 @@ impl Embed {
             Self::Wayland(v) => v.set_visible(visible),
             #[cfg(windows)]
             Self::Win32(v) => v.set_visible(visible),
+            #[cfg(not(any(target_os = "linux", windows)))]
+            Self::OwnWindow => {}
+        }
+    }
+
+    /// Let the pointer and keys pass through the video window to the app (Shaka's hover bar is
+    /// rendered by the page but driven by the app's pointer layer so keyboard focus stays in GPUI).
+    pub fn set_input_transparent(&mut self, on: bool) {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::X11(v) => v.set_input_transparent(on),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(_) => {}
+            #[cfg(windows)]
+            Self::Win32(_) => {}
             #[cfg(not(any(target_os = "linux", windows)))]
             Self::OwnWindow => {}
         }

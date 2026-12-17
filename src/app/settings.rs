@@ -38,16 +38,25 @@ impl GpuTube {
     }
 
     /// Apply player settings to the running video now: speed directly; anything else that
-    /// changes mpv's options reloads the current video at the same position.
+    /// changes the backend or its options reloads the current video at the same position.
     pub(crate) fn apply_player_settings(&mut self, cx: &mut Context<Self>) {
         if let Err(e) = apply_network(&self.settings) {
             self.notice = Some(e);
         }
+        let want = BackendKind::from_settings(&self.settings);
+        let switched = want != self.player.kind();
+        if switched {
+            self.player.set_kind(want);
+            if !self.player.supports_pip() {
+                self.pip = false;
+            }
+        }
+        let paused = self.state.as_ref().is_none_or(|s| s.paused);
+        let changed = self.player.config_changed(&self.cfg, &self.settings, self.pip);
         self.player.set_speed(self.settings.speed);
-        let options = player::options(&self.cfg, &self.settings, self.pip);
-        let changed = !self.player.options().is_empty() && self.player.options() != options.as_slice();
-        if let (true, Some(video)) = (changed, self.current.clone()) {
-            let paused = self.state.as_ref().is_none_or(|s| s.paused);
+        self.player.set_ui_settings(&self.settings);
+        if (switched || changed) && self.current.is_some() {
+            let video = self.current.clone().unwrap();
             self.start(video, paused);
         }
         self.sync_embed();
