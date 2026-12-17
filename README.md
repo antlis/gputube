@@ -70,7 +70,7 @@ The full list is in [docs/features.md](docs/features.md).
 
 | How | Notes |
 |---|---|
-| **AppImage** | one file from the [Releases](https://github.com/antlis/gputube/releases): `chmod +x` and run |
+| **AppImage** | one file from the [Releases](https://github.com/antlis/gputube/releases): `gputube-…-x86_64.AppImage` (mpv only) or `gputube-shaka-…-x86_64.AppImage` (mpv or Shaka/SABR with system WebKitGTK); `chmod +x` and run |
 | **Prebuilt archive** | Linux x86_64 from the Releases (glibc 2.35 or newer) |
 | **Windows installer** | x86_64 setup from the Releases: one file, with mpv, yt-dlp, ffmpeg and deno inside |
 | **Windows zip** | the same files without an installer |

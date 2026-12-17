@@ -1,16 +1,24 @@
 #!/usr/bin/env bash
-# Builds the AppImage from the release archive the workflow already made (the same binary, built
+# Builds an AppImage from a release archive the workflow already made (the same binary, built
 # on Ubuntu 22.04, glibc 2.35), with the libraries of the machine this runs on (Ubuntu 24.04, so
 # glibc 2.39 is needed to run it):
 #
-#   packaging/appimage/build.sh gputube-X.Y.Z-x86_64-linux.tar.gz
+#   packaging/appimage/build.sh gputube-X.Y.Z-x86_64-linux.tar.gz [mpv|shaka]
 #
-# Writes gputube-X.Y.Z-x86_64.AppImage and its .sha256 into the current directory.
+# mpv builds the mpv-only AppImage. shaka uses the Shaka-enabled binary and relies on the system's
+# WebKitGTK 4.1, GTK 3 and GStreamer libraries (they are excluded from bundling).
+# Writes gputube[-shaka]-X.Y.Z-x86_64.AppImage and its .sha256 into the current directory.
 # Needs curl, unzip, file, patchelf and libfuse2 (or FUSE-less: the tools run extracted), and
 # the libraries the binary links against, and libmpv2, installed, because linuxdeploy copies them from here.
 set -euo pipefail
 
-archive=$(readlink -f "${1:?usage: build.sh RELEASE_ARCHIVE.tar.gz}")
+archive=$(readlink -f "${1:?usage: build.sh RELEASE_ARCHIVE.tar.gz [mpv|shaka]}")
+mode=${2:-mpv}
+case "$mode" in
+  mpv) prefix=gputube; zsync_pattern='gputube-[0-9]*-x86_64.AppImage.zsync' ;;
+  shaka) prefix=gputube-shaka; zsync_pattern='gputube-shaka-*-x86_64.AppImage.zsync' ;;
+  *) echo "unknown AppImage variant: $mode (expected mpv or shaka)" >&2; exit 2 ;;
+esac
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(pwd)
 work=$(mktemp -d)
@@ -51,14 +59,15 @@ chmod +x helpers/yt-dlp helpers/deno
 # own libraries (ffmpeg, libass, ...) come along.
 libmpv=$(ldconfig -p | awk '/libmpv\.so\.[0-9]+ / { print $NF; exit }')
 [ -n "$libmpv" ] || { echo "libmpv is not installed here (apt install libmpv2)" >&2; exit 1; }
-./linuxdeploy --appimage-extract-and-run --appdir AppDir \
-  --exclude-library 'libxkbcommon*' \
-  --exclude-library 'libgtk-3*' \
-  --exclude-library 'libgdk-3*' \
-  --exclude-library 'libwebkit2gtk*' \
-  --exclude-library 'libjavascriptcoregtk*' \
-  --exclude-library 'libsoup-3*' \
-  --exclude-library 'libgst*' \
+excludes=(libxkbcommon* libgtk-3* libgdk-3* libwebkit2gtk* libjavascriptcoregtk* libsoup-3* libgst*)
+if [ "$mode" = shaka ]; then
+  excludes+=(libglib-2* libgobject-2* libgio-2* libgmodule-2* libgdk_pixbuf* libatk* libpango* \
+    libcairo* libepoxy* libjson-glib* libharfbuzz* libfribidi*)
+fi
+deploy_args=()
+for pat in "${excludes[@]}"; do deploy_args+=(--exclude-library "$pat"); done
+./linuxdeploy --appimage-extract-and-run "${deploy_args[@]}" \
+  --appdir AppDir \
   --library "$libmpv" \
   --executable "$dir/gputube" \
   --desktop-file "$dir/gputube.desktop" \
@@ -78,15 +87,21 @@ extra() {
   patchelf --set-rpath '$ORIGIN' "AppDir/usr/lib/$name"
   ldd "$path" | awk '/=> \//{ print $1 }' | while read -r dep; do extra "$dep"; done
 }
-for name in libharfbuzz.so.0 libfribidi.so.0 libusb-1.0.so.0 libjack.so.0 libxkbcommon-x11.so.0 libxkbcommon.so.0; do extra "$name"; done
+if [ "$mode" = mpv ]; then
+  for name in libharfbuzz.so.0 libfribidi.so.0 libusb-1.0.so.0 libjack.so.0 libxkbcommon-x11.so.0 libxkbcommon.so.0; do extra "$name"; done
+else
+  # System WebKitGTK/GTK bring these on a machine that can run the Shaka AppImage; keep only
+  # the non-GTK extras libmpv asks for.
+  for name in libusb-1.0.so.0 libjack.so.0 libxkbcommon-x11.so.0 libxkbcommon.so.0; do extra "$name"; done
+fi
 
-# The released AppImage is built from the mpv-only binary; Shaka/WebKitGTK is not bundled.
+# Shaka/WebKitGTK is never bundled: the shaka variant uses the system libraries.
 mkdir -p AppDir/usr/helpers
 cp helpers/yt-dlp helpers/deno AppDir/usr/helpers/
 cp "$dir/LICENSE" AppDir/usr/share/doc-LICENSE 2>/dev/null || true
 
-name="gputube-$version-x86_64.AppImage"
-update_info="gh-releases-zsync|antlis|gputube|latest|gputube-*-x86_64.AppImage.zsync"
+name="$prefix-$version-x86_64.AppImage"
+update_info="gh-releases-zsync|antlis|gputube|latest|$zsync_pattern"
 ARCH=x86_64 ./appimagetool --appimage-extract-and-run --no-appstream -u "$update_info" AppDir "$name"
 cp "$name" "$name.zsync" "$out/"
 (cd "$out" && sha256sum "$name" > "$name.sha256")

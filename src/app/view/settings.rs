@@ -518,9 +518,9 @@ impl GpuTube {
                 .into_any_element(),
             );
             #[cfg(feature = "shaka")]
-            let backend_hint = "mpv is the default embedded player. Shaka/SABR (experimental) streams YouTube through Shaka Player in a WebKit webview: it uses more memory, and the mpv-only settings (hardware decoding, mpv controls, SponsorBlock, extra mpv options, subtitle size) are hidden while it is selected. On Linux it needs X11/XWayland, system WebKitGTK 4.1, GTK 3 and GStreamer codecs; Windows uses WebView2.";
+            let backend_hint = "mpv is the default embedded player. Shaka/SABR (experimental) streams YouTube through Shaka Player in a WebKit webview: it uses more memory, and the mpv-only settings (hardware decoding, mpv controls, SponsorBlock, extra mpv options, subtitle size) are hidden while it is selected. On Linux it needs X11/XWayland, system WebKitGTK 4.1, GTK 3 and GStreamer codecs (the Shaka AppImage uses those system libraries); Windows uses WebView2.";
             #[cfg(not(feature = "shaka"))]
-            let backend_hint = "This build was compiled without Shaka/SABR support — the AppImage ships mpv only. Rebuild with the shaka Cargo feature to enable it: cargo build --release --features shaka. On Linux, that build needs system WebKitGTK 4.1, GTK 3 and GStreamer codecs; an AppImage built with it uses those system libraries instead of bundling them.";
+            let backend_hint = "This build was compiled without Shaka/SABR support (the mpv AppImage is mpv-only). Rebuild with the shaka Cargo feature to enable it: cargo build --release --features shaka, or use the gputube-shaka AppImage. A Shaka-enabled build needs system WebKitGTK 4.1, GTK 3 and GStreamer codecs on Linux; the Shaka AppImage uses those system libraries instead of bundling them.";
             backend_rows.push(
                 div()
                     .px_4()

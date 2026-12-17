@@ -86,30 +86,36 @@ changes and “Play in separate window” should all still work.
 
 ## AppImage
 
-Releases also have a `gputube-X.Y.Z-x86_64.AppImage` (with a `.sha256`): one file that
-runs on most Linux distros, with no unpacking. Make it executable and run it:
+Releases have two AppImages (each with a `.sha256` and `.zsync`), one file each that runs on most
+Linux distros, with no unpacking. Make the one you want executable and run it:
 
 ```sh
 chmod +x gputube-*-x86_64.AppImage
-./gputube-*-x86_64.AppImage
+./gputube-X.Y.Z-x86_64.AppImage        # mpv only
+./gputube-shaka-X.Y.Z-x86_64.AppImage  # mpv or Shaka/SABR
 ```
 
-It carries `yt-dlp` and `deno` as a fallback: it looks for those on your `PATH` first, so a
+- `gputube-X.Y.Z-x86_64.AppImage` is built without the `shaka` feature: it does not bundle GTK,
+  WebKitGTK or GStreamer and cannot switch to the Shaka/SABR backend. Settings → Player explains
+  this and gives the `cargo build --release --features shaka` rebuild command.
+- `gputube-shaka-X.Y.Z-x86_64.AppImage` is built with the `shaka` feature and can select either
+  backend. It does not bundle WebKitGTK/GTK/GStreamer: on Linux it needs the system's WebKitGTK
+  4.1, GTK 3 and GStreamer codecs (`libgtk-3-0`, `libwebkit2gtk-4.1-0`, `gstreamer1.0-plugins-base`,
+  `-good`, `-bad`, `gstreamer1.0-libav` on Debian/Ubuntu) and X11/XWayland, just like a
+  Shaka-enabled source build. On a host without those packages it will not start.
+
+Both carry `yt-dlp` and `deno` as a fallback: they look for those on your `PATH` first, so a
 yt-dlp you keep up to date wins over the bundled one. Without a yt-dlp of your own, the app copies
 the bundled one to `~/.local/share/gputube/bin/` and updates that copy itself (`yt-dlp -U`,
 at most once a day, in the background; it only stays as old as the release if you are offline),
-because YouTube breaks old versions within weeks. It carries `libmpv` (with the libraries it needs) as the player, so
-nothing else has to be installed for playback. The released AppImage is built mpv-only (without
-the `shaka` feature), so it does not bundle GTK, WebKitGTK or GStreamer and cannot switch to the
-Shaka/SABR backend; Settings → Player explains this and how to rebuild with `cargo build --release
---features shaka`. A Linux build with that feature uses the system WebKitGTK 4.1, GTK 3 and
-GStreamer libraries instead of bundling them (and must run on X11/XWayland). What the AppImage does
-not carry: `libxkbcommon` and `libxkbcommon-x11` (any desktop with X11 has them), the Vulkan loader
-and a GPU driver, and glibc, so it needs a distro with glibc 2.39 or newer (Ubuntu 24.04,
-Debian 13, Fedora 40, current Arch; the prebuilt archive above needs only 2.35, because the
-AppImage carries libmpv from Ubuntu 24.04). The file is large because of the bundled libmpv with
-ffmpeg, yt-dlp and deno. On distros without FUSE 2, run it with `--appimage-extract-and-run`. Not
-on NixOS: use the flake.
+because YouTube breaks old versions within weeks. They carry `libmpv` (with the libraries it needs)
+as the player, so nothing else has to be installed for mpv playback. What neither carries:
+`libxkbcommon` and `libxkbcommon-x11` (any desktop with X11 has them), the Vulkan loader and a GPU
+driver, and glibc, so they need a distro with glibc 2.39 or newer (Ubuntu 24.04, Debian 13,
+Fedora 40, current Arch; the prebuilt archive above needs only 2.35, because the AppImage carries
+libmpv from Ubuntu 24.04). The files are large because of the bundled libmpv with ffmpeg, yt-dlp
+and deno. On distros without FUSE 2, run them with `--appimage-extract-and-run`. Not on NixOS: use
+the flake.
 
 ## NixOS
 
