@@ -4,6 +4,11 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## 0.53.32 - 2026-12-18
+
+### Fixed
+- The Google device sign-in connection check now shows Google-specific steps ("Google sign-in found", "Google token accepted", "Subscription feed reachable") instead of browser-cookie wording.
+
 ## 0.53.31 - 2026-12-18
 
 ### Added

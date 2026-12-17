@@ -419,13 +419,13 @@ impl GpuTube {
             Connect::Running(_) => {
                 d = d
                     .child(dot_line("●", "Checking your connection…".into(), TEXT))
-                    .children(connect.steps())
+                    .children(connect.steps(is_device))
                     .child(div().px_4().pt_2().text_xs().text_color(themed(MUTED)).child("This can take up to half a minute."));
             }
             Connect::Failed { error, .. } => {
                 d = d
                     .child(dot_line("✕", "Connection problem".into(), ACCENT))
-                    .children(connect.steps())
+                    .children(connect.steps(is_device))
                     .child(div().px_4().pt_2().text_sm().text_color(themed(MUTED)).child(error.clone()))
                     .child(
                         div().px_4().py_2().flex().gap_2()
@@ -479,7 +479,7 @@ impl GpuTube {
                     _ => "Everything checks out.".to_string(),
                 };
                 d = d.child(div().px_4().pb_1().flex().items_center().gap_2().text_sm().text_color(themed(MUTED)).children(avatar).child(word));
-                d = d.children(connect.steps());
+                d = d.children(connect.steps(is_device));
                 let accounts = if is_device { oauth::other_accounts() } else { Vec::new() };
                 d = d.child(
                     div().px_4().py_2().flex().flex_wrap().gap_2()

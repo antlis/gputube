@@ -164,11 +164,13 @@ pub(crate) enum Connect {
 
 /// The Connect panel's three checks, in order.
 pub(crate) const PROBE_STEPS: [&str; 3] = ["Browser profile found", "YouTube session valid", "Subscription feed reachable"];
+const DEVICE_PROBE_STEPS: [&str; 3] = ["Google sign-in found", "Google token accepted", "Subscription feed reachable"];
 
 impl Connect {
     /// The three checks with their marks, shown while they run and after they finished.
-    pub(crate) fn steps(&self) -> Vec<AnyElement> {
-        (0..PROBE_STEPS.len())
+    pub(crate) fn steps(&self, device: bool) -> Vec<AnyElement> {
+        let labels = if device { &DEVICE_PROBE_STEPS } else { &PROBE_STEPS };
+        (0..labels.len())
             .map(|i| {
                 let n = i as u8 + 1;
                 let (mark, mark_color) = match self {
@@ -192,7 +194,7 @@ impl Connect {
                     .gap_2()
                     .text_sm()
                     .child(div().w(px(14.)).flex_none().text_color(mark_color).child(mark))
-                    .child(div().text_color(if reached { themed(TEXT) } else { themed(MUTED) }).child(PROBE_STEPS[i]))
+                    .child(div().text_color(if reached { themed(TEXT) } else { themed(MUTED) }).child(labels[i]))
                     .into_any_element()
             })
             .collect()
