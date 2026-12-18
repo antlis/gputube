@@ -3,7 +3,10 @@
 use crate::backend::auth::Auth;
 use crate::backend::yt::{Group, Video};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock, mpsc};
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Config {
@@ -110,6 +113,79 @@ pub fn cache_dir() -> PathBuf {
     dirs::cache_dir().unwrap_or_else(|| PathBuf::from(".")).join("gputube")
 }
 
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Write through a temp file in the same directory and rename, so a crash or a concurrent
+/// reader never sees half-written JSON.
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("data");
+    let tmp = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), TMP_COUNTER.fetch_add(1, Ordering::Relaxed)));
+    let write = || -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    };
+    let res = {
+        let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        write()
+    };
+    if let Err(e) = res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{}: {e}", path.display()));
+    }
+    Ok(())
+}
+
+struct WriteJob {
+    run: Box<dyn FnOnce() -> Result<(), String> + Send>,
+    reply: Option<mpsc::Sender<Result<(), String>>>,
+}
+
+fn writer() -> &'static mpsc::Sender<WriteJob> {
+    static WRITER: OnceLock<mpsc::Sender<WriteJob>> = OnceLock::new();
+    WRITER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<WriteJob>();
+        let _ = std::thread::Builder::new().name("gputube-store".into()).spawn(move || {
+            for job in rx {
+                let res = (job.run)();
+                if let Some(reply) = job.reply {
+                    let _ = reply.send(res);
+                }
+            }
+        });
+        tx
+    })
+}
+
+/// Serialize `value` and write it on the background store writer, in call order; the receiver
+/// delivers the result. Keeps rendering and input handlers off the disk.
+pub fn save_data_queued<T: Serialize + Send + 'static>(name: &str, value: T) -> mpsc::Receiver<Result<(), String>> {
+    let (reply, rx) = mpsc::channel();
+    let name = name.to_string();
+    let job = WriteJob {
+        run: Box::new(move || {
+            let bytes = serde_json::to_vec(&value).map_err(|e| format!("{name}.json: {e}"))?;
+            write_atomic(&data_dir().join(format!("{name}.json")), &bytes)
+        }),
+        reply: Some(reply),
+    };
+    if let Err(e) = writer().send(job) {
+        let WriteJob { reply, .. } = e.0;
+        if let Some(reply) = reply {
+            let _ = reply.send(Err("store writer stopped".into()));
+        }
+    }
+    rx
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Watched {
     pub video: Video,
@@ -145,9 +221,8 @@ impl History {
     }
 
     pub fn save(&self) {
-        let _ = std::fs::create_dir_all(data_dir());
         if let Ok(json) = serde_json::to_vec(self) {
-            let _ = std::fs::write(Self::path(), json);
+            let _ = write_atomic(&Self::path(), &json);
         }
     }
 
@@ -196,10 +271,6 @@ pub fn local_subscriptions() -> Vec<Group> {
     load_data("local_subscriptions").unwrap_or_default()
 }
 
-pub fn save_local_subscriptions(items: &[Group]) {
-    save_data("local_subscriptions", &items);
-}
-
 /// One playlist saved on this device.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct LocalPlaylist {
@@ -223,10 +294,6 @@ impl LocalPlaylists {
         let mut lists: Self = load_data("local_playlists").unwrap_or_default();
         lists.ensure_watch_later();
         lists
-    }
-
-    pub fn save(&self) {
-        save_data("local_playlists", self);
     }
 
     fn ensure_watch_later(&mut self) {
@@ -324,11 +391,9 @@ pub fn load_data<T: DeserializeOwned>(name: &str) -> Option<T> {
     serde_json::from_slice(&std::fs::read(data_dir().join(format!("{name}.json"))).ok()?).ok()
 }
 
-pub fn save_data<T: Serialize>(name: &str, value: &T) {
-    let _ = std::fs::create_dir_all(data_dir());
-    if let Ok(json) = serde_json::to_vec(value) {
-        let _ = std::fs::write(data_dir().join(format!("{name}.json")), json);
-    }
+pub fn save_data<T: Serialize>(name: &str, value: &T) -> Result<(), String> {
+    let bytes = serde_json::to_vec(value).map_err(|e| format!("{name}.json: {e}"))?;
+    write_atomic(&data_dir().join(format!("{name}.json")), &bytes)
 }
 
 fn list_path(key: &str) -> PathBuf {
@@ -341,10 +406,8 @@ pub fn load_list<T: DeserializeOwned>(key: &str) -> Option<Vec<T>> {
 }
 
 pub fn save_list<T: Serialize>(key: &str, items: &[T]) {
-    let path = list_path(key);
-    let _ = std::fs::create_dir_all(path.parent().unwrap());
     if let Ok(json) = serde_json::to_vec(items) {
-        let _ = std::fs::write(path, json);
+        let _ = write_atomic(&list_path(key), &json);
     }
 }
 
@@ -568,9 +631,8 @@ impl Settings {
     }
 
     pub fn save(&self) {
-        let _ = std::fs::create_dir_all(config_dir());
         if let Ok(json) = serde_json::to_vec_pretty(self) {
-            let _ = std::fs::write(Self::path(), json);
+            let _ = write_atomic(&Self::path(), &json);
         }
     }
 }
@@ -601,9 +663,8 @@ impl Seen {
     }
 
     pub fn save(&self) {
-        let _ = std::fs::create_dir_all(data_dir());
         if let Ok(json) = serde_json::to_vec(self) {
-            let _ = std::fs::write(Self::path(), json);
+            let _ = write_atomic(&Self::path(), &json);
         }
     }
 }
@@ -695,5 +756,26 @@ mod tests {
         assert!(lists.delete(&id));
         assert!(lists.get(&id).is_none());
         assert!(!lists.delete("WL"));
+    }
+
+    #[test]
+    fn atomic_write_replaces_the_file_without_leaving_temp_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "gputube-store-test-{}-{}",
+            std::process::id(),
+            TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("data.json");
+        write_atomic(&path, b"one").unwrap();
+        write_atomic(&path, b"two").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        let temp_files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(temp_files.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,4 +1,42 @@
 use super::*;
+use std::sync::atomic::Ordering;
+
+/// A channel page URL without its tab suffix, lower-cased so handle case doesn't matter.
+fn channel_url_key(url: &str) -> Option<String> {
+    let mut base = url.trim_end_matches('/');
+    for suffix in ["/videos", "/shorts", "/streams"] {
+        if let Some(stripped) = base.strip_suffix(suffix) {
+            base = stripped;
+            break;
+        }
+    }
+    let base = base.trim_end_matches('/');
+    let path = base.strip_prefix("https://www.youtube.com/")?;
+    if path.starts_with("channel/") {
+        return Some(base.to_string());
+    }
+    (path.starts_with('@') || path.starts_with("c/") || path.starts_with("user/")).then(|| base.to_lowercase())
+}
+
+/// Whether two channel groups are the same channel, by id or normalised page URL.
+pub(crate) fn same_channel(a: &Group, b: &Group) -> bool {
+    a.id == b.id || channel_url_key(&a.url).zip(channel_url_key(&b.url)).is_some_and(|(a, b)| a == b)
+}
+
+/// Drop duplicate local subscriptions, preferring a canonical `UC…` id when both are present.
+pub(crate) fn dedupe_subscriptions(groups: &mut Vec<Group>) -> bool {
+    let before = groups.len();
+    groups.sort_by_key(|g| !g.id.starts_with("UC"));
+    let mut out: Vec<Group> = Vec::with_capacity(before);
+    for group in groups.drain(..) {
+        if !out.iter().any(|have| same_channel(have, &group)) {
+            out.push(group);
+        }
+    }
+    out.sort_by_key(|g| g.title.to_lowercase());
+    *groups = out;
+    before != groups.len()
+}
 
 /// The video's channel as a browsable group, if its channel URL is known.
 pub(crate) fn channel_group(v: &Video) -> Option<Group> {
@@ -13,25 +51,37 @@ pub(crate) fn channel_group(v: &Video) -> Option<Group> {
 
 /// The channel of a video as a group, using the watch page's info when the listing lacks it.
 pub(crate) fn local_channel_group(v: &Video, st: Option<&VideoStatus>) -> Option<Group> {
-    let mut group = channel_group(v);
-    if let Some(st) = st {
-        if let Some(g) = group.as_mut() {
-            if g.thumb.is_none() {
-                g.thumb = st.avatar.clone();
+    if let Some(id) = st.and_then(|s| s.channel_id.as_deref()).filter(|id| !id.is_empty()) {
+        if let Some(mut group) = channel_group(v) {
+            group.id = id.to_string();
+            if let Some(st) = st {
+                if let Some(name) = st.channel.as_ref().filter(|name| !name.is_empty()) {
+                    group.title = name.clone();
+                }
+                if group.thumb.is_none() {
+                    group.thumb = st.avatar.clone();
+                }
             }
-        } else if let Some(id) = st.channel_id.clone() {
-            let title = st.channel.clone().or_else(|| v.channel.clone()).unwrap_or_else(|| id.clone());
-            group = Some(Group {
-                id: id.clone(),
-                title,
-                url: format!("https://www.youtube.com/channel/{id}/videos"),
-                thumb: st.avatar.clone(),
-                subscribers: None,
-                privacy: None,
-            });
+            return Some(group);
+        }
+        let st = st?;
+        let title = st.channel.clone().filter(|name| !name.is_empty()).or_else(|| v.channel.clone()).unwrap_or_else(|| id.to_string());
+        return Some(Group {
+            id: id.to_string(),
+            title,
+            url: format!("https://www.youtube.com/channel/{id}/videos"),
+            thumb: st.avatar.clone(),
+            subscribers: None,
+            privacy: None,
+        });
+    }
+    let mut group = channel_group(v)?;
+    if let Some(st) = st {
+        if group.thumb.is_none() {
+            group.thumb = st.avatar.clone();
         }
     }
-    group
+    Some(group)
 }
 
 /// Whether `title` says one of `words` (lower-case) as a word of its own: "art" hides "Art
@@ -60,11 +110,118 @@ impl GpuTube {
     }
 
     /// Whether this channel is in the local subscription list.
-    pub(crate) fn local_subscribed(&self, id: &str) -> bool {
-        match &self.subs.groups {
-            Load::Ready(g) | Load::Loading(g) => g.iter().any(|c| c.id == id),
-            _ => store::local_subscriptions().iter().any(|c| c.id == id),
+    pub(crate) fn local_subscribed(&self, channel: &Group) -> bool {
+        let canonical = self.canonical_channel_id(channel);
+        self.local_subs
+            .iter()
+            .any(|g| same_channel(g, channel) || canonical.as_deref().is_some_and(|id| g.id == id))
+    }
+
+    /// Whether `channel` is subscribed in the active source (account or local cache).
+    pub(crate) fn channel_subscribed(&self, channel: &Group) -> bool {
+        if channel.id == FEED_ID {
+            return true;
         }
+        if self.local_data() {
+            return self.local_subscribed(channel);
+        }
+        self.subs.groups.items().iter().any(|g| g.id == channel.id)
+    }
+
+    /// Best known canonical `UC…` id for a channel group.
+    pub(crate) fn canonical_channel_id(&self, channel: &Group) -> Option<String> {
+        if channel.id.starts_with("UC") {
+            return Some(channel.id.clone());
+        }
+        if self.subs.open.as_ref().is_some_and(|open| same_channel(open, channel)) {
+            if let Some(id) = self.subs.videos.items().iter().find_map(channel_of) {
+                return Some(id.to_string());
+            }
+        }
+        if let Some(current) = &self.current {
+            if channel_group(current).is_some_and(|g| same_channel(&g, channel)) {
+                if let Some(id) = self.current_status().and_then(|s| s.channel_id.clone()) {
+                    return Some(id);
+                }
+            }
+        }
+        self.local_subs.iter().find(|g| same_channel(g, channel) && g.id.starts_with("UC")).map(|g| g.id.clone())
+    }
+
+    /// Apply a local subscription change in memory and persist it on the background writer.
+    /// Only the latest edit completes visibly; a failed write restores the previous list.
+    pub(crate) fn update_local_subs<R: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        mutate: impl FnOnce(&mut Vec<Group>) -> R,
+        done: impl FnOnce(&mut Self, R, &mut Context<Self>) + 'static,
+    ) {
+        let generation = self.data_generation.load(Ordering::Relaxed);
+        let previous = self.local_subs.clone();
+        let version = self.local_subs_version.wrapping_add(1);
+        self.local_subs_version = version;
+        let result = mutate(&mut self.local_subs);
+        self.local_subs.sort_by_key(|g| g.title.to_lowercase());
+        let snapshot = self.local_subs.clone();
+        let rx = store::save_data_queued("local_subscriptions", snapshot);
+        if self.local_data() {
+            self.subs.groups = Load::Ready(self.local_subs.clone());
+        }
+        let task = blocking::unblock(move || rx.recv().unwrap_or_else(|_| Err("store writer stopped".into())));
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            this.update(cx, |this, cx| {
+                if this.local_subs_version != version {
+                    return;
+                }
+                match res {
+                    Ok(()) => {
+                        if this.data_generation.load(Ordering::Relaxed) == generation {
+                            done(this, result, cx);
+                            cx.notify();
+                        }
+                    }
+                    Err(e) => {
+                        this.local_subs = previous;
+                        if this.data_generation.load(Ordering::Relaxed) == generation {
+                            this.subs.groups = Load::Ready(this.local_subs.clone());
+                            this.notice = Some(format!("Couldn't save local subscriptions: {e}"));
+                            cx.notify();
+                        }
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// When a channel opened from a handle URL finishes loading, use its canonical `UC…` id,
+    /// and migrate a local subscription stored under that handle.
+    pub(crate) fn canonicalize_open_channel(&mut self, cx: &mut Context<Self>) {
+        if !self.local_data() {
+            return;
+        }
+        let Some(open) = self.subs.open.clone() else { return };
+        if open.id.starts_with("UC") {
+            return;
+        }
+        let Some(canonical) = self.subs.videos.items().iter().find_map(channel_of).map(str::to_string) else { return };
+        let mut updated = open.clone();
+        updated.id = canonical.clone();
+        self.subs.open = Some(updated);
+        if !self.local_subs.iter().any(|g| same_channel(g, &open) && g.id != canonical) {
+            return;
+        }
+        let old = open;
+        self.update_local_subs(cx, move |groups| {
+            for group in groups.iter_mut() {
+                if same_channel(group, &old) {
+                    group.id = canonical.clone();
+                }
+            }
+        }, |_, (), _| {});
     }
 
     /// Per channel id, feed videos you haven't seen in its list or played; total under FEED_ID.
@@ -101,11 +258,11 @@ impl GpuTube {
         let in_feed: HashSet<&str> = self.feed.items().iter().map(|v| v.id.as_str()).collect();
         self.flags.notified.retain(|id| in_feed.contains(id.as_str()));
         if fresh.is_empty() {
-            store::save_data("channel_flags", &self.flags);
+            let _ = store::save_data("channel_flags", &self.flags);
             return;
         }
         self.flags.notified.extend(fresh.iter().map(|v| v.id.clone()));
-        store::save_data("channel_flags", &self.flags);
+        let _ = store::save_data("channel_flags", &self.flags);
         if !self.settings.notifications {
             return;
         }
@@ -136,7 +293,7 @@ impl GpuTube {
             let ids: Vec<String> = self.feed.items().iter().filter(|v| channel_of(v) == Some(channel)).map(|v| v.id.clone()).collect();
             self.flags.notified.extend(ids);
         }
-        store::save_data("channel_flags", &self.flags);
+        let _ = store::save_data("channel_flags", &self.flags);
         self.notice = Some(match (notify, on) {
             (true, true) => "Notifications on for this channel".into(),
             (true, false) => "Notifications off for this channel".into(),
@@ -168,7 +325,7 @@ impl GpuTube {
     }
 
     pub(crate) fn save_groups(&self) {
-        store::save_data("groups", &self.groups);
+        let _ = store::save_data("groups", &self.groups);
     }
 
     pub(crate) fn select_group(&mut self, name: Option<String>, cx: &mut Context<Self>) {
@@ -241,20 +398,26 @@ impl GpuTube {
         self.confirm_unsub = None;
         let (id, on) = (channel.id.clone(), !subscribed);
         if self.local_data() {
-            let mut groups = store::local_subscriptions();
-            groups.retain(|g| g.id != channel.id);
-            if on {
-                groups.push(channel.clone());
-                groups.sort_by_key(|g| g.title.to_lowercase());
+            let mut target = channel.clone();
+            if let Some(canonical) = self.canonical_channel_id(&target) {
+                target.id = canonical;
             }
-            store::save_local_subscriptions(&groups);
-            self.subs.groups = Load::Ready(groups);
-            if let Some((_, st)) = &mut self.status {
-                if st.channel_id.as_deref() == Some(channel.id.as_str()) {
-                    st.subscribed = on;
+            let target_id = target.id.clone();
+            let title = channel.title.clone();
+            self.update_local_subs(cx, move |groups| {
+                groups.retain(|g| !same_channel(g, &target));
+                if on {
+                    groups.push(target);
                 }
-            }
-            this_notice(&mut self.notice, on, &channel.title);
+            }, move |this, (), cx| {
+                if let Some((_, st)) = &mut this.status {
+                    if st.channel_id.as_deref() == Some(target_id.as_str()) {
+                        st.subscribed = on;
+                    }
+                }
+                this.notice = Some(format!("{} {}", if on { "Subscribed to" } else { "Unsubscribed from" }, title));
+                cx.notify();
+            });
             cx.notify();
             return;
         }
@@ -306,10 +469,6 @@ impl GpuTube {
     }
 }
 
-fn this_notice(slot: &mut Option<String>, on: bool, title: &str) {
-    *slot = Some(format!("{} {}", if on { "Subscribed to" } else { "Unsubscribed from" }, title));
-}
-
 /// Group members that are still subscriptions and match the list filter: what opening it shows.
 fn count_group(group: &ChannelGroup, subs: &[Group], filter: &str) -> usize {
     subs.iter()
@@ -332,5 +491,36 @@ mod tests {
         assert_eq!(count_group(&group, &subs, ""), 2);
         assert_eq!(count_group(&group, &subs, "alpha"), 1);
         assert_eq!(count_group(&group, &subs, "beta"), 0);
+    }
+
+    #[test]
+    fn local_channel_group_prefers_canonical_id() {
+        let video = Video {
+            id: "vid".into(),
+            title: "Video".into(),
+            channel: Some("Handle Name".into()),
+            channel_url: Some("https://www.youtube.com/@handle".into()),
+            duration: None,
+            short: false,
+            views: None,
+            watched: None,
+            live: false,
+        };
+        let status = VideoStatus { channel_id: Some("UCxyz".into()), channel: Some("Canonical Name".into()), ..Default::default() };
+        let group = local_channel_group(&video, Some(&status)).unwrap();
+        assert_eq!(group.id, "UCxyz");
+        assert_eq!(group.url, "https://www.youtube.com/@handle/videos");
+        assert_eq!(group.title, "Canonical Name");
+    }
+
+    #[test]
+    fn dedupe_keeps_canonical_subscription() {
+        let mut groups = vec![
+            Group { id: "@handle".into(), title: "Handle".into(), url: "https://www.youtube.com/@handle/videos".into(), thumb: None, subscribers: None, privacy: None },
+            Group { id: "UCxyz".into(), title: "Canonical".into(), url: "https://www.youtube.com/@handle/videos".into(), thumb: None, subscribers: None, privacy: None },
+        ];
+        assert!(dedupe_subscriptions(&mut groups));
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].id, "UCxyz");
     }
 }

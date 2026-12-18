@@ -44,7 +44,7 @@ impl GpuTube {
                     .child("Clear recent searches")
                     .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
                         this.recent_searches.clear();
-                        store::save_data("searches", &this.recent_searches);
+                        let _ = store::save_data("searches", &this.recent_searches);
                         cx.notify();
                     }),
             )
@@ -344,7 +344,7 @@ impl GpuTube {
     pub(crate) fn render_watch_later(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if matches!(self.watch_later, Load::Idle) {
             if self.local_data() {
-                self.watch_later = Load::Ready(store::LocalPlaylists::load().watch_later());
+                self.watch_later = Load::Ready(self.local_playlists.watch_later());
             } else {
                 self.fetch(cx, "watch-later", |s| &mut s.watch_later, Some("watch-later".into()), |cfg, on| yt::group_videos(cfg, ":ytwatchlater", on));
             }
@@ -788,7 +788,7 @@ impl GpuTube {
         };
         if let Some(open) = self.browser_ref(tab).open.clone() {
             // A channel opened from a video's channel link may not be a subscription.
-            let subscribed = open.id == FEED_ID || self.subs.groups.items().iter().any(|g| g.id == open.id);
+            let subscribed = self.channel_subscribed(&open);
             let back = if tab == Tab::Subscriptions && !subscribed { "← Back" } else { back };
             // Subscribe / unsubscribe: locally in Local only mode, else for a real channel when logged in.
             let sub_button = (tab == Tab::Subscriptions

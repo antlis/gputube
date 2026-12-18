@@ -54,7 +54,7 @@ impl GpuTube {
     pub(crate) fn add_to_library(&mut self, video: Video, path: String) {
         self.library.retain(|s| s.video.id != video.id);
         self.library.insert(0, Saved { video, path });
-        store::save_data("downloads", &self.library);
+        let _ = store::save_data("downloads", &self.library);
     }
 
     /// Forget downloads whose file is gone (deleted or moved outside the app).
@@ -62,7 +62,7 @@ impl GpuTube {
         let before = self.library.len();
         self.library.retain(|s| std::path::Path::new(&s.path).exists());
         if self.library.len() != before {
-            store::save_data("downloads", &self.library);
+            let _ = store::save_data("downloads", &self.library);
         }
     }
 
@@ -81,7 +81,7 @@ impl GpuTube {
         }
         self.library.remove(i);
         self.downloads.remove(id);
-        store::save_data("downloads", &self.library);
+        let _ = store::save_data("downloads", &self.library);
         // The tab goes away with its last video.
         if self.tab == Tab::Downloads && !self.downloads_on() {
             self.select_tab(self.tab_list()[0], cx);

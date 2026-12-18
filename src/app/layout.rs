@@ -1,5 +1,17 @@
 use super::*;
 
+/// First header tab shown at startup: the same visible-tab order as `tab_list`, before the app
+/// exists. Signed out and not Local only always starts on the anonymous home.
+pub(crate) fn startup_tab(st: &Settings, local_only: bool, has_auth: bool, downloads_on: bool) -> Tab {
+    if !has_auth && !local_only {
+        return Tab::Subscriptions;
+    }
+    [(st.subscriptions, Tab::Subscriptions), (st.playlists, Tab::Playlists), (st.history, Tab::History), (downloads_on, Tab::Downloads)]
+        .into_iter()
+        .find_map(|(on, tab)| on.then_some(tab))
+        .unwrap_or(Tab::Settings)
+}
+
 impl GpuTube {
     /// At most one column is hidden: hiding one brings the other back.
     pub(crate) fn toggle_left_collapsed(&mut self, cx: &mut Context<Self>) {
@@ -90,7 +102,7 @@ impl GpuTube {
         self.lower = tab;
         if tab == Lower::WatchLater {
             if self.local_data() {
-                self.watch_later = Load::Ready(store::LocalPlaylists::load().watch_later());
+                self.watch_later = Load::Ready(self.local_playlists.watch_later());
             } else if !matches!(self.watch_later, Load::Idle) {
                 // Pick up changes made elsewhere; the list shown stays until the new one arrives.
                 self.fetch(cx, "watch-later", |s| &mut s.watch_later, Some("watch-later".into()), |cfg, on| yt::group_videos(cfg, ":ytwatchlater", on));

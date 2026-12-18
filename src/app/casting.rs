@@ -5,7 +5,7 @@ impl GpuTube {
     pub(crate) fn cast_playlist(&mut self, group: Group, target: String, cx: &mut Context<Self>) {
         self.playlist_menu = None;
         if self.local_data() {
-            if let Some(p) = store::LocalPlaylists::load().get(&group.id) {
+            if let Some(p) = self.local_playlists.get(&group.id) {
                 let videos = self.visible(&p.videos);
                 if videos.is_empty() {
                     self.notice = Some(format!("{} has no videos", group.title));
@@ -220,7 +220,7 @@ impl GpuTube {
                 if let Some(v) = shown.filter(|v| this.current.as_ref().is_none_or(|c| c.id != v.id)) {
                     if let Some(i) = this.up_next.iter().position(|q| q.id == v.id) {
                         this.up_next.remove(i);
-                        store::save_data("up_next", &this.up_next);
+                        let _ = store::save_data("up_next", &this.up_next);
                     }
                     this.history.touch(&v);
                     this.current = Some(v);

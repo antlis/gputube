@@ -339,7 +339,7 @@ impl GpuTube {
         let save_ready = local || st.is_some();
         let s = st.unwrap_or_default();
         let subscribed = if local {
-            local_channel.as_ref().is_some_and(|g| self.local_subscribed(&g.id))
+            local_channel.as_ref().is_some_and(|g| self.local_subscribed(g))
         } else {
             s.subscribed
         };

@@ -17,7 +17,7 @@ impl GpuTube {
         self.menu_lists = None;
         if self.local_data() {
             let id = self.video_menu.as_ref().map(|m| m.0.id.clone()).unwrap_or_default();
-            let lists = store::LocalPlaylists::load();
+            let lists = &self.local_playlists;
             let options = lists
                 .playlists
                 .iter()

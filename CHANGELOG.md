@@ -10,6 +10,9 @@ may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 - **Local only mode** (Settings → SHOW → Local only): use subscriptions, playlists and history saved on this device instead of your YouTube account's, even while signed in. Subscribe/unsubscribe, Save to playlist, Watch later, playlist create/rename/delete and history removal work against local stores; YouTube watch history is not written while it is on. Signing in stays separate for account-only playback, and switching Local only back off restores the account lists. Old `history_local` settings migrate to Local only.
 - Local subscriptions and playlists are stored in `local_subscriptions.json` and `local_playlists.json` in the data folder; local playlists include a built-in Watch later.
 
+### Fixed
+- Local only mode no longer leaves signed-out Recommendations stuck on a loading skeleton, subscribes to a channel's canonical id instead of mixing handle and `UC…` entries, and writes local subscriptions/playlists atomically in the background with a visible error if a save fails.
+
 ## 0.53.37 - 2026-12-18
 
 ### Fixed

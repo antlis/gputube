@@ -155,6 +155,7 @@ impl GpuTube {
                 }
                 self.notify_uploads();
             }
+            "subs.videos" => self.canonicalize_open_channel(cx),
             _ => {}
         }
     }
@@ -171,7 +172,7 @@ impl GpuTube {
 
     /// Put the local subscriptions into the Subscriptions browser.
     pub(crate) fn load_local_subs(&mut self, cx: &mut Context<Self>) {
-        let mut groups = store::local_subscriptions();
+        let mut groups = self.local_subs.clone();
         groups.sort_by_key(|g| g.title.to_lowercase());
         self.subs.groups = Load::Ready(groups);
         self.feed = Load::Ready(Vec::new());
@@ -183,7 +184,7 @@ impl GpuTube {
 
     /// Reload local playlists into the Playlists browser; keep an open local playlist up to date.
     pub(crate) fn refresh_local_playlists(&mut self) {
-        let lists = store::LocalPlaylists::load();
+        let lists = self.local_playlists.clone();
         self.playlists.groups = Load::Ready(lists.groups());
         if let Some(open) = self.playlists.open.clone() {
             if let Some(p) = lists.get(&open.id) {
@@ -197,6 +198,9 @@ impl GpuTube {
                 self.playlists.open = None;
                 self.playlists.videos = Load::Ready(Vec::new());
             }
+        }
+        if matches!(self.watch_later, Load::Ready(_) | Load::Loading(_)) {
+            self.watch_later = Load::Ready(lists.watch_later());
         }
     }
 
@@ -308,7 +312,7 @@ impl GpuTube {
         self.recent_searches.retain(|q| *q != query);
         self.recent_searches.insert(0, query.clone());
         self.recent_searches.truncate(10);
-        store::save_data("searches", &self.recent_searches);
+        let _ = store::save_data("searches", &self.recent_searches);
         // A new query replaces the old results right away instead of after it finishes.
         self.search = Load::Idle;
         let filter = self.search_filter;
@@ -564,7 +568,7 @@ impl GpuTube {
         let Some(group) = self.browser_ref(tab).open.clone() else { return };
         // A local playlist is in memory: no lookup or cache file.
         if tab == Tab::Playlists && self.local_data() {
-            if let Some(p) = store::LocalPlaylists::load().get(&group.id) {
+            if let Some(p) = self.local_playlists.get(&group.id) {
                 self.playlists.videos = Load::Ready(p.videos.clone());
                 return;
             }
@@ -649,6 +653,9 @@ impl GpuTube {
         if !auth && channel.is_none() {
             // Logged out with nothing playing: `render_recs` falls back to the anonymous home.
             self.recs = Load::Idle;
+            if matches!(self.anon, Load::Idle | Load::Failed(_)) {
+                self.load_anon(cx);
+            }
             return;
         }
         // Only the home feed is the same every time, so only it is cached.
