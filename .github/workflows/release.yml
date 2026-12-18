@@ -139,7 +139,7 @@ jobs:
             libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev \
             libx11-dev libxext-dev libxrender-dev libxpresent-dev libxss-dev libxkbcommon-dev \
             libwayland-dev wayland-protocols libdrm-dev libgbm-dev \
-            libfontconfig-dev libfreetype-dev
+            libfontconfig-dev libfreetype-dev liblua5.2-dev
           sudo pip3 install meson
 
           cd "$RUNNER_TEMP"
@@ -191,12 +191,14 @@ jobs:
           # OpenGL render API under Wayland. mpv's own Wayland backend is disabled because mpv
           # 0.42 needs Wayland 1.23 while Ubuntu 22.04 has 1.20; the app provides the EGL/OpenGL
           # context for its Wayland surface, so libmpv only needs plain GL there.
-          # Lua/JS/manpages/libarchive are not needed.
+          # Lua is needed for mpv's built-in ytdl_hook (ytdl-format/ytdl-raw-options, the prefetch
+          # shim) and osc options, plus the app's controls/sponsorblock scripts. JS/manpages/
+          # libarchive are not needed.
           tar -xzf mpv-0.42.0.tar.gz
           cd mpv-0.42.0
           meson setup build --buildtype release -Dprefix=/usr/local -Dlibdir=lib \
             -Dlibmpv=true -Dcplayer=false -Dvulkan=disabled \
-            -Dlua=disabled -Djavascript=disabled \
+            -Dlua=lua5.2 -Djavascript=disabled \
             -Dmanpage-build=disabled -Dhtml-build=disabled \
             -Dlibarchive=disabled -Duchardet=disabled \
             -Dgl=enabled -Degl=enabled -Dplain-gl=enabled \

@@ -159,9 +159,6 @@ pub(crate) fn missing() -> Vec<String> {
     if cfg!(windows) && resolve("mpv").is_none() {
         out.push("mpv not found — install it and put it on PATH.".into());
     }
-    if resolve("deno").is_none() {
-        out.push("Optional: deno not found — some videos need it for YouTube's JavaScript challenges.".into());
-    }
     out
 }
 
