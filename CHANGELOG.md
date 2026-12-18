@@ -4,7 +4,7 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
-## Unreleased
+## 0.53.35 - 2026-12-18
 
 ### Added
 - YouTube's JavaScript stream challenges (`n` and `signatureCipher`) are now solved without Deno: the app embeds QuickJS and runs yt-dlp's public-domain ejs solver scripts, with Deno/Node used automatically when installed for speed and solved results cached per player. When the visionOS direct lookup has no usable formats, the TV client is tried and its challenge URLs are unlocked; signing in with Google lets that TV lookup play account-only videos.
