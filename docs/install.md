@@ -109,7 +109,9 @@ chmod +x gputube-*-x86_64.AppImage
   Shaka-enabled source build. On a host without those packages it will not start.
 
 Both carry a minimal `libmpv` built from source (with its FFmpeg libraries) as the player, so
-nothing else has to be installed for mpv playback. They do **not** bundle `yt-dlp` or `deno`;
+nothing else has to be installed for mpv playback. Both also bundle SponsorBlock's
+`sponsorblock_minimal.lua` mpv script (GPL-3.0; the license is installed beside it), which calls
+`curl` from your `PATH` to reach the SponsorBlock API. They do **not** bundle `yt-dlp` or `deno`;
 ordinary videos still play through the app's direct InnerTube lookup (its stream JavaScript
 challenges are solved by built-in QuickJS), and captions, comments, downloads, account sign-in and
 fallback lookups use `yt-dlp` (and optionally `deno`, which yt-dlp uses as its JavaScript runtime)

@@ -783,7 +783,7 @@ impl GpuTube {
             })
             .when(!shaka && self.settings.sponsorblock && player::sponsorblock_script().is_none(), |d| {
                 d.child(div().px_4().pt_1().text_xs().text_color(themed(ACCENT)).child(
-                    "SponsorBlock script not found: start the app from its nix-shell (sets GPUTUBE_SPONSORBLOCK).",
+                    "SponsorBlock script not found: set GPUTUBE_SPONSORBLOCK to sponsorblock_minimal.lua.",
                 ))
             })
             .when(self.shortcuts().iter().any(|(k, what)| matches(k, what)) || matches("Keyboard shortcuts", "keys"), |d| {

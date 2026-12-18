@@ -237,6 +237,8 @@ jobs:
             ldd squashfs-root/usr/bin/gputube | grep -i "not found" && exit 1 || true
             ldd squashfs-root/usr/lib/libmpv.so.* | grep -i "not found" && exit 1 || true
             test ! -e squashfs-root/usr/helpers
+            test -f squashfs-root/usr/share/gputube/sponsorblock_minimal.lua
+            grep -q GPUTUBE_SPONSORBLOCK squashfs-root/AppRun
             test -f "$appimage.zsync"
             if compgen -G "squashfs-root/usr/lib/libwebkit2gtk*" >/dev/null; then
               echo "$appimage unexpectedly bundles WebKitGTK"; exit 1

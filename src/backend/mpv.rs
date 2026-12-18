@@ -501,7 +501,7 @@ fn controls_script() -> Option<String> {
     Some(path.display().to_string())
 }
 
-/// Path of the SponsorBlock mpv script, if the environment provides it (see shell.nix).
+/// Path of the SponsorBlock mpv script, from GPUTUBE_SPONSORBLOCK (the Nix wrapper and AppImage set it).
 pub fn sponsorblock_script() -> Option<String> {
     std::env::var("GPUTUBE_SPONSORBLOCK").ok().filter(|p| std::path::Path::new(p).exists())
 }

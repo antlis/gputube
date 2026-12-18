@@ -92,6 +92,11 @@ fi
 # Shaka/WebKitGTK is never bundled: the shaka variant uses the system libraries.
 cp "$dir/LICENSE" AppDir/usr/share/doc-LICENSE 2>/dev/null || true
 
+# SponsorBlock's mpv script (third-party, GPL-3.0: sponsorblock_minimal.LICENSE); AppRun points
+# GPUTUBE_SPONSORBLOCK at it. It calls curl from PATH for the SponsorBlock API.
+install -Dm644 "$here/../sponsorblock_minimal.lua" AppDir/usr/share/gputube/sponsorblock_minimal.lua
+install -Dm644 "$here/../sponsorblock_minimal.LICENSE" AppDir/usr/share/gputube/sponsorblock_minimal.LICENSE
+
 name="$prefix-$version-x86_64.AppImage"
 update_info="gh-releases-zsync|antlis|gputube|latest|$zsync_pattern"
 ARCH=x86_64 ./appimagetool --appimage-extract-and-run --no-appstream -u "$update_info" AppDir "$name"

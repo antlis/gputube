@@ -4,6 +4,11 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## Unreleased
+
+### Fixed
+- AppImage: bundle the SponsorBlock mpv script and point `GPUTUBE_SPONSORBLOCK` at it in `AppRun`, so skipping sponsored segments works without the Nix shell's environment. The missing-script notice now names `GPUTUBE_SPONSORBLOCK` instead of telling every build to use a nix-shell.
+
 ## 0.53.36 - 2026-12-18
 
 ### Fixed
