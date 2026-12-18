@@ -123,6 +123,12 @@ pub fn fetch(_cfg: &Config, id: &str, format: &str) -> Result<(), String> {
     if fresh(&path) {
         return Ok(());
     }
+    // Ordinary videos come from YouTube's own player API without starting yt-dlp; anything
+    // unusual falls through to the shim/yt-dlp below.
+    if let Some(json) = crate::backend::stream::resolve(id, format) {
+        keep(&path, &json);
+        return Ok(());
+    }
     // The shim keeps the answer itself when it is one worth keeping.
     let out = ytdlp()
         .args(["--no-update", "--no-warnings", "-J", "--flat-playlist", "--sub-format", "ass/srt/best", "--format", format])
@@ -421,10 +427,19 @@ pub fn run_shim() -> ! {
         }
         log("kept answer");
     } else if let Some((id, format)) = &ask {
-        json = quick(&fast);
-        if let Some(json) = &json {
-            keep(&file(id, format), json);
-            log("quick lookup");
+        if std::env::var_os(RELAY_ENV).is_none() {
+            if let Some(fast) = crate::backend::stream::resolve(id, format) {
+                keep(&file(id, format), &fast);
+                log("fast lookup");
+                json = Some(fast);
+            }
+        }
+        if json.is_none() {
+            json = quick(&fast);
+            if let Some(json) = &json {
+                keep(&file(id, format), json);
+                log("quick lookup");
+            }
         }
     }
     if let Some(json) = json {
@@ -471,7 +486,16 @@ pub fn run_shim() -> ! {
 pub fn run_shim() -> ! {
     use std::io::Write as _;
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let json = request(&args).map(|(id, format)| file(&id, &format)).filter(|p| fresh(p)).and_then(|p| std::fs::read(p).ok());
+    let ask = request(&args);
+    let mut json = ask.as_ref().map(|(id, format)| file(id, format)).filter(|p| fresh(p)).and_then(|p| std::fs::read(p).ok());
+    if json.is_none() && std::env::var_os(RELAY_ENV).is_none() {
+        if let Some((id, format)) = &ask {
+            if let Some(fast) = crate::backend::stream::resolve(id, format) {
+                keep(&file(id, format), &fast);
+                json = Some(fast);
+            }
+        }
+    }
     if let Some(json) = json {
         if args.iter().any(|a| a == "--mark-watched") {
             // The ping a fresh run would have sent; nobody waits for it (nor for its output).

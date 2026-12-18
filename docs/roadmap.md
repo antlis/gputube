@@ -11,7 +11,8 @@ ones marked *new* are described only here.
    library, and libmpv plays inside the app on X11 (see
    [research/appimage-and-mpv.md](research/appimage-and-mpv.md)). Still to check: a real picture
    on a real GPU (the container could not draw the window), Wayland with mpv 0.34's render path,
-   hardware decoding from the bundle, and the file size (164.7 MB). Then delete the fallback that
+   hardware decoding from the bundle. The size is now kept small by bundling a minimal
+   libmpv/FFmpeg built from source and not bundling `yt-dlp`/`deno`. Then delete the fallback that
    starts the `mpv` program on X11 (`backend/player.rs`).
 2. **Search filters and sorting** (*new*, widens "search filters" under *Potential improvements*):
    sort by upload date, leave Shorts out, filter by duration and type. Search is the most
@@ -176,8 +177,8 @@ Everything else below is unranked: ideas and open details, none of them urgent.
   release build; the rest are ideas):
   - `.deb` and `.rpm` packages declaring `mpv`, `yt-dlp` and `deno` as dependencies, built in CI
     (e.g. with `cargo-deb` and `cargo-generate-rpm`) and attached to GitHub releases
-  - an AppImage with the binary and `mpv`, `yt-dlp` and `deno` bundled: done — it carries libmpv,
-    yt-dlp and deno, and keeps its yt-dlp copy current; the Vulkan driver and glibc stay the host's
+  - an AppImage with the binary and a minimal `libmpv` bundled: done — it no longer bundles
+    `yt-dlp`/`deno` (they come from `PATH`), and the Vulkan driver and glibc stay the host's
   - a Windows installer with mpv, yt-dlp, ffmpeg and deno: done (0.49.0) — Inno Setup stage in
     `packaging/windows/`; the portable zip carries the same files
   - a Flatpak; `mpv` is easy to include, but the X11 embedding, `yt-dlp` updates and reading
@@ -193,16 +194,17 @@ Everything else below is unranked: ideas and open details, none of them urgent.
   - *Cast and resume positions*: a cast doesn't save a resume position in the app (the video starts
     again from the beginning when played here); only the bot's own history (`/history` in Telegram)
     has it as well.
-- **Bundling mpv, yt-dlp and deno — done for Windows and the AppImage; open for the plain Linux
+- **Bundling mpv, yt-dlp and deno — done for Windows; open for the plain Linux
   archive.** They are separate programs the app starts by name, so `backend/tools.rs` looks in a
-  private folder beside the app before `PATH` on Windows; on Linux AppRun puts the AppImage's
-  fallbacks on `PATH` and Nix/AUR declare the tools as dependencies.
+  private folder beside the app before `PATH` on Windows; on Linux Nix/AUR declare the tools as
+  dependencies, and the AppImage bundles only a minimal libmpv (yt-dlp and deno come from `PATH`).
   - Windows: the installer and zip carry mpv, ffmpeg, yt-dlp and deno in `runtime\`. yt-dlp is
     copied to `%APPDATA%\gputube\bin\` on first run and updates itself there, so a release
     never needs writing into Program Files. Licenses and source links are in `licenses\NOTICE.md`.
-  - AppImage: bundles libmpv (with its ffmpeg libraries), yt-dlp and deno; `ytdlp_update.rs` keeps
-    its yt-dlp copy current unless the user has their own on `PATH`. A full mpv executable is not
-    needed there because the player runs inside the app.
+  - AppImage: bundles a minimal libmpv (with its ffmpeg libraries) built from source in CI; does
+    not bundle yt-dlp or deno (they are looked up on `PATH`; ordinary playback works through the
+    direct InnerTube lookup without them). A full mpv executable is not needed there because the
+    player runs inside the app.
   - Plain Linux archive: mpv has no official Linux binary; a self-contained build means FFmpeg and
     the graphics and audio libraries, hardware decoding from a bundle is fragile, and mpv is GPL,
     so shipping it means providing its source and license. The archive still declares those tools

@@ -617,6 +617,59 @@ pub fn feed(cfg: &Config, on: &mut dyn FnMut(Video)) -> Result<(), String> {
     list(cfg, ":ytsubs", 150, on)
 }
 
+/// Streams that are live now across every subscribed channel. YouTube's subscriptions feed
+/// doesn't include every ongoing stream, so each channel's own Live tab is asked, a few at a time.
+pub fn live_subscriptions(cfg: &Config, channels: &[String], on: &mut dyn FnMut(Video)) -> Result<(), String> {
+    if channels.is_empty() {
+        return Ok(());
+    }
+    if !cfg.has_auth() {
+        return Err("Sign in to see live subscriptions".into());
+    }
+    let account = crate::backend::account::shared(cfg)?;
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results = std::sync::Mutex::new(Vec::<(usize, Video)>::new());
+    let workers = 8.min(channels.len());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let account = account.clone();
+            let next = &next;
+            let results = &results;
+            scope.spawn(move || {
+                let mut local = Vec::new();
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(channel) = channels.get(i) else { break };
+                    let mut found = Vec::new();
+                    if account
+                        .channel_videos(channel, crate::backend::account::ChannelTab::Live, 10, &mut |v| {
+                            if v.live {
+                                found.push(v);
+                            }
+                        })
+                        .is_ok()
+                    {
+                        local.extend(found.into_iter().map(|v| (i, v)));
+                    }
+                }
+                if !local.is_empty() {
+                    results.lock().unwrap_or_else(|e| e.into_inner()).extend(local);
+                }
+            });
+        }
+    });
+    let mut results = results.into_inner().unwrap_or_else(|e| e.into_inner());
+    // Keep subscription order; within a channel, the most-watched stream first.
+    results.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.views.unwrap_or(0).cmp(&a.1.views.unwrap_or(0))));
+    let mut seen = std::collections::HashSet::new();
+    for (_, v) in results {
+        if seen.insert(v.id.clone()) {
+            on(v);
+        }
+    }
+    Ok(())
+}
+
 /// The login-gated path works: one entry from the subscriptions feed. Used by the
 /// Connect panel's check, so it must fail loudly when the cookies are not accepted.
 /// The one yt-dlp run that passes them: `stream` leaves them out on purpose (signed-in

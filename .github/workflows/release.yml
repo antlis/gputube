@@ -94,8 +94,9 @@ jobs:
 
   appimage:
     # Turns the release binary into an AppImage (packaging/appimage/build.sh): the libraries it
-    # links against and libmpv (the player runs inside the app), plus yt-dlp and deno as fallbacks. A tag attaches it
-    # to the release; "Run workflow" only uploads it as a workflow artifact.
+    # links against and a minimal libmpv (the player runs inside the app). yt-dlp and deno are not
+    # bundled; the app looks for them on PATH. A tag attaches it to the release; "Run workflow" only
+    # uploads it as a workflow artifact.
     needs: linux-x86_64
     # Build on Ubuntu 22.04 (glibc 2.35) so bundled libraries are compatible with older LTS
     # systems; the binary itself is also built on 22.04 in the linux-x86_64 job.
@@ -120,11 +121,92 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libfuse2 file patchelf unzip desktop-file-utils zsync \
+            libfuse2 file patchelf desktop-file-utils zsync \
             libasound2 libfontconfig1 libfreetype6 libwayland-client0 libxkbcommon0 \
-            libxkbcommon-x11-0 libx11-xcb1 libxcb1 libssl1.1 libzstd1 libmpv1 \
+            libxkbcommon-x11-0 libx11-xcb1 libxcb1 libssl1.1 libzstd1 \
             libgtk-3-0 libwebkit2gtk-4.1-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
             gstreamer1.0-plugins-bad gstreamer1.0-libav
+
+      # Build a small libmpv/FFmpeg instead of bundling the distro's much larger dependency
+      # closure (the distro package pulls in ICU, lapack, rsvg, speech voices, etc.).
+      - name: Build minimal libmpv for the AppImage
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential git curl ca-certificates xz-utils \
+            pkg-config cmake ninja-build nasm python3-pip python3-jinja2 file \
+            libssl-dev libass-dev libpulse-dev libasound2-dev libva-dev libvdpau-dev \
+            libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev \
+            libx11-dev libxext-dev libxrender-dev libxpresent-dev libxss-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libdrm-dev libgbm-dev \
+            libfontconfig-dev libfreetype-dev
+          sudo pip3 install meson
+
+          cd "$RUNNER_TEMP"
+          curl -sSLO https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
+          curl -sSLo mpv-0.42.0.tar.gz https://github.com/mpv-player/mpv/archive/refs/tags/v0.42.0.tar.gz
+          cat > SHA256SUMS <<'EOF'
+          1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433  ffmpeg-9.1.tar.xz
+          bcfebbfa2b65a6d88dc97ea18117831072373e38b5785a2afb874ed4df5070dd  mpv-0.42.0.tar.gz
+          EOF
+          sha256sum -c SHA256SUMS
+
+          # NVDEC/CUVID headers let the bundled libmpv keep hardware decoding on NVIDIA GPUs;
+          # the driver on the user's machine still provides the libraries.
+          git clone -q --depth 1 --branch n12.2.72.0 https://github.com/FFmpeg/nv-codec-headers.git
+          sudo make -C nv-codec-headers install PREFIX=/usr/local
+
+          export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig
+
+          # Ubuntu 22.04's libdav1d is too old for FFmpeg 9.1.
+          git clone -q --depth 1 --branch 1.5.1 https://code.videolan.org/videolan/dav1d.git
+          meson setup dav1d/build dav1d --buildtype release -Dprefix=/usr/local -Dlibdir=lib \
+            -Denable_tools=false -Denable_tests=false -Denable_examples=false
+          ninja -C dav1d/build
+          sudo ninja -C dav1d/build install
+          sudo ldconfig
+
+          tar -xJf ffmpeg-9.1.tar.xz
+          cd ffmpeg-9.1
+          ./configure --prefix=/usr/local --libdir=/usr/local/lib \
+            --enable-shared --disable-static --disable-programs --disable-doc --disable-debug \
+            --enable-gpl --enable-version3 --enable-openssl --enable-libdav1d
+          make -j"$(nproc)"
+          sudo make install
+          sudo ldconfig
+          cd ..
+
+          # The OpenGL renderer needs libplacebo's glad submodule (the GitHub tarball has no submodules).
+          git clone -q --depth 1 --branch v7.387.0 --recurse-submodules --shallow-submodules \
+            https://github.com/haasn/libplacebo.git
+          cd libplacebo
+          meson setup build --buildtype release -Dprefix=/usr/local -Dlibdir=lib \
+            -Dvulkan=disabled -Dopengl=enabled -Ddemos=false -Dtests=false
+          ninja -C build
+          sudo ninja -C build install
+          sudo ldconfig
+          cd ..
+
+          # OpenGL/EGL stay enabled: the app embeds libmpv on X11 (x11egl) and draws with the
+          # OpenGL render API under Wayland. mpv's own Wayland backend is disabled because mpv
+          # 0.42 needs Wayland 1.23 while Ubuntu 22.04 has 1.20; the app provides the EGL/OpenGL
+          # context for its Wayland surface, so libmpv only needs plain GL there.
+          # Lua/JS/manpages/libarchive are not needed.
+          tar -xzf mpv-0.42.0.tar.gz
+          cd mpv-0.42.0
+          meson setup build --buildtype release -Dprefix=/usr/local -Dlibdir=lib \
+            -Dlibmpv=true -Dcplayer=false -Dvulkan=disabled \
+            -Dlua=disabled -Djavascript=disabled \
+            -Dmanpage-build=disabled -Dhtml-build=disabled \
+            -Dlibarchive=disabled -Duchardet=disabled \
+            -Dgl=enabled -Degl=enabled -Dplain-gl=enabled \
+            -Degl-x11=enabled -Dx11=enabled \
+            -Dwayland=disabled -Degl-wayland=disabled
+          ninja -C build
+          sudo ninja -C build install
+          sudo ldconfig
+          ls -l /usr/local/lib/libmpv.so.2
+          echo "GPUTUBE_APPIMAGE_LIBMPV=/usr/local/lib/libmpv.so.2" >> "$GITHUB_ENV"
 
       - name: Build mpv AppImage
         run: packaging/appimage/build.sh "dl/${{ needs.linux-x86_64.outputs.appimage_archive }}" mpv
@@ -143,7 +225,7 @@ jobs:
             ubuntu:22.04 /check.sh "$(basename "$shaka_app")" --with-shaka
 
       - name: Check both AppImages
-        # No library may be missing (RPATH and the system's), and the bundled tools must run.
+        # No library may be missing (RPATH and the system's), and no helper tools are bundled.
         run: |
           mpv_app=$(ls gputube-[0-9]*-x86_64.AppImage)
           shaka_app=$(ls gputube-shaka-*-x86_64.AppImage)
@@ -152,8 +234,7 @@ jobs:
             "./$appimage" --appimage-extract >/dev/null
             ldd squashfs-root/usr/bin/gputube | grep -i "not found" && exit 1 || true
             ldd squashfs-root/usr/lib/libmpv.so.* | grep -i "not found" && exit 1 || true
-            squashfs-root/usr/helpers/yt-dlp --version
-            squashfs-root/usr/helpers/deno --version | head -1
+            test ! -e squashfs-root/usr/helpers
             test -f "$appimage.zsync"
             if compgen -G "squashfs-root/usr/lib/libwebkit2gtk*" >/dev/null; then
               echo "$appimage unexpectedly bundles WebKitGTK"; exit 1

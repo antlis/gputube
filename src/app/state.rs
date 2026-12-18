@@ -62,6 +62,14 @@ pub(crate) enum Load<T> {
     Failed(String),
 }
 
+/// A video waiting for a prefetch worker; lower priority numbers run first.
+#[derive(Clone, Debug)]
+pub(crate) struct PrefetchJob {
+    pub(crate) priority: u8,
+    pub(crate) id: String,
+    pub(crate) format: String,
+}
+
 impl<T> Load<T> {
     pub(crate) fn items(&self) -> &[T] {
         match self {

@@ -1125,7 +1125,7 @@ impl GpuTube {
                 );
             let body = if self.subs_live {
                 let live = self.live_videos(true);
-                match self.placeholder(&self.feed, "No live streams right now.", Rows::Videos) {
+                match self.placeholder(&self.live, "No live streams right now.", Rows::Videos) {
                     Some(p) => p,
                     None if live.is_empty() && !self.live_videos(false).is_empty() => self.status("No matches."),
                     None if live.is_empty() => self.status("No live streams right now."),

@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Builds an AppImage from a release archive the workflow already made (the same binary, built
-# on Ubuntu 22.04, glibc 2.35), with the libraries of the machine this runs on (Ubuntu 24.04, so
-# glibc 2.39 is needed to run it):
+# on Ubuntu 22.04, glibc 2.35), with the libraries of the machine this runs on (the CI job also
+# builds a minimal libmpv there and passes it in GPUTUBE_APPIMAGE_LIBMPV):
 #
 #   packaging/appimage/build.sh gputube-X.Y.Z-x86_64-linux.tar.gz [mpv|shaka]
 #
 # mpv builds the mpv-only AppImage. shaka uses the Shaka-enabled binary and relies on the system's
 # WebKitGTK 4.1, GTK 3 and GStreamer libraries (they are excluded from bundling).
 # Writes gputube[-shaka]-X.Y.Z-x86_64.AppImage and its .sha256 into the current directory.
-# Needs curl, unzip, file, patchelf and libfuse2 (or FUSE-less: the tools run extracted), and
-# the libraries the binary links against, and libmpv2, installed, because linuxdeploy copies them from here.
+# Needs curl, file, patchelf and libfuse2 (or FUSE-less: the tools run extracted), and the libraries
+# the binary links against, installed, because linuxdeploy copies them from here. libmpv is taken
+# from GPUTUBE_APPIMAGE_LIBMPV when set (the CI job builds a minimal one), else from ldconfig.
+# yt-dlp and deno are not bundled: the app finds them on PATH (or they are installed separately).
 set -euo pipefail
 
 archive=$(readlink -f "${1:?usage: build.sh RELEASE_ARCHIVE.tar.gz [mpv|shaka]}")
@@ -40,25 +42,17 @@ get() {
 get https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage linuxdeploy
 get https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage appimagetool
 
-# Fallback copies of what the app runs besides mpv. They sit at the end of PATH (see AppRun), so
-# a yt-dlp or deno you installed yourself is used instead.
-mkdir helpers
-base=https://github.com/yt-dlp/yt-dlp/releases/latest/download
-curl -fsSL --retry 3 -o helpers/yt-dlp "$base/yt-dlp_linux"
-curl -fsSL --retry 3 "$base/SHA2-256SUMS" | grep ' yt-dlp_linux$' | sed 's/yt-dlp_linux/helpers\/yt-dlp/' | sha256sum -c -
-base=https://github.com/denoland/deno/releases/latest/download
-curl -fsSL --retry 3 -o deno.zip "$base/deno-x86_64-unknown-linux-gnu.zip"
-echo "$(curl -fsSL --retry 3 "$base/deno-x86_64-unknown-linux-gnu.zip.sha256sum" | awk '{print $1}')  deno.zip" | sha256sum -c -
-unzip -q deno.zip -d helpers
-chmod +x helpers/yt-dlp helpers/deno
-
 # AppDir: the binary with the libraries it links against, found through its RUNPATH. Not bundled:
 # glibc, the GPU and the Vulkan loader (they come from the system), and libxkbcommon, whose
 # compose tables are the system's: a bundled older copy prints errors about newer ones.
 # libmpv is what plays the video (the app loads it at run time, so linuxdeploy has to be told); its
 # own libraries (ffmpeg, libass, ...) come along.
-libmpv=$(ldconfig -p | awk '/libmpv\.so\.[0-9]+ / { print $NF; exit }')
-[ -n "$libmpv" ] || { echo "libmpv is not installed here (apt install libmpv2)" >&2; exit 1; }
+libmpv=${GPUTUBE_APPIMAGE_LIBMPV:-}
+if [ -z "$libmpv" ]; then
+  # No `exit` in awk: with pipefail, ldconfig gets SIGPIPE on a long list and aborts the script.
+  libmpv=$(ldconfig -p | awk '/libmpv\.so\.[0-9]+ / && !found { print $NF; found = 1 }')
+fi
+[ -n "$libmpv" ] || { echo "libmpv is not installed here (apt install libmpv2 or set GPUTUBE_APPIMAGE_LIBMPV)" >&2; exit 1; }
 excludes=(libxkbcommon* libgtk-3* libgdk-3* libwebkit2gtk* libjavascriptcoregtk* libsoup-3* libgst*)
 if [ "$mode" = shaka ]; then
   excludes+=(libglib-2* libgobject-2* libgio-2* libgmodule-2* libgdk_pixbuf* libatk* libpango* \
@@ -80,7 +74,7 @@ extra() {
   local name=$1 path
   [ -e "AppDir/usr/lib/$name" ] && return 0
   [[ $name =~ $host_only ]] && return 0
-  path=$(ldconfig -p | awk -v n="$name" '$1 == n && /x86-64/ { print $NF; exit }')
+  path=$(ldconfig -p | awk -v n="$name" '$1 == n && /x86-64/ && !found { print $NF; found = 1 }')
   [ -n "$path" ] || { echo "cannot find $name here" >&2; exit 1; }
   cp -L "$path" "AppDir/usr/lib/$name"
   # The copy finds its own libraries next to it, as the ones linuxdeploy deployed do.
@@ -88,16 +82,14 @@ extra() {
   ldd "$path" | awk '/=> \//{ print $1 }' | while read -r dep; do extra "$dep"; done
 }
 if [ "$mode" = mpv ]; then
-  for name in libharfbuzz.so.0 libfribidi.so.0 libusb-1.0.so.0 libjack.so.0 libxkbcommon-x11.so.0 libxkbcommon.so.0; do extra "$name"; done
+  for name in libharfbuzz.so.0 libfribidi.so.0 libxkbcommon-x11.so.0 libxkbcommon.so.0; do extra "$name"; done
 else
   # System WebKitGTK/GTK bring these on a machine that can run the Shaka AppImage; keep only
-  # the non-GTK extras libmpv asks for.
-  for name in libusb-1.0.so.0 libjack.so.0 libxkbcommon-x11.so.0 libxkbcommon.so.0; do extra "$name"; done
+  # the extras the app and libmpv need.
+  for name in libxkbcommon-x11.so.0 libxkbcommon.so.0; do extra "$name"; done
 fi
 
 # Shaka/WebKitGTK is never bundled: the shaka variant uses the system libraries.
-mkdir -p AppDir/usr/helpers
-cp helpers/yt-dlp helpers/deno AppDir/usr/helpers/
 cp "$dir/LICENSE" AppDir/usr/share/doc-LICENSE 2>/dev/null || true
 
 name="$prefix-$version-x86_64.AppImage"

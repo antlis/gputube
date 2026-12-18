@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-pub(crate) use super::mpv::{format, play_separate, sponsorblock_script};
+pub(crate) use super::mpv::{format, format_at, play_separate, sponsorblock_script};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {

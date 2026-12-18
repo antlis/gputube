@@ -1,24 +1,26 @@
 # The AppImage, libmpv, and replacing mpv or yt-dlp
 
-State on 2026-10-28. Items marked *untested* have not run on a real machine yet.
+State on 2026-12-18. Items marked *untested* have not run on a real machine yet.
 
 ## What the AppImage is
 
 Built by `packaging/appimage/build.sh` in the release workflow (`appimage` job) from the release
-binary on Ubuntu 22.04 (glibc 2.35); the AppImage itself is assembled on Ubuntu 24.04 (see
-*Wayland crash* below), so it needs glibc 2.39. It bundles the libraries the binary links against, `yt-dlp`
-and `deno` as fallbacks, and `libmpv` with its own libraries (checked in a clean container, see below). `AppRun` puts
-the bundled helpers last on `PATH`, so a yt-dlp or deno of your own wins.
+binary on Ubuntu 22.04 (glibc 2.35 with a minimal FFmpeg/libplacebo/libmpv built from source in
+the job), so the AppImage needs glibc 2.35. It bundles the libraries the binary links against and
+`libmpv` with its own libraries (checked in a clean container, see below). It does not bundle
+`yt-dlp` or `deno`: they are looked up on `PATH`; ordinary playback works without `yt-dlp` through
+the direct InnerTube lookup, and the remaining features fall back to `yt-dlp`/`deno` when
+installed. This keeps the AppImage small (the distro `libmpv` dependency closure alone was ~200 MB
+uncompressed and pulled in ICU, lapack, rsvg and speech voices).
 
 ## yt-dlp stays current (`backend/ytdlp_update.rs`)
 
 A bundled yt-dlp is frozen at release day, and YouTube breaks old versions within weeks. The
-AppImage is read-only, so when no yt-dlp of the user's is on `PATH` the app copies the bundled one
-to `~/.local/share/unbloatedtube/bin/` and runs its own `yt-dlp -U` on it at most once a day.
-`AppRun` puts that folder on `PATH` between the user's and the bundled one. It only starts in an
-AppImage (`AppRun` sets `UNBLOATED_BUNDLED_YTDLP`). Unit tests cover the copy-once and
-update-once-a-day logic with a fake script. *Untested:* the real `yt-dlp_linux -U` from a copied
-location.
+Windows installer is writable only through the user's data folder, so when no yt-dlp of the user's
+is on `PATH` the app copies the bundled one to `%APPDATA%\gputube\bin\` and runs its own
+`yt-dlp -U` on it at most once a day. The AppImage no longer bundles yt-dlp, so this path is only
+used on Windows (or by a package that sets `GPUTUBE_BUNDLED_YTDLP`). Unit tests cover the copy-once
+and update-once-a-day logic with a fake script.
 
 ## mpv: libmpv inside the app on X11 as well
 
@@ -62,6 +64,8 @@ Mesa's software Vulkan driver; script: `packaging/appimage/check-clean.sh` for t
 - **Test quirk:** a NixOS host with `binfmt_misc` for AppImages can't run one inside a container
   (the handler is missing there, so exec fails with "No such file or directory"); blanking the three
   marker bytes at offset 8 in a copy makes it run.
+- *The AppImage now uses a minimal libmpv/FFmpeg built from source and no bundled `yt-dlp`/`deno`;
+  the historical measurements above describe the earlier distro-libmpv bundle.*
 
 ### Why the in-process X11 path could not be tested on the dev machine
 

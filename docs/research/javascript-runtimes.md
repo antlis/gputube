@@ -21,7 +21,7 @@ yt-dlp still lists formats, with a warning that the challenges are unsolved.
 
 With yt-dlp's cache on (a cold run, then three other videos) the numbers did not change: the cache
 saves the player download, not the per-video solving. The `qjs` binary is 160 KB; deno is about
-100 MB, which is most of the AppImage's size.
+100 MB (it was most of the old AppImage's size; the AppImage no longer bundles deno).
 
 ## Things that misled the first attempt
 

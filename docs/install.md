@@ -3,13 +3,14 @@
 Ways to get the app, what each one needs, and where it keeps its files.
 
 Built for Linux, on X11 and on Wayland (see *Wayland* below), and for Windows x86_64 (see *Windows*
-below); macOS is not supported (see [TODO](roadmap.md)). The Windows installer, the portable
-zip and the AppImage carry everything they need; the plain Linux release archive expects `mpv`,
-`yt-dlp` and `deno` on `PATH`, plus GTK 3 and WebKitGTK 4.1 libraries (`libgtk-3-0`,
-`libwebkit2gtk-4.1-0` on Debian/Ubuntu), because the release archive is built with the optional
-Shaka/SABR feature. Linux builds without that feature (plain `cargo build`, Nix's default package
-and the AppImage) do not link GTK or WebKitGTK. `deno` is yt-dlp's JavaScript runtime. At startup
-the app checks for these programs and shows a banner if one is missing (`deno` is optional).
+below); macOS is not supported (see [TODO](roadmap.md)). The Windows installer and portable zip
+carry everything they need; the AppImage carries libmpv and expects `yt-dlp`/`deno` on `PATH` when
+you need the features that use them; the plain Linux release archive expects `mpv`, `yt-dlp` and
+`deno` on `PATH`, plus GTK 3 and WebKitGTK 4.1 libraries (`libgtk-3-0`, `libwebkit2gtk-4.1-0` on
+Debian/Ubuntu), because the release archive is built with the optional Shaka/SABR feature. Linux
+builds without that feature (plain `cargo build`, Nix's default package and the AppImage) do not
+link GTK or WebKitGTK. `deno` is yt-dlp's JavaScript runtime. At startup the app checks for these
+programs and shows a banner if one is missing (`deno` is optional).
 
 The experimental Shaka/SABR backend (Settings → Player → Player backend) is an optional Cargo
 feature called `shaka`; it is not compiled into plain `cargo build`/`cargo run` or the AppImage.
@@ -104,18 +105,16 @@ chmod +x gputube-*-x86_64.AppImage
   `-good`, `-bad`, `gstreamer1.0-libav` on Debian/Ubuntu) and X11/XWayland, just like a
   Shaka-enabled source build. On a host without those packages it will not start.
 
-Both carry `yt-dlp` and `deno` as a fallback: they look for those on your `PATH` first, so a
-yt-dlp you keep up to date wins over the bundled one. Without a yt-dlp of your own, the app copies
-the bundled one to `~/.local/share/gputube/bin/` and updates that copy itself (`yt-dlp -U`,
-at most once a day, in the background; it only stays as old as the release if you are offline),
-because YouTube breaks old versions within weeks. They carry `libmpv` (with the libraries it needs)
-as the player, so nothing else has to be installed for mpv playback. What neither carries:
-`libxkbcommon` and `libxkbcommon-x11` (any desktop with X11 has them), the Vulkan loader and a GPU
-driver, and glibc, so they need a distro with glibc 2.39 or newer (Ubuntu 24.04, Debian 13,
-Fedora 40, current Arch; the prebuilt archive above needs only 2.35, because the AppImage carries
-libmpv from Ubuntu 24.04). The files are large because of the bundled libmpv with ffmpeg, yt-dlp
-and deno. On distros without FUSE 2, run them with `--appimage-extract-and-run`. Not on NixOS: use
-the flake.
+Both carry a minimal `libmpv` built from source (with its FFmpeg libraries) as the player, so
+nothing else has to be installed for mpv playback. They do **not** bundle `yt-dlp` or `deno`;
+ordinary videos still play through the app's direct InnerTube lookup, and captions, comments,
+downloads, account sign-in and fallback lookups use `yt-dlp` (and `deno` for YouTube's JavaScript
+challenges) from your `PATH` when they are installed. What neither carries: `libxkbcommon` and
+`libxkbcommon-x11` (any desktop with X11 has them), EGL/OpenGL (`libegl1`, `libgl1`), the Vulkan
+loader and a GPU driver, and glibc, so they need glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+,
+Fedora, current Arch). This keeps them
+small; install `yt-dlp` (and `deno`) to enable the features that need them. On distros without
+FUSE 2, run them with `--appimage-extract-and-run`. Not on NixOS: use the flake.
 
 ## NixOS
 

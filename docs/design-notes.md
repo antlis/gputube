@@ -63,7 +63,7 @@ The layers, every module, how the app is put together and where new code goes ar
   When the installed yt-dlp is a Python script (Nix, pip, pipx, most distro packages) the app
   starts one Python process that has yt-dlp loaded (`src/ytdl_helper.py`) and forks it for each
   request, handing it the caller's stdout and stderr, so a request starts in milliseconds. The
-  helper ends with the app. With the standalone yt-dlp binary (or the AppImage's copy) there is
+  helper ends with the app. With the standalone yt-dlp binary (or Windows' bundled copy) there is
   nothing to load, and every request starts yt-dlp as before.
   The helper also keeps YouTube's player script and deno's preprocessing of it on disk (in
   yt-dlp's cache folder, per player version, two weeks), which every lookup otherwise downloads

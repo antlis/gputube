@@ -94,6 +94,9 @@ pub(crate) struct GpuTube {
     pub(crate) comments_limit: usize,
     /// Latest uploads across subscriptions, for the "New uploads" row and per-channel counts.
     pub(crate) feed: Load<Video>,
+    /// Streams live now across all subscribed channels (Subscriptions → Live).
+    pub(crate) live: Load<Video>,
+    pub(crate) live_at: Option<Instant>,
     /// The logged-out home: a random anonymous mix (see `yt::anonymous`).
     pub(crate) anon: Load<Video>,
     pub(crate) seen: Seen,
@@ -264,8 +267,9 @@ pub(crate) struct GpuTube {
     pub(crate) nav: Vec<Video>,
     pub(crate) nav_pos: Option<usize>,
     pub(crate) nav_moving: bool,
-    pub(crate) prefetched: HashMap<String, Instant>,
+    pub(crate) prefetched: HashMap<(String, String), Instant>,
     pub(crate) prefetching: usize,
+    pub(crate) prefetch_queue: Vec<PrefetchJob>,
     /// Videos or Shorts list of the History tab.
     pub(crate) history_view: ChannelView,
     /// Start time of a pasted link, taken by the next `start`.
@@ -353,6 +357,7 @@ impl GpuTube {
         if let Err(e) = apply_network(&settings) {
             eprintln!("gputube: {e}");
         }
+        crate::backend::stream::warm();
         let cfg = Arc::new(Config::load());
         let volume = settings.volume;
         let backend = BackendKind::from_settings(&settings);
@@ -449,6 +454,8 @@ impl GpuTube {
             comments_for: None,
             comments_limit: COMMENTS_PAGE,
             feed: Load::Idle,
+            live: Load::Idle,
+            live_at: None,
             anon: Load::Idle,
             seen: Seen::load(),
             query: String::new(),
@@ -543,6 +550,7 @@ impl GpuTube {
             nav_moving: false,
             prefetched: HashMap::new(),
             prefetching: 0,
+            prefetch_queue: Vec::new(),
             history_view: ChannelView::Videos,
             link_start: None,
             subs_wanted: None,

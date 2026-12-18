@@ -17,6 +17,7 @@ pub(crate) mod proxy;
 pub(crate) mod shaka;
 pub(crate) mod store;
 pub(crate) mod storyboard;
+pub(crate) mod stream;
 pub(crate) mod thumbs;
 pub(crate) mod tools;
 pub(crate) mod yt;

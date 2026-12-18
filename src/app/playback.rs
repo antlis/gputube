@@ -135,28 +135,65 @@ impl GpuTube {
         }
         // What Next would play, so it starts at once.
         if let Some(next) = self.next_video() {
-            self.prefetch(&next.id, cx);
+            self.prefetch_with(&next.id, 1, cx);
         }
         cx.notify();
     }
 
     /// Resolve a video in the background so playing it starts sooner (see backend/prefetch.rs).
     pub(crate) fn prefetch(&mut self, id: &str, cx: &mut Context<Self>) {
-        let recent = |t: &Instant| t.elapsed() < prefetch::TTL - Duration::from_secs(600);
-        if !self.settings.prefetch || self.current.as_ref().is_some_and(|c| c.id == id) || self.prefetching >= 2 || self.prefetched.get(id).is_some_and(recent) {
+        self.prefetch_with(id, 2, cx);
+    }
+
+    /// Queue a lookup; lower priorities run first (1: next/hovered, 2: other, 3: list warming).
+    pub(crate) fn prefetch_with(&mut self, id: &str, priority: u8, cx: &mut Context<Self>) {
+        if !self.settings.prefetch || self.current.as_ref().is_some_and(|c| c.id == id) {
             return;
         }
-        self.prefetched.insert(id.to_string(), Instant::now());
-        self.prefetching += 1;
-        let (cfg, format, id) = (self.cfg.clone(), player::format(&self.settings), id.to_string());
-        let task = blocking::unblock(move || prefetch::fetch(&cfg, &id, &format));
-        cx.spawn(async move |this, cx| {
-            // A video whose lookup failed (members only, upcoming, removed…) isn't asked again
-            // until the entry expires: it would fail again, seconds each time, over and over.
-            let _ = task.await;
-            this.update(cx, |this, _| this.prefetching -= 1).ok();
-        })
-        .detach();
+        let format = player::format_at(&self.settings, self.settings.quality_override.get(id).copied());
+        let key = (id.to_string(), format.clone());
+        if self.prefetched.get(&key).is_some_and(|t| t.elapsed() < prefetch::TTL - Duration::from_secs(600)) {
+            return;
+        }
+        if let Some(job) = self.prefetch_queue.iter_mut().find(|j| j.id == id && j.format == format) {
+            job.priority = job.priority.min(priority);
+        } else {
+            self.prefetch_queue.push(PrefetchJob { priority, id: id.to_string(), format });
+            self.prefetch_queue.sort_by_key(|j| j.priority);
+            self.prefetch_queue.truncate(24);
+        }
+        self.pump_prefetch(cx);
+    }
+
+    fn pump_prefetch(&mut self, cx: &mut Context<Self>) {
+        const SLOTS: usize = 4;
+        if !self.settings.prefetch {
+            self.prefetch_queue.clear();
+            return;
+        }
+        while self.prefetching < SLOTS {
+            let Some(index) = (0..self.prefetch_queue.len()).min_by_key(|&i| (self.prefetch_queue[i].priority, i)) else { break };
+            let job = self.prefetch_queue.remove(index);
+            let key = (job.id.clone(), job.format.clone());
+            if self.prefetched.get(&key).is_some_and(|t| t.elapsed() < prefetch::TTL - Duration::from_secs(600)) {
+                continue;
+            }
+            self.prefetched.insert(key, Instant::now());
+            self.prefetching += 1;
+            let (cfg, id, format) = (self.cfg.clone(), job.id, job.format);
+            let task = blocking::unblock(move || prefetch::fetch(&cfg, &id, &format));
+            cx.spawn(async move |this, cx| {
+                // A video whose lookup failed (members only, upcoming, removed…) isn't asked
+                // again until the entry expires: it would fail again, seconds each time.
+                let _ = task.await;
+                this.update(cx, |this, cx| {
+                    this.prefetching = this.prefetching.saturating_sub(1);
+                    this.pump_prefetch(cx);
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
     /// The pointer entered or left a video row: resolve it once it has rested there a moment.
@@ -173,7 +210,7 @@ impl GpuTube {
             cx.background_executor().timer(Duration::from_millis(150)).await;
             this.update(cx, |this, cx| {
                 if this.hover_video.as_deref() == Some(id.as_str()) {
-                    this.prefetch(&id, cx);
+                    this.prefetch_with(&id, 1, cx);
                 }
             })
             .ok();
@@ -187,9 +224,10 @@ impl GpuTube {
             return;
         }
         let mut ids: Vec<String> = self.up_next.first().map(|v| v.id.clone()).into_iter().collect();
-        ids.extend(self.left_items().into_iter().filter_map(|i| if let Item::Video(v, _) = i { Some(v.id) } else { None }).take(3));
+        // Leave a worker slot free for a hovered/next row to start at once.
+        ids.extend(self.left_items().into_iter().filter_map(|i| if let Item::Video(v, _) = i { Some(v.id) } else { None }).take(2));
         for id in ids {
-            self.prefetch(&id, cx);
+            self.prefetch_with(&id, 3, cx);
         }
     }
 
@@ -202,7 +240,7 @@ impl GpuTube {
                 if this.vim_cursor == cursor && this.settings.vim {
                     if let Some(Item::Video(v, _)) = this.left_items().get(cursor) {
                         let id = v.id.clone();
-                        this.prefetch(&id, cx);
+                        this.prefetch_with(&id, 1, cx);
                     }
                 }
             })

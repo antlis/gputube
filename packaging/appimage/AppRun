@@ -1,12 +1,10 @@
 #!/bin/sh
-# Starts the app inside the AppImage. The programs it runs (mpv, yt-dlp, deno) are looked up on
-# PATH: yours come first, then the yt-dlp the app keeps updated in its data folder (it copies the
-# bundled one there, see backend/ytdlp_update.rs), then the copies bundled here (yt-dlp, deno) as a
-# last fallback. The player is the bundled libmpv (the app loads it from GPUTUBE_LIBMPV, under X11
-# and Wayland alike), so mpv itself needs no installing. The libraries are found through the binary's own RPATH, not
-# LD_LIBRARY_PATH, so they don't leak into the mpv and yt-dlp it starts.
+# Starts the app inside the AppImage. yt-dlp and deno are looked up on PATH (not bundled); yt-dlp
+# copies the app keeps in the data folder are still found there. The player is the bundled libmpv
+# (the app loads it from GPUTUBE_LIBMPV, under X11 and Wayland alike), so mpv itself needs no
+# installing. The libraries are found through the binary's own RPATH, not LD_LIBRARY_PATH, so they
+# don't leak into the yt-dlp or deno it starts.
 HERE="$(dirname "$(readlink -f "$0")")"
-export PATH="$PATH:${XDG_DATA_HOME:-$HOME/.local/share}/gputube/bin:$HERE/usr/helpers"
-export GPUTUBE_BUNDLED_YTDLP="$HERE/usr/helpers/yt-dlp"
+export PATH="$PATH:${XDG_DATA_HOME:-$HOME/.local/share}/gputube/bin"
 for lib in "$HERE"/usr/lib/libmpv.so.*; do export GPUTUBE_LIBMPV="$lib"; done
 exec "$HERE/usr/bin/gputube" "$@"

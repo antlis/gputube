@@ -1,7 +1,7 @@
 //! Where the programs the app runs come from. On Windows the installer puts them in `runtime/`
-//! next to the exe; on Linux AppRun puts the AppImage's fallbacks on `PATH`. Reading `PATH` and
-//! `current_exe()` is enough: launching each tool to ask its version would make a slow `yt-dlp`
-//! hold up the window.
+//! next to the exe; on Linux the AppImage no longer bundles them, so they are found on `PATH`
+//! (Nix/AUR packages put them there too). Reading `PATH` and `current_exe()` is enough: launching
+//! each tool to ask its version would make a slow `yt-dlp` hold up the window.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -34,8 +34,8 @@ fn app_dir() -> Option<PathBuf> {
     std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
 }
 
-/// A program shipped in `runtime/<name>/` beside the app. On Linux only the AppImage's yt-dlp is
-/// named explicitly, by AppRun; the rest are found through `PATH`.
+/// A program shipped in `runtime/<name>/` beside the app. On Linux a package that ships a yt-dlp
+/// can name it with `GPUTUBE_BUNDLED_YTDLP`; the rest are found through `PATH`.
 fn bundled(name: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     {
@@ -150,7 +150,7 @@ pub(crate) fn mpv() -> Command {
 }
 
 /// Lines to show at startup, empty when everything needed is there. An installed copy counts as
-/// found on every platform; on Linux the AppImage's copies are on `PATH` via AppRun.
+/// found on every platform.
 pub(crate) fn missing() -> Vec<String> {
     let mut out = Vec::new();
     if resolve("yt-dlp").is_none() {

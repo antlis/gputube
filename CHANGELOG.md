@@ -4,6 +4,16 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## Unreleased
+
+### Added
+- Subscriptions → Live now asks every subscribed channel's own Live tab for streams that are live right now, instead of only filtering the recent uploads feed, so subscribed channels that are live outside the feed slice appear (and shows the channel name and viewer count properly on live rows).
+
+### Changed
+- The AppImage is much smaller: it bundles a minimal libmpv/FFmpeg built from source in CI instead of copying the distro `libmpv` dependency closure (which pulled in ICU, lapack, rsvg, speech voices and other unused libraries), and it no longer bundles `yt-dlp` or `deno`. The app uses `yt-dlp`/`deno` from `PATH` when installed; ordinary playback still works without `yt-dlp` through the direct InnerTube lookup.
+- Faster playback start with the mpv backend: ordinary videos are resolved directly through YouTube's InnerTube player API (visionOS client) instead of starting yt-dlp (live/unusual videos still fall back to yt-dlp). Prefetched answers now include storyboards and chapters.
+- Prefetch scheduling is priority-based (next/hovered rows before list warming), has a worker slot left free for a hovered row, and keys its completed lookups by video quality/format so changing quality does not block a new lookup.
+
 ## 0.53.32 - 2026-12-18
 
 ### Fixed

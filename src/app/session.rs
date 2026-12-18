@@ -328,6 +328,8 @@ impl GpuTube {
         account::forget();
         clear_failed(&mut self.subs.groups);
         clear_failed(&mut self.feed);
+        clear_failed(&mut self.live);
+        self.live_at = None;
         clear_failed(&mut self.yt_history);
         clear_failed(&mut self.playlists.groups);
         clear_failed(&mut self.recs);
@@ -514,7 +516,7 @@ impl GpuTube {
         Auth::clear();
         self.reload_auth(cx);
         // Account fetches still running must not land in the slots cleared below.
-        for key in ["subs", "feed", "history", "playlists", "recs"] {
+        for key in ["subs", "subs.live", "feed", "history", "playlists", "recs"] {
             *self.generations.entry(key).or_insert(0) += 1;
         }
         // Account lists are dropped from memory (the disk caches return with the next
@@ -526,6 +528,8 @@ impl GpuTube {
         self.yt_history = Load::Idle;
         self.recs = Load::Idle;
         self.feed = Load::Idle;
+        self.live = Load::Idle;
+        self.live_at = None;
         self.watch_later = Load::Idle;
         // No open channels behind the tabs that just disappeared.
         self.subs.open = None;

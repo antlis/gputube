@@ -129,6 +129,9 @@ impl GpuTube {
                 if let Load::Ready(g) = &mut self.subs.groups {
                     g.sort_by_key(|g| g.title.to_lowercase());
                 }
+                if self.subs_live {
+                    self.load_live(cx);
+                }
             }
             "history" if self.current.is_none() => self.current = self.yt_history.items().iter().find(|v| !v.short).cloned(),
             // Logged out: a random video waits in the player (not playing), like the last
@@ -175,6 +178,9 @@ impl GpuTube {
                     self.fetch(cx, "subs", |s| &mut s.subs.groups, Some("subs".into()), |cfg, on| yt::subscriptions(cfg, on));
                     if !matches!(self.feed, Load::Loading(_)) {
                         self.fetch(cx, "feed", |s| &mut s.feed, Some("feed".into()), |cfg, on| yt::feed(cfg, on));
+                    }
+                    if self.subs_live {
+                        self.load_live(cx);
                     }
                 }
                 None => {
@@ -553,6 +559,9 @@ impl GpuTube {
         if idle {
             self.load_tab(cx);
         }
+        if tab == Tab::Subscriptions && self.subs_live && self.browser_ref(Tab::Subscriptions).open.is_none() {
+            self.load_live(cx);
+        }
         cx.notify();
     }
 
@@ -568,6 +577,8 @@ impl GpuTube {
                     matches!(b.videos, Load::Loading(_))
                 } else if !self.cfg.has_auth() {
                     matches!(self.anon, Load::Loading(_))
+                } else if tab == Tab::Subscriptions && self.subs_live {
+                    matches!(self.live, Load::Loading(_))
                 } else {
                     matches!(b.groups, Load::Loading(_))
                 }
@@ -597,16 +608,44 @@ impl GpuTube {
         });
     }
 
-    /// The streams that are live now from your subscriptions (the feed's live rows, in the active
-    /// group and not muted); `filtered`: also by the text in the list filter.
+    /// The streams that are live now across all subscriptions (in the active group and not
+    /// muted); `filtered`: also by the text in the list filter.
     pub(crate) fn live_videos(&self, filtered: bool) -> Vec<Video> {
-        self.feed
+        self.live
             .items()
             .iter()
             .filter(|v| v.live && self.in_active_group(v) && !self.is_muted(v))
             .filter(|v| !filtered || self.video_matches(v))
             .cloned()
             .collect()
+    }
+
+    /// Ask each subscribed channel's Live tab for its current streams.
+    pub(crate) fn load_live(&mut self, cx: &mut Context<Self>) {
+        if !self.cfg.has_auth() {
+            self.live = Load::Ready(Vec::new());
+            return;
+        }
+        if matches!(self.live, Load::Loading(_)) {
+            return;
+        }
+        if self.live_at.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) && !matches!(self.live, Load::Failed(_)) {
+            return;
+        }
+        let channels: Vec<String> = self
+            .subs
+            .groups
+            .items()
+            .iter()
+            .filter(|g| g.id != FEED_ID)
+            .map(|g| if g.id.starts_with("UC") { g.id.clone() } else { g.url.clone() })
+            .collect();
+        if channels.is_empty() && !matches!(self.subs.groups, Load::Ready(_)) {
+            // Subscriptions are still on their way; `after_load("subs")` calls back.
+            return;
+        }
+        self.live_at = Some(Instant::now());
+        self.fetch(cx, "subs.live", |s| &mut s.live, None, move |cfg, on| yt::live_subscriptions(cfg, &channels, on));
     }
 
     /// The left column's list in display order (same order the views render).
@@ -705,6 +744,9 @@ impl GpuTube {
         if self.subs_live != live {
             self.subs_live = live;
             self.vim_cursor = 0;
+            if live {
+                self.load_live(cx);
+            }
             cx.notify();
         }
     }

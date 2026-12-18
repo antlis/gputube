@@ -581,8 +581,8 @@ impl Account {
         let name = first["metadata"]["channelMetadataRenderer"]["title"].as_str().map(String::from);
         let url = format!("https://www.youtube.com/channel/{id}");
         let mut named = |mut v: Video| {
-            v.channel = v.channel.or_else(|| name.clone());
-            v.channel_url = v.channel_url.or_else(|| Some(url.clone()));
+            v.channel = name.clone().or(v.channel);
+            v.channel_url = Some(url.clone());
             on(v)
         };
         self.paged(false, "browse", first, limit, collect_videos, |v| &v.id, &mut named)
@@ -957,6 +957,16 @@ fn history_video(v: &Value, day: &str) -> Option<Video> {
     let meta = &v["metadata"]["lockupMetadataViewModel"];
     let parts = &meta["metadata"]["contentMetadataViewModel"]["metadataRows"][0]["metadataParts"];
     let (mut channel_id, mut duration) = (None, None);
+    let (mut channel, mut views) = (None, None);
+    for part in parts.as_array().into_iter().flatten() {
+        let Some(text) = part["text"]["content"].as_str() else { continue };
+        let lower = text.to_ascii_lowercase();
+        if views.is_none() && (lower.ends_with(" views") || lower.ends_with(" view") || lower.ends_with(" watching")) {
+            views = parse_views(text);
+        } else if channel.is_none() {
+            channel = Some(text.to_string());
+        }
+    }
     walk(meta, &mut |key, v| {
         if key == "browseEndpoint" && channel_id.is_none() {
             channel_id = v["browseId"].as_str().map(String::from);
@@ -974,11 +984,11 @@ fn history_video(v: &Value, day: &str) -> Option<Video> {
     });
     Some(Video {
         title: meta["title"]["content"].as_str().unwrap_or(&id).to_string(),
-        channel: parts[0]["text"]["content"].as_str().map(String::from),
+        channel,
         channel_url: channel_id.map(|c| format!("https://www.youtube.com/channel/{c}")),
         duration,
         short: false,
-        views: parts[1]["text"]["content"].as_str().and_then(parse_views),
+        views,
         watched: Some(day.to_string()).filter(|d| !d.is_empty()),
         live,
         id,
@@ -1673,5 +1683,27 @@ mod tests {
         let channels = tv_subscribed_channels(&page);
         assert_eq!(channels.len(), 1);
         assert_eq!(channels[0].id, "UCtab");
+    }
+
+    #[test]
+    fn a_live_lockup_reads_watchers_as_views_not_channel() {
+        let v = json!({
+            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+            "contentId": "Sp_iQpEOm8g",
+            "contentImage": { "thumbnailViewModel": { "overlays": [{ "thumbnailBottomOverlayViewModel": { "badges": [
+                { "thumbnailBadgeViewModel": { "text": "LIVE", "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE" } }
+            ] } }] } },
+            "metadata": { "lockupMetadataViewModel": {
+                "title": { "content": "Live now" },
+                "metadata": { "contentMetadataViewModel": { "metadataRows": [{ "metadataParts": [
+                    { "text": { "content": "42 watching" } }
+                ] }] } }
+            } }
+        });
+        let video = history_video(&v, "").unwrap();
+        assert!(video.live);
+        assert_eq!(video.channel, None);
+        assert_eq!(video.views, Some(42));
+        assert_eq!(video.id, "Sp_iQpEOm8g");
     }
 }

@@ -1,0 +1,579 @@
+//! Fast playback resolution: YouTube's InnerTube player API (visionOS client) answered as a
+//! yt-dlp-shaped JSON document, so mpv's ytdl_hook can play ordinary videos without starting
+//! yt-dlp. Anything unusual (live, unavailable, unexpected format selector, no adaptive tracks)
+//! returns None and the caller falls back to yt-dlp.
+
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const ORIGIN: &str = "https://www.youtube.com";
+const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const VISION_VERSION: &str = "1.02";
+const VISION_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+const WEB_VERSION: &str = "2.20251120.01.00";
+const VISITOR_TTL: Duration = Duration::from_secs(6 * 3600);
+
+/// What the selected yt-dlp format means for a direct lookup. None means the selector is not
+/// one this module knows, so yt-dlp must handle it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Choice {
+    audio_only: bool,
+    max_height: Option<u32>,
+    skip_av1: bool,
+}
+
+fn choice(format: &str) -> Option<Choice> {
+    if format.starts_with("bestaudio") {
+        return Some(Choice { audio_only: true, max_height: None, skip_av1: false });
+    }
+    if !(format.starts_with("bestvideo") || format.starts_with("best[") || format == "best") {
+        return None;
+    }
+    let max_height = ["height<=?", "height<="].iter().find_map(|needle| {
+        let rest = format.split_once(needle)?.1;
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        digits.parse::<u32>().ok().filter(|h| *h > 0)
+    });
+    Some(Choice { audio_only: false, max_height, skip_av1: format.contains("vcodec!^=av01") })
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn visitor_file() -> PathBuf {
+    crate::backend::store::cache_dir().join("visitor.json")
+}
+
+fn read_cached_visitor() -> Option<String> {
+    let text = std::fs::read(visitor_file()).ok()?;
+    let v: Value = serde_json::from_slice(&text).ok()?;
+    let at = v["at"].as_u64()?;
+    let value = v["value"].as_str().filter(|s| !s.is_empty())?.to_string();
+    (now_secs().saturating_sub(at) < VISITOR_TTL.as_secs()).then_some(value)
+}
+
+fn save_visitor(value: &str) {
+    let path = visitor_file();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, serde_json::to_vec(&json!({ "value": value, "at": now_secs() })).unwrap_or_default()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+fn forget_visitor() {
+    static CACHE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let _ = std::fs::remove_file(visitor_file());
+}
+
+/// The anonymous visitor id YouTube's player requests like to carry. Kept in memory and on disk
+/// for six hours: a fresh lookup starts a new visitor, and the player response can be worse.
+fn visitor_data() -> Option<String> {
+    static CACHE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+    if let Some((v, at)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        if at.elapsed() < VISITOR_TTL {
+            return Some(v);
+        }
+    }
+    if let Some(v) = read_cached_visitor() {
+        *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((v.clone(), Instant::now()));
+        return Some(v);
+    }
+    let body = json!({ "context": { "client": { "clientName": "WEB", "clientVersion": WEB_VERSION, "hl": "en", "gl": "US" } } });
+    let r = crate::backend::http::agent()
+        .post("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
+        .set("Origin", ORIGIN)
+        .set("User-Agent", UA)
+        .timeout(Duration::from_secs(8))
+        .send_json(body)
+        .ok()?
+        .into_json::<Value>()
+        .ok()?;
+    let v = r.pointer("/responseContext/visitorData")?.as_str()?.to_string();
+    if v.is_empty() {
+        return None;
+    }
+    save_visitor(&v);
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((v.clone(), Instant::now()));
+    Some(v)
+}
+
+/// Fetch the visitor id now, so the first playback request does not pay for it.
+pub(crate) fn warm() {
+    std::thread::spawn(|| {
+        let _ = visitor_data();
+    });
+}
+
+fn post(endpoint: &str, body: Value, ua: &str, headers: &[(&str, &str)], timeout: Duration) -> Result<Value, String> {
+    let mut req = crate::backend::http::agent()
+        .post(&format!("{ORIGIN}/youtubei/v1/{endpoint}?prettyPrint=false"))
+        .set("Origin", ORIGIN)
+        .set("X-Origin", ORIGIN)
+        .set("User-Agent", ua)
+        .set("Content-Type", "application/json")
+        .timeout(timeout);
+    for (k, v) in headers {
+        req = req.set(k, v);
+    }
+    req.send_json(body).map_err(|e| e.to_string())?.into_json::<Value>().map_err(|e| e.to_string())
+}
+
+fn player(video_id: &str, visitor: &str) -> Result<Value, String> {
+    let mut client = json!({
+        "clientName": "VISIONOS", "clientVersion": VISION_VERSION,
+        "deviceMake": "Apple", "deviceModel": "RealityDevice17,1",
+        "osName": "visionOS", "osVersion": "26.5.23O471",
+        "hl": "en", "gl": "US", "userAgent": VISION_UA,
+    });
+    if !visitor.is_empty() {
+        client["visitorData"] = json!(visitor);
+    }
+    let body = json!({ "videoId": video_id, "contentCheckOk": true, "racyCheckOk": true, "context": { "client": client } });
+    let mut headers = vec![("X-YouTube-Client-Name", "101"), ("X-YouTube-Client-Version", VISION_VERSION)];
+    if !visitor.is_empty() {
+        headers.push(("X-Goog-Visitor-Id", visitor));
+    }
+    post("player", body, VISION_UA, &headers, Duration::from_secs(8))
+}
+
+fn next_page(video_id: &str) -> Result<Value, String> {
+    let body = json!({ "videoId": video_id, "context": { "client": { "clientName": "WEB", "clientVersion": WEB_VERSION, "hl": "en", "gl": "US" } } });
+    post("next", body, UA, &[("X-YouTube-Client-Name", "1"), ("X-YouTube-Client-Version", WEB_VERSION)], Duration::from_millis(2500))
+}
+
+fn playable(r: &Value) -> bool {
+    r["playabilityStatus"]["status"].as_str() == Some("OK")
+        && r.pointer("/videoDetails/isLive").and_then(Value::as_bool) != Some(true)
+        && r.pointer("/streamingData/adaptiveFormats").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+}
+
+/// The player and watch-next responses, fetched together. A stale cached visitor is retried once
+/// with a fresh one before giving up.
+fn responses(video_id: &str) -> (Option<Value>, Option<Value>) {
+    let visitor = visitor_data().unwrap_or_default();
+    let (next_tx, next_rx) = std::sync::mpsc::channel();
+    let next_id = video_id.to_string();
+    std::thread::spawn(move || {
+        let _ = next_tx.send(next_page(&next_id));
+    });
+    let mut player_res = player(video_id, &visitor).ok();
+    // A live stream or a video with no adaptive tracks is answered fine; only a playability
+    // failure (possibly a stale visitor) is worth asking again for. A network failure falls
+    // straight through to yt-dlp rather than paying another timeout.
+    let retry = player_res.as_ref().is_some_and(|r| r["playabilityStatus"]["status"].as_str() != Some("OK"));
+    if retry && !visitor.is_empty() {
+        forget_visitor();
+        if let Some(fresh) = visitor_data() {
+            if fresh != visitor {
+                player_res = player(video_id, &fresh).ok();
+            }
+        }
+    }
+    if !player_res.as_ref().is_some_and(playable) {
+        return (player_res, None);
+    }
+    // Chapters are worth waiting a moment for, but a slow `/next` must not hold up playback.
+    let next_res = next_rx.recv_timeout(Duration::from_millis(1200)).ok().and_then(Result::ok);
+    (player_res, next_res)
+}
+
+#[derive(Clone, Debug)]
+struct Fmt {
+    itag: u64,
+    url: String,
+    mime: String,
+    codecs: String,
+    audio: bool,
+    width: u32,
+    height: u32,
+    fps: f64,
+    bitrate: u64,
+    audio_default: bool,
+    audio_original: bool,
+}
+
+fn num(v: &Value) -> Option<f64> {
+    v.as_f64().or_else(|| v.as_str()?.parse::<f64>().ok())
+}
+
+fn uint(v: &Value) -> u32 {
+    num(v).unwrap_or(0.0).max(0.0) as u32
+}
+
+fn formats(resp: &Value) -> Vec<Fmt> {
+    let Some(arr) = resp.pointer("/streamingData/adaptiveFormats").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for f in arr {
+        let Some(url) = f["url"].as_str().filter(|u| !u.is_empty()) else { continue };
+        let mime = f["mimeType"].as_str().unwrap_or("");
+        let codecs = mime
+            .split_once(';')
+            .map(|(_, c)| c.trim().trim_start_matches("codecs=").trim_matches('"').to_string())
+            .unwrap_or_default();
+        let audio = mime.starts_with("audio");
+        let track = &f["audioTrack"];
+        let display = track["displayName"].as_str().unwrap_or("");
+        let audio_default = track["audioIsDefault"].as_bool().unwrap_or(true);
+        let audio_original = display.to_lowercase().contains("original") || audio_default;
+        out.push(Fmt {
+            itag: f["itag"].as_u64().unwrap_or(0),
+            url: url.to_string(),
+            mime: mime.to_string(),
+            codecs,
+            audio,
+            width: uint(&f["width"]),
+            height: uint(&f["height"]),
+            fps: num(&f["fps"]).unwrap_or(0.0),
+            bitrate: uint(&f["bitrate"]) as u64,
+            audio_default,
+            audio_original,
+        });
+    }
+    out
+}
+
+fn is_av1(f: &Fmt) -> bool {
+    let c = f.codecs.to_ascii_lowercase();
+    c.starts_with("av01") || c.contains("av1.")
+}
+
+fn pick<'a>(fmts: &'a [Fmt], c: Choice) -> Option<(&'a Fmt, Option<&'a Fmt>)> {
+    let audio = fmts
+        .iter()
+        .filter(|f| f.audio && !f.url.is_empty())
+        .max_by_key(|f| (f.audio_original, f.audio_default, f.bitrate));
+    if c.audio_only {
+        return audio.map(|a| (a, None));
+    }
+    let video = fmts
+        .iter()
+        .filter(|f| !f.audio && !f.url.is_empty() && f.width > 0 && f.height > 0)
+        .filter(|f| c.max_height.is_none_or(|h| f.height <= h))
+        .filter(|f| !(c.skip_av1 && is_av1(f)))
+        .max_by(|a, b| a.height.cmp(&b.height).then(a.fps.total_cmp(&b.fps)).then(a.bitrate.cmp(&b.bitrate)))?;
+    audio.map(|a| (video, Some(a)))
+}
+
+fn format_json(f: &Fmt, headers: &Value) -> Value {
+    let ext = if f.mime.contains("mp4") {
+        "mp4"
+    } else if f.mime.contains("webm") {
+        "webm"
+    } else {
+        ""
+    };
+    json!({
+        "format_id": f.itag.to_string(),
+        "url": f.url,
+        "ext": ext,
+        "protocol": "https",
+        "mime_type": f.mime,
+        "width": f.width,
+        "height": f.height,
+        "fps": f.fps,
+        "tbr": f.bitrate as f64 / 1000.0,
+        "vcodec": if f.audio { "none" } else { f.codecs.as_str() },
+        "acodec": if f.audio { f.codecs.as_str() } else { "none" },
+        "http_headers": headers,
+    })
+}
+
+fn text_of(v: &Value) -> Option<String> {
+    if let Some(s) = v.as_str() {
+        return (!s.is_empty()).then(|| s.to_string());
+    }
+    if let Some(s) = v.get("simpleText").and_then(Value::as_str) {
+        return (!s.is_empty()).then(|| s.to_string());
+    }
+    let runs = v.get("runs")?.as_array()?;
+    let s: String = runs.iter().filter_map(|r| r["text"].as_str()).collect();
+    (!s.is_empty()).then_some(s)
+}
+
+fn parse_clock(text: &str) -> Option<f64> {
+    let mut total = 0.0;
+    let mut parts = 0;
+    for part in text.trim().split(':') {
+        let n: f64 = part.trim().parse().ok()?;
+        total = total * 60.0 + n;
+        parts += 1;
+    }
+    (parts > 0 && total.is_finite()).then_some(total)
+}
+
+fn chapter_item(v: &Value) -> Option<(f64, String)> {
+    let r = v.get("chapterRenderer").or_else(|| v.get("macroMarkersListItemRenderer")).unwrap_or(v);
+    let secs = ["timeRangeStartMillis", "startTimeMs", "timeRangeStartMs"]
+        .iter()
+        .find_map(|k| num(&r[*k]))
+        .map(|ms| ms / 1000.0)
+        .or_else(|| text_of(&r["timeDescription"]).and_then(|t| parse_clock(&t)))?;
+    let title = text_of(&r["title"])?;
+    (secs.is_finite() && secs >= 0.0 && !title.trim().is_empty()).then_some((secs, title))
+}
+
+fn collect_chapters(node: &Value, out: &mut Vec<(f64, String)>) {
+    match node {
+        Value::Object(map) => {
+            if let Some(arr) = map.get("chapters").and_then(Value::as_array) {
+                for item in arr {
+                    if let Some(c) = chapter_item(item) {
+                        out.push(c);
+                    }
+                }
+            }
+            for (k, v) in map {
+                if k == "chapters" {
+                    continue;
+                }
+                if k == "chapterRenderer" || k == "macroMarkersListItemRenderer" {
+                    if let Some(c) = chapter_item(v) {
+                        out.push(c);
+                    }
+                }
+                collect_chapters(v, out);
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|v| collect_chapters(v, out)),
+        _ => {}
+    }
+}
+
+fn chapters(next: Option<&Value>, duration: f64) -> Vec<Value> {
+    let mut list = Vec::new();
+    if let Some(n) = next {
+        collect_chapters(n, &mut list);
+    }
+    list.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    list.dedup_by(|a, b| (a.0 - b.0).abs() < 0.01 && a.1 == b.1);
+    let mut out = Vec::new();
+    for (i, (start, title)) in list.iter().enumerate() {
+        if !start.is_finite() || *start < 0.0 || (duration > 0.0 && *start > duration + 1.0) {
+            continue;
+        }
+        let end = list
+            .iter()
+            .skip(i + 1)
+            .find(|(s, _)| *s > *start + 0.001)
+            .map(|(s, _)| *s)
+            .unwrap_or(duration)
+            .min(duration);
+        out.push(json!({ "start_time": start, "end_time": end, "title": title }));
+    }
+    out
+}
+
+/// Storyboard formats in yt-dlp's shape, which `backend::storyboard` reads from the kept answer.
+fn storyboards(resp: &Value, duration: f64) -> Vec<Value> {
+    let spec = resp.pointer("/storyboards/playerStoryboardSpecRenderer/spec").and_then(Value::as_str).unwrap_or("");
+    let mut rev: Vec<&str> = spec.split('|').rev().collect();
+    let Some(base) = rev.pop().filter(|b| !b.is_empty()) else { return Vec::new() };
+    let total = rev.len();
+    let mut out = Vec::new();
+    for (i, args) in rev.iter().enumerate() {
+        let a: Vec<&str> = args.split('#').collect();
+        if a.len() != 8 {
+            continue;
+        }
+        let (Some(width), Some(height), Some(frames), Some(cols), Some(rows)) = (
+            a[0].parse::<u32>().ok(),
+            a[1].parse::<u32>().ok(),
+            a[2].parse::<u64>().ok(),
+            a[3].parse::<u64>().ok(),
+            a[4].parse::<u64>().ok(),
+        ) else {
+            continue;
+        };
+        if width == 0 || height == 0 || frames == 0 || cols == 0 || rows == 0 || duration <= 0.0 {
+            continue;
+        }
+        let level = total - 1 - i;
+        let name = a[6];
+        let sigh = a[7];
+        let url = format!("{}&sigh={}", base.replace("$L", &level.to_string()).replace("$N", name), sigh);
+        let per_sheet = (cols * rows) as f64;
+        let fragment_count = frames as f64 / per_sheet;
+        let fragment_duration = duration / fragment_count;
+        if fragment_duration <= 0.0 {
+            continue;
+        }
+        let fragments: Vec<Value> = (0..fragment_count.ceil() as usize)
+            .map(|j| {
+                json!({
+                    "url": url.replace("$M", &j.to_string()),
+                    "duration": (duration - j as f64 * fragment_duration).min(fragment_duration),
+                })
+            })
+            .collect();
+        out.push(json!({
+            "format_id": format!("sb{i}"),
+            "format_note": "storyboard",
+            "ext": "mhtml",
+            "protocol": "mhtml",
+            "acodec": "none",
+            "vcodec": "none",
+            "url": url,
+            "width": width,
+            "height": height,
+            "fps": frames as f64 / duration,
+            "rows": rows,
+            "columns": cols,
+            "fragments": fragments,
+        }));
+    }
+    out
+}
+
+fn build(video_id: &str, resp: &Value, next: Option<&Value>, c: Choice) -> Option<Vec<u8>> {
+    if !playable(resp) {
+        return None;
+    }
+    let details = &resp["videoDetails"];
+    let duration = num(&details["lengthSeconds"])?;
+    if !(duration > 0.0) {
+        return None;
+    }
+    let fmts = formats(resp);
+    let (video, audio) = pick(&fmts, c)?;
+    let headers = json!({ "User-Agent": VISION_UA, "Origin": ORIGIN, "Referer": format!("{ORIGIN}/") });
+    let title = details["title"].as_str().unwrap_or(video_id).to_string();
+    let mut out = json!({
+        "id": video_id,
+        "title": title,
+        "duration": duration,
+        "live_status": "not_live",
+        "is_live": false,
+        "http_headers": headers,
+        "formats": storyboards(resp, duration),
+        "chapters": chapters(next, duration),
+        "webpage_url": format!("{ORIGIN}/watch?v={video_id}"),
+    });
+    if c.audio_only {
+        let fmt = format_json(video, &headers);
+        out["url"] = fmt["url"].clone();
+        out["ext"] = fmt["ext"].clone();
+        out["format_id"] = fmt["format_id"].clone();
+        out["vcodec"] = json!("none");
+        out["acodec"] = fmt["acodec"].clone();
+    } else {
+        let vfmt = format_json(video, &headers);
+        let mut requested = vec![vfmt];
+        if let Some(a) = audio {
+            requested.push(format_json(a, &headers));
+        }
+        out["url"] = requested[0]["url"].clone();
+        out["ext"] = requested[0]["ext"].clone();
+        let id = match audio {
+            Some(a) => format!("{}+{}", video.itag, a.itag),
+            None => video.itag.to_string(),
+        };
+        out["format_id"] = json!(id);
+        out["requested_formats"] = Value::Array(requested);
+    }
+    serde_json::to_vec(&out).ok()
+}
+
+/// Resolve `video_id` directly through InnerTube for `format_selector` (one of the selectors
+/// `backend::mpv::format_at` produces). A yt-dlp-shaped JSON answer on success.
+pub(crate) fn resolve(video_id: &str, format_selector: &str) -> Option<Vec<u8>> {
+    let c = choice(format_selector)?;
+    let (player_res, next_res) = responses(video_id);
+    let player_res = player_res?;
+    build(video_id, &player_res, next_res.as_ref(), c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_choices_are_recognized() {
+        assert_eq!(choice("bestaudio/best"), Some(Choice { audio_only: true, max_height: None, skip_av1: false }));
+        assert_eq!(
+            choice("bestvideo[height<=?720][vcodec!^=av01]+bestaudio/bestvideo[height<=?720]+bestaudio"),
+            Some(Choice { audio_only: false, max_height: Some(720), skip_av1: true })
+        );
+        assert_eq!(choice("best"), Some(Choice { audio_only: false, max_height: None, skip_av1: false }));
+        assert_eq!(choice("bv+ba"), None);
+    }
+
+    #[test]
+    fn picks_quality_and_audio_with_codec_preference() {
+        let make = |itag: u64, audio: bool, h: u32, w: u32, codec: &str, bitrate: u64, default: bool| Fmt {
+            itag,
+            url: format!("https://example/{itag}"),
+            mime: if audio { "audio/webm; codecs=\"opus\"" } else { "video/mp4; codecs=\"x\"" }.into(),
+            codecs: codec.to_string(),
+            audio,
+            width: w,
+            height: h,
+            fps: 30.0,
+            bitrate,
+            audio_default: default,
+            audio_original: default,
+        };
+        let fmts = vec![
+            make(1, false, 1080, 1920, "av01.0.08M.08", 2000, true),
+            make(2, false, 1080, 1920, "vp9", 1500, true),
+            make(3, false, 720, 1280, "vp9", 900, true),
+            make(4, true, 0, 0, "opus", 160, true),
+            make(5, true, 0, 0, "opus", 64, false),
+        ];
+        let c = Choice { audio_only: false, max_height: Some(1080), skip_av1: true };
+        let (v, a) = pick(&fmts, c).unwrap();
+        assert_eq!(v.itag, 2);
+        assert_eq!(a.unwrap().itag, 4);
+        let (v, _) = pick(&fmts, Choice { max_height: Some(720), ..c }).unwrap();
+        assert_eq!(v.itag, 3);
+        let (a, _) = pick(&fmts, Choice { audio_only: true, ..c }).unwrap();
+        assert_eq!(a.itag, 4);
+    }
+
+    #[test]
+    fn storyboards_follow_yt_dlp_layout() {
+        let resp = json!({
+            "storyboards": { "playerStoryboardSpecRenderer": {
+                "spec": "https://i.ytimg.com/sb/x/storyboard3_L$L/$N.jpg?sqp=x|48#27#100#10#10#0#default#rs$sig0|80#45#108#10#10#2000#M$M#rs$sig1|160#90#108#5#5#2000#M$M#rs$sig2"
+            } }
+        });
+        let list = storyboards(&resp, 213.0);
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0]["width"], 160);
+        assert_eq!(list[0]["rows"], 5);
+        assert_eq!(list[0]["columns"], 5);
+        assert!(list[0]["fragments"].as_array().unwrap().len() >= 1);
+        assert!(list[0]["url"].as_str().unwrap().contains("storyboard3_L2"));
+        assert!(list[2]["url"].as_str().unwrap().contains("storyboard3_L0"));
+    }
+
+    #[test]
+    fn chapters_are_sorted_and_end_where_the_next_begins() {
+        let next: Value = serde_json::from_str(
+            r#"{
+                "playerOverlays": { "playerOverlayRenderer": { "decoratedPlayerBarRenderer": {
+                    "decoratedPlayerBarRenderer": { "playerBar": { "chapteredPlayerBarRenderer": { "chapters": [
+                        { "chapterRenderer": { "timeRangeStartMillis": 30000, "title": { "simpleText": "Two" } } },
+                        { "chapterRenderer": { "timeRangeStartMillis": 0, "title": { "simpleText": "One" } } },
+                        { "chapterRenderer": { "timeRangeStartMillis": 90000, "title": { "simpleText": "Three" } } }
+                    ] } } }
+                } } }
+            }"#,
+        )
+        .unwrap();
+        let list = chapters(Some(&next), 120.0);
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0]["title"], "One");
+        assert_eq!(list[0]["start_time"], 0.0);
+        assert_eq!(list[0]["end_time"], 30.0);
+        assert_eq!(list[2]["end_time"], 120.0);
+    }
+}
