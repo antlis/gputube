@@ -1,6 +1,6 @@
 [package]
 name = "gputube"
-version = "0.53.36"
+version = "0.53.37"
 edition = "2024"
 description = "Lightweight, configurable YouTube desktop client: GPUI, embedded mpv, yt-dlp"
 license = "AGPL-3.0-only"
