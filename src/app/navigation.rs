@@ -79,6 +79,18 @@ impl GpuTube {
                 }
             }
         }
+        if self.local_data() {
+            if let Some(p) = store::LocalPlaylists::load().get(&group.id) {
+                let videos = self.visible(&p.videos);
+                if videos.is_empty() {
+                    self.notice = Some(format!("{} has no videos", group.title));
+                } else {
+                    self.play_all(videos, cx);
+                }
+                cx.notify();
+                return;
+            }
+        }
         self.notice = Some(format!("Loading {}…", group.title));
         let (cfg, url) = (self.cfg.clone(), group.url.clone());
         let task = blocking::unblock(move || {

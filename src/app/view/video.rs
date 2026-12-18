@@ -330,50 +330,59 @@ impl GpuTube {
             })))
     }
 
-    /// Subscribe / Save / Like icons, as enabled in settings. Greyed until the account's
-    /// state for this video is known.
+    /// Subscribe / Save / Like icons, as enabled in settings. Greyed until the state is known.
     pub(crate) fn account_buttons_els(&mut self, cx: &mut Context<Self>) -> Vec<Stateful<gpui::Div>> {
+        let local = self.local_data();
         let st = self.current_status().cloned();
-        let ready = st.is_some();
+        let local_channel = if local { self.current_channel_group(st.as_ref()) } else { None };
+        let ready = if local { local_channel.is_some() || st.is_some() } else { st.is_some() };
+        let save_ready = local || st.is_some();
         let s = st.unwrap_or_default();
+        let subscribed = if local {
+            local_channel.as_ref().is_some_and(|g| self.local_subscribed(&g.id))
+        } else {
+            s.subscribed
+        };
         let set = &self.settings;
         let mut out = Vec::new();
-        if set.subscribe_button && (!ready || s.channel_id.is_some()) {
-            let (icon, tip) = if s.subscribed { ("subscribed", "Unsubscribe") } else { ("subscribe", "Subscribe") };
+        if set.subscribe_button && (!ready || if local { local_channel.is_some() || s.channel_id.is_some() } else { s.channel_id.is_some() }) {
+            let (icon, tip) = if subscribed { ("subscribed", "Unsubscribe") } else { ("subscribe", "Subscribe") };
             out.push(
                 icon_button("subscribe", icon, tip, ready)
-                    .when(ready && !s.subscribed, |d| d.bg(themed(ACCENT)))
+                    .when(ready && !subscribed, |d| d.bg(themed(ACCENT)))
                     .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_subscribe(cx))),
             );
         }
         if set.save_button {
-            out.push(icon_button("save", "save", "Save to playlist", ready).when(ready, |d| {
+            out.push(icon_button("save", "save", "Save to playlist", save_ready).when(save_ready, |d| {
                 d.on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
                     if this.saving { this.close_save(cx) } else { this.open_save(window, cx) }
                 })
             }));
         }
         if set.watch_later_button {
-            out.push(icon_button("watch-later", "watch-later", "Watch later (W)", ready).when(ready, |d| {
+            out.push(icon_button("watch-later", "watch-later", "Watch later (W)", save_ready).when(save_ready, |d| {
                 d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.watch_later(cx))
             }));
         }
-        if set.like_button {
-            let (icon, tip) = if s.liked { ("liked", "Remove like") } else { ("like", "Like") };
-            out.push(
-                icon_button("like", icon, tip, ready)
-                    // Red while liked, so the state is obvious.
-                    .when(ready && s.liked, |d| d.bg(themed(ACCENT)))
-                    .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_like(cx))),
-            );
-        }
-        if set.dislike_button {
-            let (icon, tip) = if s.disliked { ("disliked", "Remove dislike") } else { ("dislike", "Dislike") };
-            out.push(
-                icon_button("dislike", icon, tip, ready)
-                    .when(ready && s.disliked, |d| d.bg(themed(ACCENT)))
-                    .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_dislike(cx))),
-            );
+        if !local {
+            if set.like_button {
+                let (icon, tip) = if s.liked { ("liked", "Remove like") } else { ("like", "Like") };
+                out.push(
+                    icon_button("like", icon, tip, ready)
+                        // Red while liked, so the state is obvious.
+                        .when(ready && s.liked, |d| d.bg(themed(ACCENT)))
+                        .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_like(cx))),
+                );
+            }
+            if set.dislike_button {
+                let (icon, tip) = if s.disliked { ("disliked", "Remove dislike") } else { ("dislike", "Dislike") };
+                out.push(
+                    icon_button("dislike", icon, tip, ready)
+                        .when(ready && s.disliked, |d| d.bg(themed(ACCENT)))
+                        .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_dislike(cx))),
+                );
+            }
         }
         out
     }

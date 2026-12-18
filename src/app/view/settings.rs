@@ -619,7 +619,12 @@ impl GpuTube {
             let rows = toggles
                 .iter()
                 .enumerate()
-                .filter(|(_, t)| matches(t.0, t.1) && (self.cfg.has_auth() || !ACCOUNT_ONLY.contains(&t.0)) && !(shaka && mpv_only.contains(&t.0)))
+                .filter(|(_, t)| {
+                    matches(t.0, t.1)
+                        && (self.cfg.has_auth() || self.local_data() || !ACCOUNT_ONLY.contains(&t.0))
+                        && !(self.local_data() && matches!(t.0, "Like" | "Dislike"))
+                        && !(shaka && mpv_only.contains(&t.0))
+                })
                 .map(|(i, t)| toggle_row(offset + i, t, cx))
                 .collect();
             offset += toggles.len();

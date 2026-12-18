@@ -24,6 +24,7 @@ pub(crate) fn apply_network(s: &Settings) -> Result<(), String> {
 
 impl GpuTube {
     pub(crate) fn toggle(&mut self, field: fn(&mut Settings) -> &mut bool, cx: &mut Context<Self>) {
+        let was_local = self.local_data();
         let on = field(&mut self.settings);
         *on = !*on;
         self.settings.save();
@@ -34,7 +35,51 @@ impl GpuTube {
         if self.tab == Tab::Downloads && !self.downloads_on() {
             self.select_tab(self.tab_list()[0], cx);
         }
+        if was_local != self.local_data() {
+            self.switch_local_data(cx);
+        }
         self.apply_player_settings(cx);
+    }
+
+    /// Local only changed: drop account lists (and ignore their in-flight fetches), then load
+    /// the lists of the source that is now selected.
+    fn switch_local_data(&mut self, cx: &mut Context<Self>) {
+        for key in ["subs", "subs.videos", "subs.live", "feed", "playlists", "playlists.videos", "history", "watch-later"] {
+            *self.generations.entry(key).or_insert(0) += 1;
+        }
+        self.subs.groups = Load::Idle;
+        self.subs.videos = Load::Idle;
+        self.subs.open = None;
+        self.playlists.groups = Load::Idle;
+        self.playlists.videos = Load::Idle;
+        self.playlists.open = None;
+        self.feed = Load::Idle;
+        self.live = Load::Idle;
+        self.live_at = None;
+        self.watch_later = Load::Idle;
+        self.yt_history = Load::Idle;
+        self.yt_history_next = None;
+        self.yt_history_asked = None;
+        self.status = None;
+        self.status_requested = None;
+        self.playlist_owner = None;
+        self.saving = false;
+        self.video_menu = None;
+        self.playlist_menu = None;
+        self.channel_menu = None;
+        if self.local_data() {
+            self.load_local_subs(cx);
+            self.refresh_local_playlists();
+        }
+        let tabs = self.tab_list();
+        if !tabs.contains(&self.tab) {
+            self.tab = tabs[0];
+        }
+        self.load_tab(cx);
+        if !self.local_data() && self.cfg.has_auth() && self.settings.subscriptions && matches!(self.feed, Load::Idle) {
+            self.fetch(cx, "feed", |s| &mut s.feed, Some("feed".into()), |cfg, on| yt::feed(cfg, on));
+        }
+        cx.notify();
     }
 
     /// Apply player settings to the running video now: speed directly; anything else that

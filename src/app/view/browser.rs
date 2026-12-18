@@ -343,14 +343,18 @@ impl GpuTube {
     /// The Watch later tab: fetched the first time it is shown.
     pub(crate) fn render_watch_later(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if matches!(self.watch_later, Load::Idle) {
-            self.fetch(cx, "watch-later", |s| &mut s.watch_later, Some("watch-later".into()), |cfg, on| yt::group_videos(cfg, ":ytwatchlater", on));
+            if self.local_data() {
+                self.watch_later = Load::Ready(store::LocalPlaylists::load().watch_later());
+            } else {
+                self.fetch(cx, "watch-later", |s| &mut s.watch_later, Some("watch-later".into()), |cfg, on| yt::group_videos(cfg, ":ytwatchlater", on));
+            }
         }
         if let Some(p) = self.placeholder(&self.watch_later, "Watch later is empty.", Rows::Videos) {
             return p;
         }
         let v = self.watch_later.items().to_vec();
         let list = self.video_list("watch-later", &v, None, cx);
-        if !self.cfg.has_auth() {
+        if !self.cfg.has_auth() && !self.local_data() {
             return list;
         }
         let watched = self.watched_ids();
@@ -407,8 +411,8 @@ impl GpuTube {
                     if in_up_next { this.dequeue(&v.id, cx) } else { this.enqueue(v.clone(), cx) }
                 }))
         };
-        // Everywhere but Watch later itself (and a request needs your login): add to Watch later.
-        let later = (self.cfg.has_auth() && playlist.as_ref().is_none_or(|g| g.id != "WL")).then(|| {
+        // Everywhere but Watch later itself (and a request needs your login or Local only): add to Watch later.
+        let later = ((self.cfg.has_auth() || self.local_data()) && playlist.as_ref().is_none_or(|g| g.id != "WL")).then(|| {
             let v = video.clone();
             div()
                 .id("row-later")
@@ -717,7 +721,7 @@ impl GpuTube {
             }
             // Logged out: an open channel still shows through render_browser; anything
             // else shares the anonymous home.
-            tab if !self.cfg.has_auth() => match tab {
+            tab if !self.cfg.has_auth() && !self.local_data() => match tab {
                 Tab::Subscriptions | Tab::Playlists if self.browser_ref(tab).open.is_some() => {
                     self.render_browser(tab, window, cx)
                 }
@@ -786,8 +790,11 @@ impl GpuTube {
             // A channel opened from a video's channel link may not be a subscription.
             let subscribed = open.id == FEED_ID || self.subs.groups.items().iter().any(|g| g.id == open.id);
             let back = if tab == Tab::Subscriptions && !subscribed { "← Back" } else { back };
-            // Subscribe / unsubscribe for a real channel (UC… id), when logged in.
-            let sub_button = (tab == Tab::Subscriptions && open.id.starts_with("UC") && self.cfg.has_auth()).then(|| {
+            // Subscribe / unsubscribe: locally in Local only mode, else for a real channel when logged in.
+            let sub_button = (tab == Tab::Subscriptions
+                && open.id != FEED_ID
+                && (self.local_data() || (self.cfg.has_auth() && open.id.starts_with("UC"))))
+                .then(|| {
                 let confirming = self.confirm_unsub.as_deref() == Some(open.id.as_str());
                 let g = open.clone();
                 let button = if confirming {
@@ -978,11 +985,15 @@ impl GpuTube {
         let bar = if tab == Tab::Subscriptions {
             self.render_group_bar(window, cx)
         } else {
-            self.filter_bar("Filter playlists", window, cx).when(self.cfg.has_auth(), |d| {
-                d.gap_2()
-                    .child(self.owner_chip("Mine", Owner::Mine, cx))
-                    .child(self.owner_chip("Saved", Owner::Saved, cx))
-                    .child(self.playlist_name_chip("+ Playlist", false, window, cx))
+            self.filter_bar("Filter playlists", window, cx).when(self.cfg.has_auth() || self.local_data(), |d| {
+                if self.local_data() {
+                    d.gap_2().child(self.playlist_name_chip("+ Playlist", false, window, cx))
+                } else {
+                    d.gap_2()
+                        .child(self.owner_chip("Mine", Owner::Mine, cx))
+                        .child(self.owner_chip("Saved", Owner::Saved, cx))
+                        .child(self.playlist_name_chip("+ Playlist", false, window, cx))
+                }
             })
         };
         let list = uniform_list(
@@ -1013,7 +1024,10 @@ impl GpuTube {
                         let in_groups: Vec<String> =
                             this.groups.iter().filter(|g| g.channels.contains(&group.id)).map(|g| g.name.clone()).collect();
                         // Right-click a subscribed channel (not "New uploads") for its menu.
-                        let menu_group = (tab == Tab::Subscriptions && group.id.starts_with("UC") && this.cfg.has_auth()).then(|| group.clone());
+                        let menu_group = (tab == Tab::Subscriptions
+                            && group.id != FEED_ID
+                            && (this.local_data() || (this.cfg.has_auth() && group.id.starts_with("UC"))))
+                            .then(|| group.clone());
                         // Right-click a playlist: cast it without opening it.
                         let menu_playlist = (tab == Tab::Playlists).then(|| group.clone());
                         div()

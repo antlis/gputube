@@ -11,6 +11,29 @@ pub(crate) fn channel_group(v: &Video) -> Option<Group> {
     Some(Group { id, title, url: format!("{}/videos", url.trim_end_matches('/')), thumb: None, subscribers: None, privacy: None })
 }
 
+/// The channel of a video as a group, using the watch page's info when the listing lacks it.
+pub(crate) fn local_channel_group(v: &Video, st: Option<&VideoStatus>) -> Option<Group> {
+    let mut group = channel_group(v);
+    if let Some(st) = st {
+        if let Some(g) = group.as_mut() {
+            if g.thumb.is_none() {
+                g.thumb = st.avatar.clone();
+            }
+        } else if let Some(id) = st.channel_id.clone() {
+            let title = st.channel.clone().or_else(|| v.channel.clone()).unwrap_or_else(|| id.clone());
+            group = Some(Group {
+                id: id.clone(),
+                title,
+                url: format!("https://www.youtube.com/channel/{id}/videos"),
+                thumb: st.avatar.clone(),
+                subscribers: None,
+                privacy: None,
+            });
+        }
+    }
+    group
+}
+
 /// Whether `title` says one of `words` (lower-case) as a word of its own: "art" hides "Art
 /// school" but not "start".
 pub(crate) fn says_any(title: &str, words: &[String]) -> bool {
@@ -31,6 +54,19 @@ pub(crate) fn channel_of(v: &Video) -> Option<&str> {
 }
 
 impl GpuTube {
+    /// The playing video's channel as a local subscription group.
+    pub(crate) fn current_channel_group(&self, st: Option<&VideoStatus>) -> Option<Group> {
+        local_channel_group(self.current.as_ref()?, st)
+    }
+
+    /// Whether this channel is in the local subscription list.
+    pub(crate) fn local_subscribed(&self, id: &str) -> bool {
+        match &self.subs.groups {
+            Load::Ready(g) | Load::Loading(g) => g.iter().any(|c| c.id == id),
+            _ => store::local_subscriptions().iter().any(|c| c.id == id),
+        }
+    }
+
     /// Per channel id, feed videos you haven't seen in its list or played; total under FEED_ID.
     /// One pass over the feed, so it's cheap enough to compute on every render.
     pub(crate) fn unseen_counts(&self) -> HashMap<String, usize> {
@@ -204,6 +240,24 @@ impl GpuTube {
         }
         self.confirm_unsub = None;
         let (id, on) = (channel.id.clone(), !subscribed);
+        if self.local_data() {
+            let mut groups = store::local_subscriptions();
+            groups.retain(|g| g.id != channel.id);
+            if on {
+                groups.push(channel.clone());
+                groups.sort_by_key(|g| g.title.to_lowercase());
+            }
+            store::save_local_subscriptions(&groups);
+            self.subs.groups = Load::Ready(groups);
+            if let Some((_, st)) = &mut self.status {
+                if st.channel_id.as_deref() == Some(channel.id.as_str()) {
+                    st.subscribed = on;
+                }
+            }
+            this_notice(&mut self.notice, on, &channel.title);
+            cx.notify();
+            return;
+        }
         self.with_account(cx, move |a| a.subscribe(&id, on), move |this, res, _| match res {
             Ok(()) => {
                 if let Load::Ready(groups) | Load::Loading(groups) = &mut this.subs.groups {
@@ -250,6 +304,10 @@ impl GpuTube {
         self.history.set_channel(id, name, &url);
         self.history.save();
     }
+}
+
+fn this_notice(slot: &mut Option<String>, on: bool, title: &str) {
+    *slot = Some(format!("{} {}", if on { "Subscribed to" } else { "Unsubscribed from" }, title));
 }
 
 /// Group members that are still subscriptions and match the list filter: what opening it shows.

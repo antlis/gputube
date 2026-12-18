@@ -67,17 +67,17 @@ impl Render for GpuTube {
                 // What the tab holds: channels, playlists, history entries. A history plus means
                 // YouTube has more pages than the ones loaded so far.
                 let (n, more) = match tab {
-                    Tab::Subscriptions if auth => (self.subs.groups.items().len(), false),
-                    Tab::Playlists if auth => (self.playlists.groups.items().len(), false),
+                    Tab::Subscriptions if auth || self.local_data() => (self.subs.groups.items().len(), false),
+                    Tab::Playlists if auth || self.local_data() => (self.playlists.groups.items().len(), false),
                     Tab::History if self.history_local() => (self.history.items.len(), false),
                     Tab::History => (self.yt_history.items().len(), self.yt_history_next.is_some()),
                     _ => (0, false),
                 };
                 let label = match (tab, auth) {
-                    (Tab::Subscriptions, false) => "Home".to_string(),
-                    (Tab::Settings, false) => "Sign in".to_string(),
-                    (Tab::Subscriptions, true) => "Subscriptions".to_string(),
-                    (Tab::Settings, true) => "Settings".to_string(),
+                    (Tab::Subscriptions, false) if !self.local_data() => "Home".to_string(),
+                    (Tab::Settings, false) if !self.local_data() => "Sign in".to_string(),
+                    (Tab::Subscriptions, _) => "Subscriptions".to_string(),
+                    (Tab::Settings, _) => "Settings".to_string(),
                     (Tab::Playlists, _) => "Playlists".to_string(),
                     (Tab::History, _) => "History".to_string(),
                     (Tab::Downloads, _) => "Downloads".to_string(),
@@ -230,7 +230,7 @@ impl Render for GpuTube {
             .children(tabs.into_iter().map(|(label, tab)| {
                 let button = tab_button(label, self.tab == tab);
                 // Signed out, the way in is the last tab; say what it does.
-                let button = if !auth && tab == Tab::Settings {
+                let button = if !auth && !self.local_data() && tab == Tab::Settings {
                     button.tooltip(tip_left("Connect your YouTube account (Settings)"))
                 } else {
                     button
@@ -374,7 +374,7 @@ impl Render for GpuTube {
                 Lower::UpNext => {
                 let list = self.video_list("up-next", &self.up_next.clone(), None, cx);
                 let n = self.up_next.len();
-                let save = self.cfg.has_auth().then(|| self.playlist_name_chip("Save as playlist", true, window, cx));
+                let save = (self.cfg.has_auth() || self.local_data()).then(|| self.playlist_name_chip("Save as playlist", true, window, cx));
                 let cast = self.cast_available().then(|| {
                     self.chip("up-next-cast", format!("Cast all {n}"), true).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
                         let videos = this.up_next.clone();

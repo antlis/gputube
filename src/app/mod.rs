@@ -395,7 +395,7 @@ impl GpuTube {
                 let Ok(minutes) = this.update(cx, |this, _| this.settings.notify_minutes.max(1)) else { break };
                 cx.background_executor().timer(Duration::from_secs(minutes as u64 * 60)).await;
                 let res = this.update(cx, |this, cx| {
-                    let wanted = this.settings.notifications && !this.flags.notify.is_empty() && this.cfg.has_auth();
+                    let wanted = this.settings.notifications && !this.flags.notify.is_empty() && this.cfg.has_auth() && !this.local_data();
                     if wanted && !matches!(this.feed, Load::Loading(_)) {
                         this.fetch(cx, "feed", |s| &mut s.feed, Some("feed".into()), |cfg, on| yt::feed(cfg, on));
                     }
@@ -602,7 +602,10 @@ impl GpuTube {
         .detach();
         // Cached lists, so the sidebar counts show before a tab has been opened (opening one
         // refreshes them).
-        if app.cfg.has_auth() {
+        if app.local_data() {
+            app.load_local_subs(cx);
+            app.refresh_local_playlists();
+        } else if app.cfg.has_auth() {
             if let Some(groups) = store::load_list("subs") {
                 app.subs.groups = Load::Ready(groups);
             }
@@ -618,13 +621,13 @@ impl GpuTube {
             }
         }
         app.load_tab(cx);
-        if app.settings.subscriptions && app.cfg.has_auth() && !matches!(app.feed, Load::Loading(_)) {
+        if app.settings.subscriptions && app.cfg.has_auth() && !app.local_data() && !matches!(app.feed, Load::Loading(_)) {
             app.fetch(cx, "feed", |s| &mut s.feed, Some("feed".into()), |cfg, on| yt::feed(cfg, on));
         }
         if app.settings.recommendations {
             app.load_recs(cx);
         }
-        if app.current.is_none() && app.settings.history && app.cfg.has_auth() {
+        if app.current.is_none() && app.settings.history && app.cfg.has_auth() && !app.local_data() {
             // No local history yet: fall back to YouTube's own history for "last watched".
             app.load_yt_history(cx);
         }

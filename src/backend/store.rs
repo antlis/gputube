@@ -1,7 +1,7 @@
 //! Config (~/.config/gputube/config.toml) and local watch history (~/.local/share/gputube/history.json).
 
 use crate::backend::auth::Auth;
-use crate::backend::yt::Video;
+use crate::backend::yt::{Group, Video};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::path::PathBuf;
 
@@ -191,6 +191,134 @@ impl History {
     }
 }
 
+/// Channels subscribed on this device, kept apart from the account's YouTube subscriptions.
+pub fn local_subscriptions() -> Vec<Group> {
+    load_data("local_subscriptions").unwrap_or_default()
+}
+
+pub fn save_local_subscriptions(items: &[Group]) {
+    save_data("local_subscriptions", &items);
+}
+
+/// One playlist saved on this device.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct LocalPlaylist {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub videos: Vec<Video>,
+}
+
+/// Playlists kept on this device, including the built-in "Watch later" (id `WL`).
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct LocalPlaylists {
+    #[serde(default)]
+    pub playlists: Vec<LocalPlaylist>,
+    #[serde(default)]
+    pub next_id: u64,
+}
+
+impl LocalPlaylists {
+    pub fn load() -> Self {
+        let mut lists: Self = load_data("local_playlists").unwrap_or_default();
+        lists.ensure_watch_later();
+        lists
+    }
+
+    pub fn save(&self) {
+        save_data("local_playlists", self);
+    }
+
+    fn ensure_watch_later(&mut self) {
+        if !self.playlists.iter().any(|p| p.id == "WL") {
+            self.playlists.insert(0, LocalPlaylist { id: "WL".into(), title: "Watch later".into(), videos: Vec::new() });
+        }
+    }
+
+    pub fn groups(&self) -> Vec<Group> {
+        self.playlists
+            .iter()
+            .map(|p| Group {
+                id: p.id.clone(),
+                title: p.title.clone(),
+                url: format!(":local:{}", p.id),
+                thumb: p.videos.first().map(|v| v.thumb_url()),
+                subscribers: None,
+                privacy: None,
+            })
+            .collect()
+    }
+
+    pub fn get(&self, id: &str) -> Option<&LocalPlaylist> {
+        self.playlists.iter().find(|p| p.id == id)
+    }
+
+    pub fn get_mut(&mut self, id: &str) -> Option<&mut LocalPlaylist> {
+        self.playlists.iter_mut().find(|p| p.id == id)
+    }
+
+    /// Make a new empty playlist and return its id.
+    pub fn create(&mut self, title: &str) -> String {
+        let id = loop {
+            self.next_id += 1;
+            let id = format!("local-{}", self.next_id);
+            if self.get(&id).is_none() {
+                break id;
+            }
+        };
+        self.playlists.push(LocalPlaylist { id: id.clone(), title: title.into(), videos: Vec::new() });
+        id
+    }
+
+    pub fn rename(&mut self, id: &str, title: &str) -> bool {
+        if id == "WL" {
+            return false;
+        }
+        match self.get_mut(id) {
+            Some(p) => {
+                p.title = title.into();
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn delete(&mut self, id: &str) -> bool {
+        if id == "WL" {
+            return false;
+        }
+        let before = self.playlists.len();
+        self.playlists.retain(|p| p.id != id);
+        self.playlists.len() != before
+    }
+
+    /// Add `video` to a playlist; false if the playlist is missing or already holds it.
+    pub fn add(&mut self, id: &str, video: &Video) -> bool {
+        let Some(p) = self.get_mut(id) else { return false };
+        if p.videos.iter().any(|v| v.id == video.id) {
+            return false;
+        }
+        // Watch later puts the newest first, like YouTube's Watch later.
+        if id == "WL" {
+            p.videos.insert(0, video.clone());
+        } else {
+            p.videos.push(video.clone());
+        }
+        true
+    }
+
+    pub fn remove(&mut self, id: &str, video_id: &str) -> bool {
+        let Some(p) = self.get_mut(id) else { return false };
+        let before = p.videos.len();
+        p.videos.retain(|v| v.id != video_id);
+        p.videos.len() != before
+    }
+
+    pub fn watch_later(&self) -> Vec<Video> {
+        self.get("WL").map(|p| p.videos.clone()).unwrap_or_default()
+    }
+}
+
 /// Small app state kept in the data dir (e.g. the Up next queue).
 pub fn load_data<T: DeserializeOwned>(name: &str) -> Option<T> {
     serde_json::from_slice(&std::fs::read(data_dir().join(format!("{name}.json"))).ok()?).ok()
@@ -231,8 +359,8 @@ pub struct Settings {
     pub subscriptions: bool,
     pub playlists: bool,
     pub history: bool,
-    /// Show the history saved on this device instead of YouTube's (only matters when signed in).
-    pub history_local: bool,
+    /// Use subscriptions, playlists and history saved on this device instead of YouTube's.
+    pub local_only: bool,
     /// Counts next to the Subscriptions, Playlists and History tabs.
     pub tab_counts: bool,
     pub recommendations: bool,
@@ -349,7 +477,7 @@ impl Default for Settings {
             subscriptions: true,
             playlists: true,
             history: true,
-            history_local: false,
+            local_only: false,
             tab_counts: true,
             recommendations: true,
             chapters: true,
@@ -426,14 +554,15 @@ impl Settings {
 
     pub fn load() -> Self {
         let bytes = std::fs::read(Self::path()).ok();
-        let mut s: Self = bytes.as_deref().and_then(|b| serde_json::from_slice(b).ok()).unwrap_or_default();
+        let raw = bytes.as_deref().and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok());
+        let mut s: Self = raw.as_ref().and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
         // Before the on/off switch existed, a subtitle language meant subtitles on.
-        let has_switch = bytes
-            .as_deref()
-            .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
-            .is_some_and(|v| v.get("subtitles").is_some());
+        let has_switch = raw.as_ref().is_some_and(|v| v.get("subtitles").is_some());
         if !has_switch && !s.sub_lang.trim().is_empty() {
             s.subtitles = true;
+        }
+        if let Some(raw) = raw {
+            apply_legacy_settings(&mut s, &raw);
         }
         s
     }
@@ -443,6 +572,13 @@ impl Settings {
         if let Ok(json) = serde_json::to_vec_pretty(self) {
             let _ = std::fs::write(Self::path(), json);
         }
+    }
+}
+
+/// Carry old settings forward: `history_local` became the single `local_only` switch.
+fn apply_legacy_settings(s: &mut Settings, raw: &serde_json::Value) {
+    if raw.get("local_only").is_none() && raw.get("history_local").and_then(|v| v.as_bool()) == Some(true) {
+        s.local_only = true;
     }
 }
 
@@ -519,7 +655,45 @@ mod tests {
     }
 
     #[test]
-    fn youtube_history_is_the_default_for_a_signed_in_account() {
-        assert!(!Settings::default().history_local);
+    fn local_only_is_off_by_default() {
+        assert!(!Settings::default().local_only);
+    }
+
+    #[test]
+    fn old_history_local_setting_turns_on_local_only() {
+        let raw = serde_json::json!({ "history_local": true });
+        let mut s: Settings = serde_json::from_value(raw.clone()).unwrap();
+        apply_legacy_settings(&mut s, &raw);
+        assert!(s.local_only);
+        assert!(!serde_json::to_string(&s).unwrap().contains("history_local"));
+    }
+
+    #[test]
+    fn local_playlists_keep_watch_later_and_videos() {
+        let mut lists = LocalPlaylists::default();
+        lists.ensure_watch_later();
+        assert!(lists.get("WL").is_some());
+        let id = lists.create("Music");
+        assert_eq!(id, "local-1");
+        let video = Video {
+            id: "vid".into(),
+            title: "Video".into(),
+            channel: None,
+            channel_url: None,
+            duration: None,
+            short: false,
+            views: None,
+            watched: None,
+            live: false,
+        };
+        assert!(lists.add(&id, &video));
+        assert!(!lists.add(&id, &video));
+        assert_eq!(lists.get(&id).unwrap().videos.len(), 1);
+        assert!(lists.rename(&id, "Tracks"));
+        assert_eq!(lists.get(&id).unwrap().title, "Tracks");
+        assert!(lists.remove(&id, "vid"));
+        assert!(lists.delete(&id));
+        assert!(lists.get(&id).is_none());
+        assert!(!lists.delete("WL"));
     }
 }

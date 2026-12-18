@@ -27,6 +27,15 @@ Everything the app can do today. For installing it see [install.md](install.md);
   your YouTube history in YouTube's own order, each entry with the day you watched it
   ("Today", "Saturday", …), then what only this app has seen. With Shorts on, Videos and
   Shorts have their own tabs.
+- **Local only mode**: Settings → SHOW → **Local only** uses subscriptions, playlists and history
+  stored on this device instead of your YouTube account's, even while you are signed in. Local
+  subscriptions can be added/removed from channels and videos; local playlists can be created,
+  renamed, deleted and filled from the Save menu, with a built-in **Watch later**; history and
+  continue-watching use the local store. Nothing is written to YouTube while it is on (likes and
+  dislikes are YouTube-only and hidden; signing in still works for account-only playback).
+  Switching Local only off restores your account lists; the local lists stay on disk in
+  `local_subscriptions.json` and `local_playlists.json`. Signed out, Local only also makes the
+  Subscriptions and Playlists tabs available without a login.
 - **Search**: a search mode with recent searches. Nothing is sent to YouTube until you press
   Enter. Chips under the field cycle sort (relevance, upload date, views, rating), upload date,
   length and type (videos, any, Shorts only). YouTube's own search API gets the filters as
@@ -57,13 +66,15 @@ Everything the app can do today. For installing it see [install.md](install.md);
 
 - **Save to playlist** opens a full-height picker **with search**: type a few letters, press
   Enter. It lists the playlists you can add to (what YouTube's own Save menu offers) and Watch
-  later, not the ones you only saved from other people; those stay in the Playlists tab.
+  later, not the ones you only saved from other people; those stay in the Playlists tab. In
+  Local only mode it lists your local playlists and Watch later instead.
 - **Remove from playlist**: hover a video in an open playlist and click the trash icon (in
   Liked videos this unlikes it). It removes that one entry; if the video is in the playlist
   several times, the first copy goes.
 - **Create, rename and delete your playlists**: **+ Playlist** in the Playlists tab makes a new
   private one; right-click a playlist for **Rename** and **Delete** (asks for a second click;
-  the videos themselves stay on YouTube).
+  the videos themselves stay on YouTube). In Local only mode these edit local playlists and the
+  videos stay on disk.
 - **Save the Up next queue as a playlist**: the **Save as playlist** chip in Up next asks for a
   name and makes a private playlist of the queue.
 - **Remove watched from Watch later**: one chip takes out everything you have finished or have in
@@ -182,7 +193,8 @@ Everything the app can do today. For installing it see [install.md](install.md);
 
 Subscribe/unsubscribe, save to playlist, Watch later (one click, `W`; also on every video row), like, dislike, copy link (also at the current time), open in browser and download, all as
 icon buttons with tooltips. Each one can be hidden in Settings (like and dislike are hidden by
-default).
+default). In Local only mode, subscribe, save and Watch later work on local data (also without a
+login); like and dislike stay YouTube-only.
 
 ## Settings
 
@@ -191,7 +203,7 @@ Everything is a toggle or a field on the Settings page, which has its own search
 | Group | Options |
 | --- | --- |
 | Account | **Sign in with Google** (TV device-code sign-in; add or switch saved accounts), or **Use browser cookies instead** and import a `cookies.txt` (see [Login](login.md)) |
-| Tabs & lists | Subscriptions, Playlists, History, Downloads, Recommendations, Description, Transcript, Chapters, Comments and Watch later tabs (the last two off by default), **Shorts** (everywhere) |
+| Tabs & lists | Subscriptions, Playlists, History, Downloads, Recommendations, Description, Transcript, Chapters, Comments and Watch later tabs (the last two off by default), **Shorts** (everywhere), **Local only** (keep subscriptions, playlists and history on this device) |
 | Buttons | Back / forward, Subscribe, Save to playlist, Watch later, Like, Dislike, Volume, Subtitles, Cast, Share, Share at current time, Open in browser, Download |
 | Subtitles | On/off, language(s), auto-generated captions, size |
 | Player | Max quality (480p–4K), autoplay, **audio only**, prefer hardware-friendly codecs (skip AV1), hardware decoding, hover controls on the video, mpv's own controls and hotkeys, speed |

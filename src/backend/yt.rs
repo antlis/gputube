@@ -623,10 +623,10 @@ pub fn live_subscriptions(cfg: &Config, channels: &[String], on: &mut dyn FnMut(
     if channels.is_empty() {
         return Ok(());
     }
-    if !cfg.has_auth() {
-        return Err("Sign in to see live subscriptions".into());
-    }
-    let account = crate::backend::account::shared(cfg)?;
+    let account = match cfg.has_auth() {
+        true => crate::backend::account::shared(cfg)?,
+        false => Arc::new(Account::anonymous()),
+    };
     let next = std::sync::atomic::AtomicUsize::new(0);
     let results = std::sync::Mutex::new(Vec::<(usize, Video)>::new());
     let workers = 8.min(channels.len());
