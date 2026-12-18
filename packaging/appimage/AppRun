@@ -7,4 +7,11 @@
 HERE="$(dirname "$(readlink -f "$0")")"
 export PATH="$PATH:${XDG_DATA_HOME:-$HOME/.local/share}/gputube/bin"
 for lib in "$HERE"/usr/lib/libmpv.so.*; do export GPUTUBE_LIBMPV="$lib"; done
+# Bundled FFmpeg uses OpenSSL, whose compiled-in certificate directory may not exist on
+# hosts like NixOS or minimal systems: give it the system's CA bundle when it has one.
+if [ -z "${SSL_CERT_FILE:-}" ]; then
+  for cert in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
+    if [ -r "$cert" ]; then export SSL_CERT_FILE="$cert"; break; fi
+  done
+fi
 exec "$HERE/usr/bin/gputube" "$@"
