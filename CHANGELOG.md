@@ -4,6 +4,11 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## 0.53.36 - 2026-12-18
+
+### Fixed
+- AppImage: set `SSL_CERT_FILE` to the system's CA bundle when it is unset, so the bundled FFmpeg's OpenSSL finds certificates on hosts like NixOS where its compiled-in `/usr/lib/ssl` path is missing. Without this, media URLs failed with "certificate verify failed" and the video stayed idle.
+
 ## 0.53.35 - 2026-12-18
 
 ### Added
