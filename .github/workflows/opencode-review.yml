@@ -29,10 +29,14 @@ jobs:
       - name: Review pull request
         if: env.OPENCODE_API_KEY != ''
         continue-on-error: true
-        uses: anomalyco/opencode/github@latest
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          model: ${{ vars.OPENCODE_MODEL || 'opencode-go/kimi-k3' }}
-          use_github_token: true
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npm install --global @opencode/cli@2
+          gh pr diff "${{ github.event.pull_request.number }}" > pr.diff
+          opencode run --standalone --model "${{ vars.OPENCODE_MODEL || 'opencode-go/kimi-k3' }}" \
+            --agent plan --file pr.diff \
+            "Review this pull request diff. Focus on correctness, regressions, concurrency and UI-thread blocking, and security. Group findings by severity and cite file and line. Do not modify files." > review.md
+          test -s review.md
+          gh pr comment "${{ github.event.pull_request.number }}" --repo "$GITHUB_REPOSITORY" --body-file review.md
