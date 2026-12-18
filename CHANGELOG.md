@@ -4,7 +4,7 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
-## Unreleased
+## 0.53.33 - 2026-12-18
 
 ### Added
 - Subscriptions → Live now asks every subscribed channel's own Live tab for streams that are live right now, instead of only filtering the recent uploads feed, so subscribed channels that are live outside the feed slice appear (and shows the channel name and viewer count properly on live rows).
