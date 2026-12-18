@@ -40,10 +40,10 @@ ones marked *new* are described only here.
     [#79](https://github.com/antlis/gputube/issues/79) (pending a real-Windows smoke test), and a
     macOS port is the remaining obstacle.
 
-Decided already, with the measurements behind each: keep deno as yt-dlp's JavaScript runtime
-(QuickJS adds about 6.5 s to every video start), keep yt-dlp and mpv instead of replacing them
+Decided already, with the measurements behind each: keep yt-dlp and mpv instead of replacing them
 (see [research/javascript-runtimes.md](research/javascript-runtimes.md) and
-[research/appimage-and-mpv.md](research/appimage-and-mpv.md)).
+[research/appimage-and-mpv.md](research/appimage-and-mpv.md)). The app now embeds QuickJS for its
+own InnerTube stream challenges; deno/node are optional speedups there and remain yt-dlp's runtime.
 
 Everything else below is unranked: ideas and open details, none of them urgent.
 

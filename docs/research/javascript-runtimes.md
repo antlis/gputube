@@ -1,5 +1,10 @@
 # JavaScript runtimes for yt-dlp
 
+> Later note: the app now embeds QuickJS (`src/backend/jsc.rs`) to solve the InnerTube TV client's
+> `n` and `signatureCipher` challenges directly, so ordinary/TV playback no longer needs Deno.
+> This benchmark remains about yt-dlp's own external runtime, which yt-dlp still uses when one is
+> installed.
+
 Measured 2026-10-28 on one Linux machine and one network, with the standalone `yt-dlp_linux`
 2026.10.26 (the binary the AppImage bundles), deno 2.9.7 and quickjs-ng 0.17.0, logged out, on a
 few public videos. Treat the numbers as one data point, not a benchmark.

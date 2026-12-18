@@ -23,6 +23,10 @@ sha1_smol = "1"
 # DeArrow asks by a hash prefix of the video id (see src/backend/dearrow.rs).
 sha2 = "0.10"
 anyhow = "1"
+# QuickJS, to solve YouTube's JavaScript stream challenges without an external runtime.
+rquickjs = "0.14"
+# Parsing and rewriting stream URLs when solving signature/n challenges.
+url = "2"
 notify-rust = "4"
 # Decodes the seek bar's storyboard sheets into pixels for mpv (see src/backend/storyboard.rs): already a dependency of gpui.
 image = { version = "0.25", default-features = false, features = ["webp", "png"] }

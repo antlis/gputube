@@ -9,8 +9,10 @@ you need the features that use them; the plain Linux release archive expects `mp
 `deno` on `PATH`, plus GTK 3 and WebKitGTK 4.1 libraries (`libgtk-3-0`, `libwebkit2gtk-4.1-0` on
 Debian/Ubuntu), because the release archive is built with the optional Shaka/SABR feature. Linux
 builds without that feature (plain `cargo build`, Nix's default package and the AppImage) do not
-link GTK or WebKitGTK. `deno` is yt-dlp's JavaScript runtime. At startup the app checks for these
-programs and shows a banner if one is missing (`deno` is optional).
+link GTK or WebKitGTK. The app solves YouTube's stream JavaScript challenges with its built-in
+QuickJS engine (Deno or Node is used automatically when installed, for speed); `deno` is also
+yt-dlp's JavaScript runtime. At startup the app checks for these programs and shows a banner if one
+is missing (`deno` is optional).
 
 The experimental Shaka/SABR backend (Settings → Player → Player backend) is an optional Cargo
 feature called `shaka`; it is not compiled into plain `cargo build`/`cargo run` or the AppImage.
@@ -52,7 +54,8 @@ Releases on GitHub have a Linux x86_64 archive (built on Ubuntu 22.04, so it nee
 newer: Ubuntu 22.04+, Debian 12+, Fedora, Arch). Unpack it and run `gputube`; the
 `.desktop` file and icon in it are for your launcher. Install separately:
 
-- the tools above: `mpv`, `yt-dlp`, `deno`
+- the tools above: `mpv`, `yt-dlp`, and optionally `deno` (the app has built-in QuickJS for its
+  stream challenges; `deno` is yt-dlp's runtime)
 - libraries the binary links against, which most desktops already have: xkbcommon (and its X11
   part, `libxkbcommon-x11`) and xcb, GTK 3 (`libgtk-3-0`) and WebKitGTK 4.1
   (`libwebkit2gtk-4.1-0`); it also loads the Vulkan loader and Wayland client library
@@ -107,9 +110,10 @@ chmod +x gputube-*-x86_64.AppImage
 
 Both carry a minimal `libmpv` built from source (with its FFmpeg libraries) as the player, so
 nothing else has to be installed for mpv playback. They do **not** bundle `yt-dlp` or `deno`;
-ordinary videos still play through the app's direct InnerTube lookup, and captions, comments,
-downloads, account sign-in and fallback lookups use `yt-dlp` (and `deno` for YouTube's JavaScript
-challenges) from your `PATH` when they are installed. What neither carries: `libxkbcommon` and
+ordinary videos still play through the app's direct InnerTube lookup (its stream JavaScript
+challenges are solved by built-in QuickJS), and captions, comments, downloads, account sign-in and
+fallback lookups use `yt-dlp` (and optionally `deno`, which yt-dlp uses as its JavaScript runtime)
+from your `PATH` when they are installed. What neither carries: `libxkbcommon` and
 `libxkbcommon-x11` (any desktop with X11 has them), EGL/OpenGL (`libegl1`, `libgl1`), the Vulkan
 loader and a GPU driver, and glibc, so they need glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+,
 Fedora, current Arch). This keeps them

@@ -78,10 +78,12 @@ The full list is in [docs/features.md](docs/features.md).
 | **Nix / NixOS** | `nix run github:antlis/gputube` (mpv-only) or `github:antlis/gputube#gputube-shaka` (with Shaka/SABR); a binary cache avoids the long build |
 | **From source** | `cargo build --release` for mpv only, or add `--features shaka` for the experimental Shaka/SABR backend (needs the libraries listed in the install guide) |
 
-It needs `mpv` and `yt-dlp` at run time (Linux also `libmpv`; `deno` for YouTube's JavaScript
-challenges), except where a package brings them: the Windows installer carries everything, and
-the AppImage carries libmpv (ordinary playback works without `yt-dlp`; it uses `yt-dlp`/`deno` from
-`PATH` for the rest). The experimental Shaka/SABR backend is an optional Cargo feature (`--features shaka`):
+It needs `mpv` and `yt-dlp` at run time (Linux also `libmpv`), except where a package brings them:
+the Windows installer carries everything, and the AppImage carries libmpv (ordinary playback works
+without `yt-dlp`; it uses `yt-dlp` from `PATH` for the rest). YouTube's stream JavaScript challenges
+are solved by the built-in QuickJS engine (Deno or Node is used automatically when installed, for
+speed; `deno` is also yt-dlp's JavaScript runtime when present). The experimental Shaka/SABR
+backend is an optional Cargo feature (`--features shaka`):
 the Linux release archive and Windows builds include it, while plain `cargo build --release`,
 the default Nix package and the AppImage are mpv-only. On Linux a Shaka-enabled build also needs
 system GTK 3, WebKitGTK 4.1 and GStreamer codecs (the AppImage does not bundle them). On Windows

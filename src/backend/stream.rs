@@ -1,7 +1,9 @@
 //! Fast playback resolution: YouTube's InnerTube player API (visionOS client) answered as a
 //! yt-dlp-shaped JSON document, so mpv's ytdl_hook can play ordinary videos without starting
-//! yt-dlp. Anything unusual (live, unavailable, unexpected format selector, no adaptive tracks)
-//! returns None and the caller falls back to yt-dlp.
+//! yt-dlp. The TV client is tried next; its `n` and `signatureCipher` URL challenges are solved
+//! by `backend::jsc` (embedded QuickJS, or Deno/Node when installed). Anything still unusual
+//! (live, unavailable, unexpected format selector, no adaptive tracks) returns None and the caller
+//! falls back to yt-dlp.
 
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -13,6 +15,8 @@ const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, lik
 const VISION_VERSION: &str = "1.02";
 const VISION_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 const WEB_VERSION: &str = "2.20251120.01.00";
+const TV_VERSION: &str = "5.20251120";
+const TV_UA: &str = "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1";
 const VISITOR_TTL: Duration = Duration::from_secs(6 * 3600);
 
 /// What the selected yt-dlp format means for a direct lookup. None means the selector is not
@@ -146,6 +150,111 @@ fn player(video_id: &str, visitor: &str) -> Result<Value, String> {
 fn next_page(video_id: &str) -> Result<Value, String> {
     let body = json!({ "videoId": video_id, "context": { "client": { "clientName": "WEB", "clientVersion": WEB_VERSION, "hl": "en", "gl": "US" } } });
     post("next", body, UA, &[("X-YouTube-Client-Name", "1"), ("X-YouTube-Client-Version", WEB_VERSION)], Duration::from_millis(2500))
+}
+
+/// The TV client's player response. Its stream URLs carry `n` and `signatureCipher`
+/// challenges that `backend::jsc` solves; a signed-in TV account also gets account-only
+/// playback (such as age-restricted videos) through the same request.
+fn tv_player(video_id: &str, token: Option<&str>, sts: Option<u64>) -> Result<Value, String> {
+    let body = json!({
+        "videoId": video_id,
+        "contentCheckOk": true,
+        "racyCheckOk": true,
+        "context": { "client": {
+            "clientName": "TVHTML5", "clientVersion": TV_VERSION,
+            "deviceMake": "Samsung", "deviceModel": "UKS9800",
+            "osName": "Tizen", "osVersion": "2.4.0",
+            "userAgent": TV_UA, "hl": "en", "gl": "US"
+        }},
+        "playbackContext": { "contentPlaybackContext": { "signatureTimestamp": sts } }
+    });
+    let auth = token.map(|t| format!("Bearer {t}"));
+    let mut headers = vec![("X-YouTube-Client-Name", "7"), ("X-YouTube-Client-Version", TV_VERSION), ("Origin", ORIGIN)];
+    if let Some(a) = &auth {
+        headers.push(("Authorization", a));
+    }
+    post("player", body, TV_UA, &headers, Duration::from_secs(8))
+}
+
+/// Gives every format a usable `url`: solves the `n` parameter and, for formats that only
+/// come as a `signatureCipher`, the signature. Formats whose challenge could not be solved
+/// lose their URL and are skipped by `formats`.
+fn unlock_stream_urls(resp: &mut Value, player: &crate::backend::jsc::Player) -> Result<(), String> {
+    struct Entry {
+        url: url::Url,
+        n: Option<String>,
+        sig: Option<(String, String)>,
+    }
+    fn entry(f: &Value) -> Option<Entry> {
+        let (url, sig) = match f.get("url").and_then(Value::as_str).filter(|u| !u.is_empty()) {
+            Some(u) => (u.to_string(), None),
+            None => {
+                let cipher = f.get("signatureCipher").and_then(Value::as_str)?;
+                let q: std::collections::HashMap<String, String> =
+                    url::form_urlencoded::parse(cipher.as_bytes()).map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+                let url = q.get("url")?.clone();
+                let s = q.get("s")?.clone();
+                let sp = q.get("sp").cloned().unwrap_or_else(|| "signature".into());
+                (url, Some((s, sp)))
+            }
+        };
+        let url = url::Url::parse(&url).ok()?;
+        let n = url.query_pairs().find(|(k, _)| k == "n").map(|(_, v)| v.into_owned()).filter(|v| !v.is_empty());
+        Some(Entry { url, n, sig })
+    }
+    let lists = ["adaptiveFormats", "formats"];
+    let mut entries: Vec<Vec<Option<Entry>>> = Vec::new();
+    for list in lists {
+        let fs = resp.pointer(&format!("/streamingData/{list}")).and_then(Value::as_array).cloned().unwrap_or_default();
+        entries.push(fs.iter().map(entry).collect());
+    }
+    let n: Vec<String> = entries.iter().flatten().flatten().filter_map(|e| e.n.clone()).collect();
+    let sig: Vec<String> = entries.iter().flatten().flatten().filter_map(|e| e.sig.as_ref().map(|s| s.0.clone())).collect();
+    if n.is_empty() && sig.is_empty() {
+        return Ok(());
+    }
+    let solved = crate::backend::jsc::solve(player, &n, &sig).map_err(|e| e.to_string())?;
+    for (list, entries) in lists.iter().zip(entries) {
+        let Some(fs) = resp.pointer_mut(&format!("/streamingData/{list}")).and_then(Value::as_array_mut) else { continue };
+        for (f, entry) in fs.iter_mut().zip(entries) {
+            let Some(mut entry) = entry else { continue };
+            let n = entry.n.clone();
+            let sig = entry.sig.clone();
+            let n_ok = match n {
+                Some(c) => match solved.n.get(&c) {
+                    Some(v) => {
+                        let pairs: Vec<(String, String)> = entry
+                            .url
+                            .query_pairs()
+                            .map(|(k, val)| if k == "n" { (k.into_owned(), v.clone()) } else { (k.into_owned(), val.into_owned()) })
+                            .collect();
+                        entry.url.query_pairs_mut().clear().extend_pairs(pairs);
+                        true
+                    }
+                    None => false,
+                },
+                None => true,
+            };
+            let sig_ok = match sig {
+                Some((c, sp)) => match solved.sig.get(&c) {
+                    Some(v) => {
+                        entry.url.query_pairs_mut().append_pair(&sp, v);
+                        true
+                    }
+                    None => false,
+                },
+                None => true,
+            };
+            if let Some(obj) = f.as_object_mut() {
+                if n_ok && sig_ok {
+                    obj.insert("url".into(), json!(entry.url.as_str()));
+                } else {
+                    obj.remove("url");
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn playable(r: &Value) -> bool {
@@ -433,7 +542,7 @@ fn storyboards(resp: &Value, duration: f64) -> Vec<Value> {
     out
 }
 
-fn build(video_id: &str, resp: &Value, next: Option<&Value>, c: Choice) -> Option<Vec<u8>> {
+fn build(video_id: &str, resp: &Value, next: Option<&Value>, c: Choice, ua: &str) -> Option<Vec<u8>> {
     if !playable(resp) {
         return None;
     }
@@ -444,7 +553,7 @@ fn build(video_id: &str, resp: &Value, next: Option<&Value>, c: Choice) -> Optio
     }
     let fmts = formats(resp);
     let (video, audio) = pick(&fmts, c)?;
-    let headers = json!({ "User-Agent": VISION_UA, "Origin": ORIGIN, "Referer": format!("{ORIGIN}/") });
+    let headers = json!({ "User-Agent": ua, "Origin": ORIGIN, "Referer": format!("{ORIGIN}/") });
     let title = details["title"].as_str().unwrap_or(video_id).to_string();
     let mut out = json!({
         "id": video_id,
@@ -487,8 +596,28 @@ fn build(video_id: &str, resp: &Value, next: Option<&Value>, c: Choice) -> Optio
 pub(crate) fn resolve(video_id: &str, format_selector: &str) -> Option<Vec<u8>> {
     let c = choice(format_selector)?;
     let (player_res, next_res) = responses(video_id);
-    let player_res = player_res?;
-    build(video_id, &player_res, next_res.as_ref(), c)
+    if let Some(player_res) = player_res.as_ref() {
+        if let Some(out) = build(video_id, player_res, next_res.as_ref(), c, VISION_UA) {
+            return Some(out);
+        }
+    }
+    // The TV client's URLs carry n/signature challenges which `backend::jsc` solves with
+    // the built-in QuickJS engine when no Deno/Node is installed. Signed in, the TV client
+    // also plays account-only videos; anonymous, it is a challenge-solving fallback.
+    let player = crate::backend::jsc::player().ok()?;
+    let token = crate::backend::oauth::access_token();
+    let (next_tx, next_rx) = std::sync::mpsc::channel();
+    let id = video_id.to_string();
+    std::thread::spawn(move || {
+        let _ = next_tx.send(next_page(&id));
+    });
+    let mut tv = tv_player(video_id, token.as_deref(), player.sts).ok()?;
+    if !playable(&tv) {
+        return None;
+    }
+    unlock_stream_urls(&mut tv, &player).ok()?;
+    let next = next_rx.recv_timeout(Duration::from_millis(1200)).ok().and_then(Result::ok);
+    build(video_id, &tv, next.as_ref(), c, TV_UA)
 }
 
 #[cfg(test)]
@@ -553,6 +682,24 @@ mod tests {
         assert!(list[0]["fragments"].as_array().unwrap().len() >= 1);
         assert!(list[0]["url"].as_str().unwrap().contains("storyboard3_L2"));
         assert!(list[2]["url"].as_str().unwrap().contains("storyboard3_L0"));
+    }
+
+    #[test]
+    fn tv_challenges_are_rewritten_in_place() {
+        crate::backend::jsc::remember_solution("testplayer", false, "nchallenge", "nsolved");
+        crate::backend::jsc::remember_solution("testplayer", true, "sigchallenge", "sigsolved");
+        let player = crate::backend::jsc::Player { id: "testplayer".into(), js: String::new(), sts: None };
+        let mut resp = json!({
+            "streamingData": { "adaptiveFormats": [
+                { "itag": 1, "url": "https://example.test/v?n=nchallenge&keep=1" },
+                { "itag": 2, "signatureCipher": "url=https%3A%2F%2Fexample.test%2Fa%3Fz%3D2%26n%3Dnchallenge&s=sigchallenge&sp=signature" }
+            ]}
+        });
+        unlock_stream_urls(&mut resp, &player).unwrap();
+        let a = resp.pointer("/streamingData/adaptiveFormats/0/url").and_then(Value::as_str).unwrap();
+        assert!(a.contains("n=nsolved") && a.contains("keep=1"), "{a}");
+        let b = resp.pointer("/streamingData/adaptiveFormats/1/url").and_then(Value::as_str).unwrap();
+        assert!(b.contains("n=nsolved") && b.contains("signature=sigsolved") && b.contains("z=2"), "{b}");
     }
 
     #[test]

@@ -6,6 +6,7 @@ pub(crate) mod cast;
 pub(crate) mod cli;
 pub(crate) mod dearrow;
 pub(crate) mod http;
+pub(crate) mod jsc;
 pub(crate) mod keybindings;
 pub(crate) mod links;
 pub(crate) mod oauth;

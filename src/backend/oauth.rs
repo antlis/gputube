@@ -3,8 +3,10 @@
 //! The app shows a short code and opens youtube.com/activate in the browser; the
 //! user picks an account and allows access there. The token is saved in a private
 //! config file and is used for the TV Innertube client: personal feeds, history,
-//! subscriptions and playlist changes. Playback itself stays anonymous (yt-dlp has
-//! no OAuth support), so the login is for account data and actions.
+//! subscriptions, playlist changes, and the TV stream fallback. Ordinary playback uses
+//! the anonymous visionOS client; when that fails, the TV client's request carries the
+//! account token when signed in, so account-only videos can play too. Watch-history
+//! reporting from playback is not wired yet.
 
 use crate::backend::store::config_dir;
 use serde::{Deserialize, Serialize};
