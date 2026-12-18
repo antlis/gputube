@@ -1,0 +1,38 @@
+name: OpenCode review
+
+# Advisory review comment on PRs using OpenCode Go. Needs the secret OPENCODE_API_KEY; set the
+# repository variable OPENCODE_MODEL to override the model. Without the key, or if OpenCode
+# errors, the job still succeeds, so the review never blocks a PR.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+jobs:
+  review:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: write
+    timeout-minutes: 15
+    env:
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+    steps:
+      - name: Not configured
+        if: env.OPENCODE_API_KEY == ''
+        run: echo "::notice::OPENCODE_API_KEY is not set, so this PR was not reviewed"
+
+      - uses: actions/checkout@v4
+        if: env.OPENCODE_API_KEY != ''
+
+      - name: Review pull request
+        if: env.OPENCODE_API_KEY != ''
+        continue-on-error: true
+        uses: anomalyco/opencode/github@latest
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          model: ${{ vars.OPENCODE_MODEL || 'opencode-go/kimi-k3' }}
+          use_github_token: true
