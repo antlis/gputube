@@ -4,6 +4,11 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## 0.53.34 - 2026-12-18
+
+### Fixed
+- AppImage: build the minimal libmpv with Lua enabled (`liblua5.2-dev`) so mpv's built-in yt-dlp hook, `osc` option and user Lua scripts work; without Lua, mpv rejected `ytdl-format`, `ytdl-raw-options`, `osc` and `--script` options and videos did not play. The startup tool check no longer shows an optional "deno not found" notice; ordinary playback uses the direct InnerTube lookup without Deno (Stream Tube-style embedded QuickJS support is a future step for JS-challenge fallbacks).
+
 ## 0.53.33 - 2026-12-18
 
 ### Added
