@@ -2,7 +2,7 @@ name: OpenCode review
 
 # Advisory review comment on PRs using OpenCode Go. Needs the secret OPENCODE_API_KEY; set the
 # repository variable OPENCODE_MODEL to override the model. Without the key, or if OpenCode
-# errors, the job still succeeds, so the review never blocks a PR.
+# errors, no comment is posted and the workflow still succeeds, so the review never blocks a PR.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -14,7 +14,6 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-      issues: write
     timeout-minutes: 15
     steps:
       - name: Check configuration
@@ -45,25 +44,63 @@ jobs:
 
       - name: Review pull request
         if: steps.config.outputs.enabled == 'true'
-        continue-on-error: true
         working-directory: ${{ runner.temp }}/review
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           OPENCODE_MODEL: ${{ vars.OPENCODE_MODEL }}
         run: |
-          opencode run --standalone --model "${OPENCODE_MODEL:-opencode-go/deepseek-v4.1-flash}" \
+          cat > opencode.json <<'JSON'
+          {
+            "$schema": "https://opencode.ai/config.json",
+            "websearch": false,
+            "permissions": [
+              { "action": "*", "resource": "*", "effect": "deny" }
+            ]
+          }
+          JSON
+          if opencode run --standalone --model "${OPENCODE_MODEL:-opencode-go/deepseek-v4.1-flash}" \
             --agent plan --file pr.diff \
-            "Review this pull request diff. Focus on correctness, regressions, concurrency and UI-thread blocking, and security. Group findings by severity and cite file and line. Do not modify files." > review.md
-          test -s review.md
+            "Review this pull request diff. Focus on correctness, regressions, concurrency and UI-thread blocking, and security. Group findings by severity and cite file and line. Do not modify files." > review.md; then
+            if [ ! -s review.md ]; then
+              echo "::warning::OpenCode produced no review, so no comment will be posted."
+              rm -f review.md
+            fi
+          else
+            echo "::warning::OpenCode review failed, so no comment will be posted."
+            rm -f review.md
+          fi
+
+      - name: Upload review
+        if: steps.config.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencode-review
+          path: ${{ runner.temp }}/review/review.md
+          if-no-files-found: ignore
+
+  comment:
+    needs: review
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+      issues: write
+    timeout-minutes: 5
+    steps:
+      - name: Download review
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: opencode-review
+          path: ${{ runner.temp }}/review
 
       - name: Post review comment
-        if: steps.config.outputs.enabled == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           if [ ! -s "$RUNNER_TEMP/review/review.md" ]; then
-            echo "::notice::OpenCode produced no review, so no comment was posted."
+            echo "::notice::No review to post."
             exit 0
           fi
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/review/review.md"
