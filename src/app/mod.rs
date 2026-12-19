@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use crate::backend::store::{ChannelFlags, ChannelGroup, Config, History, Seen, Settings};
 use crate::backend::yt::{Comment, Group, Video, fmt_count, fmt_duration};
 use crate::backend::storyboard::{self, Storyboard};
-use crate::backend::{account, cast, cli, dearrow, http, links, oauth, player, prefetch, proxy, store, thumbs, tools, yt};
+use crate::backend::{account, cast, cli, dearrow, http, import, links, oauth, player, prefetch, proxy, store, thumbs, tools, yt};
 use crate::platform::{self, mpris};
 use crate::ui::{icons, textsel};
 use crate::ui::*;
@@ -28,6 +28,7 @@ use crate::ui::*;
 mod browse;
 mod casting;
 mod commands;
+mod data_import;
 mod hints;
 mod images;
 mod input;
@@ -328,11 +329,18 @@ pub(crate) struct GpuTube {
     pub(crate) device_login: DeviceLogin,
     /// The browser the Connect panel has selected (yt-dlp spec, e.g. "firefox").
     pub(crate) connect_browser: String,
+    /// Which page the first-run/login modal shows.
+    pub(crate) welcome_panel: WelcomePanel,
     /// Pending cookies.txt path in Settings → Advanced.
     pub(crate) import_path: String,
     pub(crate) import_focus: FocusHandle,
     /// Result of the last cookies.txt import, shown under the field.
     pub(crate) import_msg: Option<(bool, String)>,
+    /// Data export path, its focus, and the latest parse/import result.
+    pub(crate) data_import_path: String,
+    pub(crate) data_import_focus: FocusHandle,
+    pub(crate) data_import: DataImportState,
+    pub(crate) data_import_attempt: u64,
     /// Like/subscription state of the video with this id.
     pub(crate) status: Option<(String, VideoStatus)>,
     /// Video whose state was last requested, so a failure isn't retried every tick.
@@ -586,9 +594,14 @@ impl GpuTube {
             connect: Connect::Idle,
             device_login: DeviceLogin::default(),
             connect_browser,
+            welcome_panel: WelcomePanel::Choices,
             import_path: String::new(),
             import_focus: cx.focus_handle(),
             import_msg: None,
+            data_import_path: String::new(),
+            data_import_focus: cx.focus_handle(),
+            data_import: DataImportState::Idle,
+            data_import_attempt: 0,
             status: None,
             status_requested: None,
             ended: None,

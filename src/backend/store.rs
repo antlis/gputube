@@ -215,7 +215,7 @@ pub struct Watched {
 }
 
 /// Most recent first.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct History {
     pub items: Vec<Watched>,
 }
@@ -314,7 +314,7 @@ impl LocalPlaylists {
         lists
     }
 
-    fn ensure_watch_later(&mut self) {
+    pub(crate) fn ensure_watch_later(&mut self) {
         if !self.playlists.iter().any(|p| p.id == "WL") {
             self.playlists.insert(0, LocalPlaylist { id: "WL".into(), title: "Watch later".into(), videos: Vec::new() });
         }

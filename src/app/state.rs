@@ -170,6 +170,26 @@ pub(crate) enum Connect {
     Done { me: Me },
 }
 
+/// Which page the first-run/login modal shows.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum WelcomePanel {
+    #[default]
+    Choices,
+    Cookies,
+    Import,
+}
+
+/// Progress and result of importing a data export into the local stores.
+#[derive(Clone, Default)]
+pub(crate) enum DataImportState {
+    #[default]
+    Idle,
+    Loading,
+    Preview { parsed: Arc<import::ParsedImport>, summary: import::ImportSummary },
+    Failed(String),
+    Done(import::ImportSummary),
+}
+
 /// The Connect panel's three checks, in order.
 pub(crate) const PROBE_STEPS: [&str; 3] = ["Browser profile found", "YouTube session valid", "Subscription feed reachable"];
 const DEVICE_PROBE_STEPS: [&str; 3] = ["Google sign-in found", "Google token accepted", "Subscription feed reachable"];

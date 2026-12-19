@@ -44,7 +44,7 @@ impl GpuTube {
 
     /// Local only changed: drop account lists (and ignore their in-flight fetches), then load
     /// the lists of the source that is now selected.
-    fn switch_local_data(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn switch_local_data(&mut self, cx: &mut Context<Self>) {
         self.data_generation.fetch_add(1, Ordering::Relaxed);
         for key in ["subs", "subs.videos", "subs.live", "feed", "playlists", "playlists.videos", "history", "watch-later"] {
             *self.generations.entry(key).or_insert(0) += 1;

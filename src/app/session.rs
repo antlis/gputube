@@ -257,6 +257,11 @@ impl GpuTube {
     pub(crate) fn finish_welcome(&mut self, cx: &mut Context<Self>) {
         self.settings.welcome_seen = true;
         self.settings.save();
+        self.welcome_panel = WelcomePanel::Choices;
+        self.data_import_attempt = self.data_import_attempt.wrapping_add(1);
+        if !matches!(self.data_import, DataImportState::Idle) {
+            self.data_import = DataImportState::Idle;
+        }
         self.sync_embed();
         cx.notify();
     }
@@ -445,10 +450,15 @@ impl GpuTube {
             return;
         }
         // A device-code poll from before must not make that account active after this.
+        let from_welcome = self.welcome_visible();
         self.device_login.attempt += 1;
         self.device_login = DeviceLogin { attempt: self.device_login.attempt, ..Default::default() };
         Auth::Browser(self.connect_browser.clone()).save();
         self.reload_auth(cx);
+        if from_welcome {
+            self.finish_welcome(cx);
+            self.select_tab(Tab::Settings, cx);
+        }
         self.connect = Connect::Running(1);
         self.run_probe(true, cx);
     }
@@ -638,6 +648,9 @@ impl GpuTube {
         }
         self.settings.welcome_seen = false;
         self.settings.save();
+        self.welcome_panel = WelcomePanel::Choices;
+        self.data_import_attempt = self.data_import_attempt.wrapping_add(1);
+        self.data_import = DataImportState::Idle;
         self.connect = Connect::Idle;
         self.import_msg = Some((true, word.to_string()));
         self.sync_embed();
@@ -654,6 +667,7 @@ impl GpuTube {
 
     /// Validate a cookies.txt and keep a private 0600 copy of it as the login.
     pub(crate) fn import_cookies(&mut self, cx: &mut Context<Self>) {
+        let from_welcome = self.welcome_visible();
         // Explorer's "Copy as path" includes quotes; a pasted path should just work.
         let given = self.import_path.trim().trim_matches('"');
         if given.is_empty() {
@@ -697,6 +711,10 @@ impl GpuTube {
         }
         Auth::CookiesFile(dest.clone()).save();
         self.reload_auth(cx);
+        if from_welcome {
+            self.finish_welcome(cx);
+            self.select_tab(Tab::Settings, cx);
+        }
         self.connect = Connect::Idle;
         self.import_path.clear();
         self.import_msg = Some((true, format!("YouTube cookies imported to {}", dest.display())));

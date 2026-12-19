@@ -1,7 +1,19 @@
 # Logging in
 
-How the app uses your YouTube account, the Google sign-in, and the limits of the browser-cookie
-login.
+How the app uses your YouTube account, the Google (InnerTube TV) sign-in, browser cookies, and
+importing your library without an account.
+
+On first run the GPUTube welcome/login modal offers three ways to get your YouTube library into the
+app, plus **Continue without account**. The same choices are in Settings → Account (the **Sign in**
+tab when logged out):
+
+- **Sign in with Google (InnerTube)** — the primary/default option: approve a short code at
+  `youtube.com/activate` to use your YouTube account for subscriptions, playlists, history,
+  recommendations and account actions.
+- **Use browser cookies** — read a signed-in browser's YouTube session, or import a Netscape
+  `cookies.txt`.
+- **Import data** — bring subscriptions, playlists and history into the local stores without an
+  account (FreeTube `.db`, YouTube Takeout `.csv`/`.json`/OPML, or NewPipe JSON).
 
 Subscriptions, playlists, history, recommendations and the account buttons need your YouTube
 login, unless **Local only** is turned on in Settings → SHOW for subscriptions, playlists and
@@ -22,6 +34,23 @@ support): age-restricted and private videos are not unlocked by it, and YouTube 
 reporting from the player is not yet wired to the TV token. A `config.toml` login below still wins
 over the app's login. Local history stays on this device; **Local only** (Settings → SHOW) makes
 subscriptions, playlists and history use local stores and stops watch-history reporting.
+
+## Import data
+
+**Import data** needs no account. In the welcome/login modal or Settings → Account, paste the path
+to an export file, press **Preview**, check what will be added, then **Import into local data**.
+Supported formats:
+
+- **FreeTube** `.db` exports (line-delimited JSON): subscriptions, playlists and history.
+- **YouTube Takeout**: `subscriptions.csv`, `watch-history.json`, and OPML subscription lists.
+- **NewPipe**: subscriptions `.json`.
+
+Imports merge into the local stores without replacing existing data: subscriptions are matched by
+canonical channel id or channel URL, playlists by title, and history/videos by video id; duplicates
+and repeated imports are skipped. Imported subscriptions and playlists work like any other local
+data (subscribe/unsubscribe, playlist edits, local history). Importing turns **Local only** on so
+the tabs show the imported library; switch it off to return to a signed-in account. Export files
+are read locally and are not uploaded anywhere.
 
 ## Browser cookies
 

@@ -207,6 +207,316 @@ impl GpuTube {
             .child(label.into())
     }
 
+    /// The cookies.txt path field and its Import button (Settings and the welcome modal).
+    pub(crate) fn cookies_file_row(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        field_id: &'static str,
+        button_id: &'static str,
+    ) -> gpui::Div {
+        let focused = self.import_focus.is_focused(window);
+        div()
+            .px_4()
+            .py_2()
+            .flex()
+            .gap_2()
+            .child(
+                div()
+                    .id(field_id)
+                    .track_focus(&self.import_focus)
+                    .flex_1()
+                    .min_w_0()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(themed(HOVER))
+                    .border_1()
+                    .border_color(if focused { themed(MUTED) } else { themed(BORDER) })
+                    .text_sm()
+                    .cursor_text()
+                    .map(|d| match (self.import_path.is_empty(), focused) {
+                        (true, false) => d.text_color(themed(MUTED)).child("~/cookies.txt"),
+                        (_, true) => d.text_color(themed(TEXT)).child(self.caret_text("import", &self.import_path, "~/cookies.txt")),
+                        _ => d.text_color(themed(TEXT)).child(self.import_path.clone()),
+                    })
+                    .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
+                        window.focus(&this.import_focus);
+                        cx.notify();
+                    })
+                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                        match edit_text(&mut this.caret, "import", &mut this.import_path, ev, cx) {
+                            Edit::Submit => {
+                                this.import_cookies(cx);
+                                window.blur();
+                            }
+                            Edit::Cancel => window.blur(),
+                            Edit::Changed | Edit::Moved => {}
+                            Edit::Ignored => {
+                                cx.stop_propagation();
+                                return;
+                            }
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    })),
+            )
+            .child(self.cta(button_id, "Import", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                this.import_cookies(cx);
+            }))
+    }
+
+    /// Data export path, Preview, summary and Import (Settings and the welcome modal).
+    pub(crate) fn data_import_panel(&self, window: &Window, cx: &mut Context<Self>, scope: &'static str) -> gpui::Div {
+        let focused = self.data_import_focus.is_focused(window);
+        let loading = matches!(self.data_import, DataImportState::Loading);
+        let mut d = div()
+            .px_4()
+            .py_2()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .id((scope, 0usize))
+                            .track_focus(&self.data_import_focus)
+                            .flex_1()
+                            .min_w_0()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(themed(HOVER))
+                            .border_1()
+                            .border_color(if focused { themed(MUTED) } else { themed(BORDER) })
+                            .text_sm()
+                            .cursor_text()
+                            .map(|d| match (self.data_import_path.is_empty(), focused) {
+                                (true, false) => d.text_color(themed(MUTED)).child("Path to export file (~/Downloads/…)"),
+                                (_, true) => d.text_color(themed(TEXT)).child(self.caret_text("data-import", &self.data_import_path, "~/Downloads/…")),
+                                _ => d.text_color(themed(TEXT)).child(self.data_import_path.clone()),
+                            })
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
+                                window.focus(&this.data_import_focus);
+                                cx.notify();
+                            })
+                            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                                match edit_text(&mut this.caret, "data-import", &mut this.data_import_path, ev, cx) {
+                                    Edit::Submit => {
+                                        window.blur();
+                                        this.preview_data_import(cx);
+                                    }
+                                    Edit::Cancel => window.blur(),
+                                    Edit::Changed => this.clear_data_import(cx),
+                                    Edit::Moved | Edit::Ignored => {}
+                                }
+                                cx.stop_propagation();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        self.cta((scope, 1usize), if loading { "Reading…" } else { "Preview" }, false)
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.preview_data_import(cx)),
+                    ),
+            )
+            .child(div().text_xs().text_color(themed(MUTED)).child(
+                "FreeTube .db, YouTube Takeout subscriptions.csv / watch-history.json / OPML, or NewPipe JSON. ~/ works.",
+            ));
+        match &self.data_import {
+            DataImportState::Idle => {}
+            DataImportState::Loading => {
+                d = d.child(div().text_sm().text_color(themed(MUTED)).child("Reading the file…"));
+            }
+            DataImportState::Failed(error) => {
+                d = d.child(div().text_sm().text_color(themed(ACCENT)).child(format!("✕ {error}")));
+            }
+            DataImportState::Preview { parsed, summary } => {
+                let skipped = if summary.skipped > 0 {
+                    format!(" · {} already present", summary.skipped)
+                } else {
+                    String::new()
+                };
+                d = d
+                    .child(div().text_sm().text_color(themed(TEXT)).child(format!("Detected: {}", parsed.source)))
+                    .child(div().text_xs().text_color(themed(MUTED)).child(format!("New: {}{skipped}", summary.describe_new())));
+                if summary.total_new() > 0 {
+                    d = d.child(
+                        self.cta((scope, 2usize), "Import into local data", true)
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.confirm_data_import(cx)),
+                    );
+                } else {
+                    d = d.child(div().text_sm().text_color(themed(MUTED)).child(
+                        "Nothing new to import — everything in this file is already in your local data.",
+                    ));
+                }
+            }
+            DataImportState::Done(summary) => {
+                d = d.child(div().text_sm().text_color(themed(MUTED)).child(format!("✓ Imported {}", summary.describe_new())));
+            }
+        }
+        d
+    }
+
+    fn welcome_choices(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let text = |title: &'static str, desc: &'static str| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_sm().text_color(themed(TEXT)).child(title))
+                .child(div().text_xs().text_color(themed(MUTED)).child(desc))
+        };
+        let card = || div().p_4().rounded_lg().border_1().border_color(themed(BORDER)).bg(themed(HOVER)).flex().items_center().gap_3();
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(div().text_sm().text_color(themed(MUTED)).child(
+                "Choose how to bring your YouTube subscriptions, playlists and history into GPUTube. No password is ever asked.",
+            ))
+            .child(
+                card()
+                    .child(text(
+                        "Sign in with Google (InnerTube)",
+                        "TV device-code sign-in: approve a short code at youtube.com/activate in any browser, no password asked.",
+                    ))
+                    .child(
+                        self.cta("welcome-google", "Sign in with Google", true)
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.welcome_google(cx)),
+                    ),
+            )
+            .child(
+                card()
+                    .child(text(
+                        "Use browser cookies",
+                        "Read a signed-in browser's YouTube session, or import a Netscape cookies.txt.",
+                    ))
+                    .child(self.cta("welcome-cookies", "Browser cookies", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                        this.welcome_panel = WelcomePanel::Cookies;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                card()
+                    .child(text(
+                        "Import data",
+                        "Bring subscriptions, playlists and history from FreeTube, YouTube Takeout or NewPipe. No account needed.",
+                    ))
+                    .child(self.cta("welcome-import", "Import data", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                        this.welcome_panel = WelcomePanel::Import;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .pt_2()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        self.cta("welcome-skip", "Continue without account", false)
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.finish_welcome(cx)),
+                    )
+                    .child(div().text_xs().text_color(themed(MUTED)).child("Esc continues without an account.")),
+            )
+    }
+
+    fn welcome_cookies(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let detected: Vec<&str> = BROWSERS.iter().filter(|(_, spec, _)| Auth::installed(spec)).map(|(name, ..)| *name).collect();
+        let mut d = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_lg().text_color(themed(TEXT)).child("Use browser cookies"))
+                    .child(div().flex_1())
+                    .child(
+                        self.cta("welcome-cookies-back", "Back", false)
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                                this.welcome_panel = WelcomePanel::Choices;
+                                cx.notify();
+                            }),
+                    ),
+            )
+            .child(div().text_sm().text_color(themed(MUTED)).child(
+                "Reads youtube.com's session from a browser you are signed in to. No password is ever asked. You can also import a cookies.txt below.",
+            ))
+            .child(div().pt_2().flex().flex_wrap().gap_1().children(BROWSERS.iter().enumerate().map(|(i, (name, spec, _))| {
+                self.chip(("welcome-browser", i), *name, self.connect_browser == *spec)
+                    .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                        this.connect_browser = (*spec).to_string();
+                        cx.notify();
+                    })
+            })))
+            .child(div().text_xs().text_color(themed(MUTED)).child(if detected.is_empty() {
+                "No supported browser found in PATH — importing a cookies.txt below still works.".to_string()
+            } else {
+                format!("Detected: {}", detected.join(", "))
+            }))
+            .child(
+                div()
+                    .pt_1()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        self.cta("welcome-connect-browser", "Connect browser", true)
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.start_connect(cx)),
+                    )
+                    .child(div().text_xs().text_color(themed(MUTED)).child("Keeps a private copy of the session and refreshes it.")),
+            )
+            .child(div().pt_3().text_xs().text_color(themed(MUTED)).child("OR IMPORT COOKIES.TXT"))
+            .child(self.cookies_file_row(window, cx, "welcome-import-field", "welcome-import-go"))
+            .child(div().text_xs().text_color(themed(MUTED)).child(
+                "A Netscape cookies.txt exported from a browser. It contains your YouTube session, so keep it private.",
+            ));
+        if let Some((ok, msg)) = &self.import_msg {
+            d = d.child(
+                div()
+                    .text_xs()
+                    .text_color(if *ok { themed(MUTED) } else { themed(ACCENT) })
+                    .child(format!("{} {msg}", if *ok { "✓" } else { "✕" })),
+            );
+        }
+        d
+    }
+
+    fn welcome_import(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_lg().text_color(themed(TEXT)).child("Import data"))
+                    .child(div().flex_1())
+                    .child(
+                        self.cta("welcome-import-back", "Back", false)
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                                this.welcome_panel = WelcomePanel::Choices;
+                                cx.notify();
+                            }),
+                    ),
+            )
+            .child(div().text_sm().text_color(themed(MUTED)).child(
+                "Bring subscriptions, playlists and history from FreeTube, YouTube Takeout or NewPipe. Files stay on this device and no account is needed; importing turns Local only on.",
+            ))
+            .child(self.data_import_panel(window, cx, "welcome-data-import"))
+    }
+
     /// The ACCOUNT section: the Connect YouTube panel (browser, cookies.txt, config.toml),
     /// the three-step check, and cookies.txt import under Advanced.
     pub(crate) fn connect_section(&mut self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
@@ -313,61 +623,17 @@ impl GpuTube {
                         this.start_connect(cx);
                     })))
                     .child(div().px_4().pt_4().pb_1().text_xs().text_color(themed(MUTED)).child("ADVANCED"));
-                // Path field for a Netscape cookies.txt (own field, not a Settings value).
-                let focused = self.import_focus.is_focused(window);
-                d = d.child(
-                    div()
-                        .px_4()
-                        .py_2()
-                        .flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .id("import-field")
-                                .track_focus(&self.import_focus)
-                                .flex_1()
-                                .min_w_0()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .bg(themed(HOVER))
-                                .border_1()
-                                .border_color(if focused { themed(MUTED) } else { themed(BORDER) })
-                                .text_sm()
-                                .cursor_text()
-                                .map(|d| match (self.import_path.is_empty(), focused) {
-                                    (true, false) => d.text_color(themed(MUTED)).child("~/cookies.txt"),
-                                    (_, true) => d.text_color(themed(TEXT)).child(self.caret_text("import", &self.import_path, "~/cookies.txt")),
-                                    _ => d.text_color(themed(TEXT)).child(self.import_path.clone()),
-                                })
-                                .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
-                                    window.focus(&this.import_focus);
-                                    cx.notify();
-                                })
-                                .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                                    match edit_text(&mut this.caret, "import", &mut this.import_path, ev, cx) {
-                                        Edit::Submit => {
-                                            this.import_cookies(cx);
-                                            window.blur();
-                                        }
-                                        Edit::Cancel => window.blur(),
-                                        Edit::Changed | Edit::Moved => {}
-                                        Edit::Ignored => {
-                                            cx.stop_propagation();
-                                            return;
-                                        }
-                                    }
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                })),
-                        )
-                        .child(self.cta("import-go", "Import", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
-                            this.import_cookies(cx);
-                        })),
-                );
-                d = d.child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child(
-                    "A Netscape cookies.txt exported from a browser. It contains your YouTube session, so keep it private.",
-                ));
+                d = d
+                    .child(self.cookies_file_row(window, cx, "import-field", "import-go"))
+                    .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child(
+                        "A Netscape cookies.txt exported from a browser. It contains your YouTube session, so keep it private.",
+                    ))
+                    .child(div().px_4().pt_4().pb_1().text_xs().text_color(themed(MUTED)).child("OR IMPORT DATA"))
+                    .child(div().px_4().text_sm().text_color(themed(TEXT)).child("Import subscriptions, playlists and history"))
+                    .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child(
+                        "Read a FreeTube .db, YouTube Takeout subscriptions.csv / watch-history.json / OPML, or NewPipe JSON file into the local stores. No account is needed; after importing, Local only turns on.",
+                    ))
+                    .child(self.data_import_panel(window, cx, "account-data-import"));
             }
             Connect::Idle if is_device => {
                 let info = oauth::account().unwrap_or_default();
@@ -520,8 +786,13 @@ impl GpuTube {
         d
     }
 
-    /// The first-run screen: offer to connect, or continue without an account (Esc does the same).
-    pub(crate) fn render_welcome(&self, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+    /// The first-run/login modal: InnerTube sign-in, browser cookies, import data, or skip (Esc).
+    pub(crate) fn render_welcome(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+        let body = match self.welcome_panel {
+            WelcomePanel::Choices => self.welcome_choices(cx),
+            WelcomePanel::Cookies => self.welcome_cookies(window, cx),
+            WelcomePanel::Import => self.welcome_import(window, cx),
+        };
         div()
             .id("welcome")
             .occlude()
@@ -535,8 +806,11 @@ impl GpuTube {
             .bg(themed(BG))
             .child(
                 div()
-                    .w(px(560.))
-                    .max_w(relative(0.9))
+                    .id("welcome-card")
+                    .w(px(640.))
+                    .max_w(relative(0.92))
+                    .max_h(relative(0.92))
+                    .overflow_y_scroll()
                     .p_8()
                     .rounded_xl()
                     .bg(themed(PANEL))
@@ -546,19 +820,7 @@ impl GpuTube {
                     .flex_col()
                     .gap_3()
                     .child(div().text_2xl().text_color(themed(TEXT)).child("GPUTube"))
-                    .child(div().text_sm().text_color(themed(MUTED)).child(
-                        "Connect your YouTube account to see your subscriptions, playlists and history. No password is ever asked: sign in with Google by approving a short code in your browser.",
-                    ))
-                    .child(
-                        div().pt_2().flex().gap_2().child(self.cta("welcome-connect", "Sign in with Google", true).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
-                            this.welcome_google(cx);
-                        })).child(
-                            self.cta("welcome-skip", "Continue without account", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
-                                this.finish_welcome(cx);
-                            }),
-                        ),
-                    )
-                    .child(div().pt_1().text_xs().text_color(themed(MUTED)).child("Esc continues without an account.")),
+                    .child(body),
             )
     }
 
@@ -714,9 +976,18 @@ impl GpuTube {
         }
         let net = self.network_rows(&query, window, cx);
         sections.push(("NETWORK", net));
-        let show_account = matches("Connect YouTube", "account login logged in sign in with google tv device code switch account add account browser connect cookies import");
+        let show_import = matches(
+            "Import data",
+            "Import subscriptions playlists history FreeTube YouTube Takeout NewPipe OPML local",
+        );
+        let show_account = matches(
+            "Connect YouTube",
+            "account login logged in sign in with google tv device code switch account add account browser connect cookies cookies.txt",
+        ) || (!self.cfg.has_auth() && show_import);
+        let import_standalone = show_import && self.cfg.has_auth();
         let nothing = sections.iter().all(|(_, rows)| rows.is_empty())
             && !show_account
+            && !import_standalone
             && !self.shortcuts().iter().any(|(k, what)| matches(k, what))
             && !matches("Keyboard shortcuts", "keys");
         let focused = self.settings_focus.is_focused(window);
@@ -768,6 +1039,19 @@ impl GpuTube {
             .py_2()
             .child(search)
             .when(show_account, |d| d.child(self.connect_section(window, cx)))
+            .when(import_standalone, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(div().px_4().pt_4().pb_2().text_xs().text_color(themed(MUTED)).child("IMPORT DATA"))
+                        .child(div().px_4().text_sm().text_color(themed(TEXT)).child("Import subscriptions, playlists and history"))
+                        .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child(
+                            "Read a FreeTube .db, YouTube Takeout subscriptions.csv / watch-history.json / OPML, or NewPipe JSON file into the local stores. After importing, Local only turns on.",
+                        ))
+                        .child(self.data_import_panel(window, cx, "settings-data-import")),
+                )
+            })
             .when(nothing, |d| d.child(self.status("No settings match.")))
             .children(sections.into_iter().filter(|(_, rows)| !rows.is_empty()).map(|(title, rows)| {
                 div()

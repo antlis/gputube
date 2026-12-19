@@ -502,7 +502,7 @@ impl Render for GpuTube {
         self.hint_targets.borrow_mut().clear();
         let hint_overlay = self.hints.as_ref().map(|(targets, typed)| hint_labels(targets, typed));
         let sheet = self.show_keys.then(|| self.render_cheatsheet(cx));
-        let welcome = self.welcome_visible().then(|| self.render_welcome(cx));
+        let welcome = self.welcome_visible().then(|| self.render_welcome(window, cx));
         div()
             .size_full()
             .relative()
