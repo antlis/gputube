@@ -578,6 +578,11 @@ fn list(cfg: &Config, target: &str, limit: usize, on: &mut dyn FnMut(Video)) -> 
         return fast_first(target, |on| any_account(cfg, |a| a.channel_videos(&channel, tab, limit, on)), on, |on| videos(cfg, target, limit, on));
     }
     let Some(id) = browse_id(target) else { return videos(cfg, target, limit, on) };
+    if matches!(cfg.auth, crate::backend::auth::Auth::Device) {
+        let start = std::time::Instant::now();
+        let n = crate::backend::account::with_shared(cfg, |a| a.browse_videos(&id, limit, &mut *on))?;
+        return Ok(timing(&format!("innertube {target} ({n})"), start));
+    }
     fast_first(
         target,
         // Nothing at all may mean kept cookies that YouTube no longer takes as a login.
@@ -595,6 +600,10 @@ fn thumb(e: &Entry) -> Option<String> {
 /// Subscribed channels, in YouTube's order (the UI sorts them once complete).
 pub fn subscriptions(cfg: &Config, on: &mut dyn FnMut(Group)) -> Result<(), String> {
     let start = std::time::Instant::now();
+    if matches!(cfg.auth, crate::backend::auth::Auth::Device) {
+        let n = crate::backend::account::with_shared(cfg, |a| a.subscribed_channels(&mut *on))?;
+        return Ok(timing(&format!("innertube channels ({n})"), start));
+    }
     match crate::backend::account::with_shared(cfg, |a| a.subscribed_channels(&mut *on).and_then(|n| if n > 0 { Ok(n) } else { Err("empty".into()) })) {
         Ok(n) => return Ok(timing(&format!("innertube channels ({n})"), start)),
         Err(e) => {
@@ -698,6 +707,7 @@ pub fn auth_probe(cfg: &Config) -> Result<(), String> {
 /// yt-dlp when the account can't be reached that way. The returned token fetches the next page;
 /// the yt-dlp fallback has none.
 pub fn history(cfg: &Config, account: Option<Arc<Account>>, limit: usize, on: &mut dyn FnMut(Video)) -> Result<Option<String>, String> {
+    let device = matches!(cfg.auth, crate::backend::auth::Auth::Device);
     let page = match account {
         Some(a) => a.history(limit),
         None => crate::backend::account::with_shared(cfg, |a| a.history(limit)),
@@ -707,8 +717,9 @@ pub fn history(cfg: &Config, account: Option<Arc<Account>>, limit: usize, on: &m
             page.videos.into_iter().for_each(on);
             Ok(page.next)
         }
-        // yt-dlp would fail on the same login, only less clearly.
-        Err(e) if e == crate::backend::account::SIGNED_OUT => Err(e),
+        // A TV login has no yt-dlp cookie to fall back to; an empty history is a valid answer.
+        Ok(page) if device => Ok(page.next),
+        Err(e) if e == crate::backend::account::SIGNED_OUT || device => Err(e),
         _ => videos(cfg, ":ythistory", limit, on).map(|_| None),
     }
 }
@@ -1254,6 +1265,19 @@ pub fn playlists(cfg: &Config, on: &mut dyn FnMut(Group)) -> Result<(), String> 
     // Through the account, like the other lists, so they all go by the same login; yt-dlp reads
     // the browser's cookies by itself and may disagree. Watch later and Liked are ours: they go
     // out only with a real answer, or a refused login would look like a list of two.
+    if matches!(cfg.auth, crate::backend::auth::Auth::Device) {
+        let found = crate::backend::account::with_shared(cfg, |a| a.playlists())?;
+        on(Group { id: "WL".into(), title: "Watch later".into(), url: ":ytwatchlater".into(), thumb: None, subscribers: None, privacy: None });
+        on(Group {
+            id: "LL".into(),
+            title: "Liked videos".into(),
+            url: "https://www.youtube.com/playlist?list=LL".into(),
+            thumb: None,
+            subscribers: None, privacy: None,
+        });
+        found.into_iter().for_each(on);
+        return Ok(());
+    }
     let found = match crate::backend::account::with_shared(cfg, |a| a.playlists()) {
         Ok(found) => found,
         Err(e) if e == crate::backend::account::SIGNED_OUT => return Err(e),

@@ -854,7 +854,24 @@ fn collect_history(v: &Value, day: &mut String, out: &mut Vec<Video>) {
                     _ => {}
                 });
             }
-            None => m.values().for_each(|v| collect_history(v, day, out)),
+            None => {
+                if let Some(tile) = m.get("tileRenderer") {
+                    out.extend(tile_video(tile, day));
+                    return;
+                }
+                if let Some(lockup) = m.get("lockupViewModel") {
+                    out.extend(history_video(lockup, day));
+                    return;
+                }
+                if let Some(short) = m.get("shortsLockupViewModel") {
+                    out.extend(history_short(short, day));
+                    return;
+                }
+                if let Some(title) = m.get("itemSectionHeaderRenderer").and_then(|h| h.get("title").and_then(renderer_text)) {
+                    *day = watched_day(&title);
+                }
+                m.values().for_each(|v| collect_history(v, day, out));
+            }
         },
         Value::Array(a) => a.iter().for_each(|v| collect_history(v, day, out)),
         _ => {}
@@ -1630,6 +1647,28 @@ mod tests {
         assert_eq!(channels[0].thumb.as_deref(), Some("https://example/thumb"));
         assert_eq!(channels[0].subscribers, Some(1200));
         assert_eq!(channels[1].id, "UCLIST00000000000000000");
+    }
+
+    #[test]
+    fn tv_history_tiles_outside_item_sections_parse() {
+        let page = json!({
+            "contents": { "tvBrowseRenderer": { "content": { "tvSurfaceContentRenderer": {
+                "content": { "gridRenderer": { "items": [{ "tileRenderer": {
+                    "contentType": "TILE_CONTENT_TYPE_VIDEO",
+                    "contentId": "dQw4w9WgXcQ",
+                    "metadata": { "tileMetadataRenderer": {
+                        "title": { "simpleText": "Song" },
+                        "lines": []
+                    } }
+                }}] } }
+            } } } }
+        });
+        let mut day = String::new();
+        let mut out = Vec::new();
+        collect_history(&page, &mut day, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].id, "dQw4w9WgXcQ");
+        assert_eq!(out[0].title, "Song");
     }
 
     #[test]

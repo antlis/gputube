@@ -189,6 +189,94 @@ impl GpuTube {
             })
     }
 
+    fn account_avatar_key(acc: &oauth::AccountInfo) -> String {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (acc.name.as_str(), acc.handle.as_deref(), acc.avatar.as_deref()).hash(&mut h);
+        format!("account-{:016x}", h.finish())
+    }
+
+    fn account_avatar(&mut self, acc: &oauth::AccountInfo, size: f32, cx: &mut Context<Self>) -> AnyElement {
+        let key = Self::account_avatar_key(acc);
+        if let Some(url) = acc.avatar.clone().filter(|_| !self.thumbs_failed.contains(&key)) {
+            return self.thumb_el(&key, Some(url), size, size, px(size / 2.), cx);
+        }
+        let initial = acc
+            .name
+            .trim()
+            .chars()
+            .find(|c| !c.is_whitespace())
+            .or_else(|| acc.handle.as_deref().and_then(|h| h.trim_start_matches('@').chars().next()))
+            .unwrap_or('?')
+            .to_uppercase()
+            .to_string();
+        div()
+            .size(px(size))
+            .flex_none()
+            .rounded_full()
+            .bg(themed(HOVER))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_sm()
+            .text_color(themed(TEXT))
+            .child(initial)
+            .into_any_element()
+    }
+
+    fn account_chip(&mut self, acc: oauth::AccountInfo, active: bool, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let name = if acc.name.trim().is_empty() { "YouTube account".to_string() } else { acc.name.trim().to_string() };
+        let avatar = self.account_avatar(&acc, 36., cx);
+        let ring = div()
+            .p(px(2.))
+            .rounded_full()
+            .border_2()
+            .border_color(if active { themed(ACCENT) } else { themed(BORDER) })
+            .child(avatar);
+        let label = div().w_full().flex().justify_center().child(
+            div()
+                .max_w(px(84.))
+                .truncate()
+                .text_xs()
+                .text_color(if active { themed(ACCENT) } else { themed(MUTED) })
+                .child(name.clone()),
+        );
+        let mut chip = div()
+            .id(("switch-account", index))
+            .w(px(92.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_1()
+            .child(ring)
+            .child(label)
+            .tooltip(tip(if active { "Active account".to_string() } else { format!("Switch to {name}") }));
+        if !active {
+            chip = chip.cursor_pointer().hover(|d| d.opacity(0.85)).on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                this.switch_account(index, cx);
+            });
+        }
+        chip.into_any_element()
+    }
+
+    /// The saved Google accounts as avatar circles, the active one highlighted.
+    fn account_switcher(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let active = oauth::account();
+        let others = oauth::other_accounts();
+        if active.is_none() || others.is_empty() {
+            return None;
+        }
+        let mut items: Vec<AnyElement> = Vec::new();
+        if let Some(acc) = active {
+            items.push(self.account_chip(acc, true, usize::MAX, cx));
+        }
+        for (i, acc) in others.into_iter().enumerate() {
+            items.push(self.account_chip(acc, false, i, cx));
+        }
+        Some(div().px_4().pb_2().flex().flex_wrap().items_start().gap_3().children(items).into_any_element())
+    }
+
     /// A button in the Connect panel: accent when `primary`, neutral otherwise.
     pub(crate) fn cta(&self, id: impl Into<ElementId>, label: impl Into<SharedString>, primary: bool) -> Stateful<gpui::Div> {
         div()
@@ -635,7 +723,6 @@ impl GpuTube {
             }
             Connect::Idle if is_device => {
                 let info = oauth::account().unwrap_or_default();
-                let accounts = oauth::other_accounts();
                 d = d.child(dot_line("●", format!("Signed in with Google as {}", info.name), TEXT));
                 let avatar = info.avatar.clone().map(|url| self.thumb_el("connect-avatar", Some(url), 20., 20., px(10.), cx));
                 if info.handle.is_some() || avatar.is_some() {
@@ -655,15 +742,9 @@ impl GpuTube {
                             this.logout(cx);
                         })),
                 );
-                if !accounts.is_empty() {
+                if let Some(switcher) = self.account_switcher(cx) {
                     d = d.child(div().px_4().pt_2().pb_1().text_xs().text_color(themed(MUTED)).child("SWITCH ACCOUNT"));
-                    d = d.child(
-                        div().px_4().pb_2().flex().flex_wrap().gap_2().children(accounts.iter().enumerate().map(|(i, acc)| {
-                            self.cta(("switch-account", i), acc.name.clone(), false).on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
-                                this.switch_account(i, cx);
-                            })
-                        })),
-                    );
+                    d = d.child(switcher);
                 }
             }
             Connect::Idle => {
@@ -746,7 +827,6 @@ impl GpuTube {
                 };
                 d = d.child(div().px_4().pb_1().flex().items_center().gap_2().text_sm().text_color(themed(MUTED)).children(avatar).child(word));
                 d = d.children(connect.steps(is_device));
-                let accounts = if is_device { oauth::other_accounts() } else { Vec::new() };
                 d = d.child(
                     div().px_4().py_2().flex().flex_wrap().gap_2()
                         .child(self.cta("connect-test", "Test connection", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
@@ -760,15 +840,11 @@ impl GpuTube {
                             this.logout(cx);
                         })),
                 );
-                if !accounts.is_empty() {
-                    d = d.child(div().px_4().pt_2().pb_1().text_xs().text_color(themed(MUTED)).child("SWITCH ACCOUNT"));
-                    d = d.child(
-                        div().px_4().pb_2().flex().flex_wrap().gap_2().children(accounts.iter().enumerate().map(|(i, acc)| {
-                            self.cta(("switch-account", i), acc.name.clone(), false).on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
-                                this.switch_account(i, cx);
-                            })
-                        })),
-                    );
+                if is_device {
+                    if let Some(switcher) = self.account_switcher(cx) {
+                        d = d.child(div().px_4().pt_2().pb_1().text_xs().text_color(themed(MUTED)).child("SWITCH ACCOUNT"));
+                        d = d.child(switcher);
+                    }
                 }
             }
         }
