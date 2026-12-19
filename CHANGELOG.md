@@ -4,7 +4,7 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
-## Unreleased
+## 0.53.39 - 2026-12-19
 
 ### Added
 - **Import data** in Settings → Account and the first-run/login modal: bring subscriptions, playlists and history into the local stores from FreeTube `.db` (line-delimited JSON exports), YouTube Takeout (`subscriptions.csv`, `watch-history.json`, OPML), and NewPipe subscriptions JSON. A preview shows what will be added, existing local data is kept, duplicates are skipped, and importing turns Local only on.
