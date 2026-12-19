@@ -126,7 +126,7 @@ impl GpuTube {
                 }
                 // Local playlists have no description or privacy to sync.
                 PlaylistEdit::Describe(_) => {
-                    self.notice = Some("Description saved".into());
+                    self.notice = Some("Descriptions are only on YouTube".into());
                     cx.notify();
                 }
             }
@@ -170,6 +170,7 @@ impl GpuTube {
     pub(crate) fn set_playlist_privacy(&mut self, playlist: Group, privacy: &'static str, cx: &mut Context<Self>) {
         self.playlist_menu = None;
         if self.local_data() {
+            self.notice = Some("Playlist privacy is only on YouTube".into());
             cx.notify();
             return;
         }

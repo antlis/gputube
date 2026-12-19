@@ -153,14 +153,16 @@ fn writer() -> &'static mpsc::Sender<WriteJob> {
     static WRITER: OnceLock<mpsc::Sender<WriteJob>> = OnceLock::new();
     WRITER.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<WriteJob>();
-        let _ = std::thread::Builder::new().name("gputube-store".into()).spawn(move || {
+        if let Err(e) = std::thread::Builder::new().name("gputube-store".into()).spawn(move || {
             for job in rx {
                 let res = (job.run)();
                 if let Some(reply) = job.reply {
                     let _ = reply.send(res);
                 }
             }
-        });
+        }) {
+            eprintln!("gputube: store writer thread failed ({e}); saving synchronously");
+        }
         tx
     })
 }
@@ -178,9 +180,11 @@ pub fn save_data_queued<T: Serialize + Send + 'static>(name: &str, value: T) -> 
         reply: Some(reply),
     };
     if let Err(e) = writer().send(job) {
-        let WriteJob { reply, .. } = e.0;
+        // The background writer is unavailable: do the write here rather than failing forever.
+        let WriteJob { run, reply } = e.0;
+        let res = run();
         if let Some(reply) = reply {
-            let _ = reply.send(Err("store writer stopped".into()));
+            let _ = reply.send(res);
         }
     }
     rx

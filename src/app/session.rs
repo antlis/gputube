@@ -110,8 +110,8 @@ impl GpuTube {
                         }
                     }
                     Err(e) => {
-                        this.local_playlists = previous;
                         if this.data_generation.load(Ordering::Relaxed) == generation {
+                            this.local_playlists = previous;
                             this.playlists.open = previous_open;
                             this.refresh_local_playlists();
                             this.notice = Some(format!("Couldn't save local playlists: {e}"));
@@ -982,10 +982,11 @@ impl GpuTube {
     /// Drop `id` from the history list here. YouTube's own history can't be changed from the app,
     /// so an entry that came from it is hidden until the next refresh brings it back.
     pub(crate) fn forget_video(&mut self, id: &str, cx: &mut Context<Self>) {
+        let existed = self.history.items.iter().any(|w| w.video.id == id);
         self.history.items.retain(|w| w.video.id != id);
         self.history.save();
         if self.local_data() || !self.cfg.has_auth() {
-            self.notice = Some("Removed from history".into());
+            self.notice = Some(if existed { "Removed from history" } else { "Not in history" }.into());
             cx.notify();
             return;
         }

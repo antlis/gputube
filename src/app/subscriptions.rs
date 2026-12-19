@@ -18,9 +18,20 @@ fn channel_url_key(url: &str) -> Option<String> {
     (path.starts_with('@') || path.starts_with("c/") || path.starts_with("user/")).then(|| base.to_lowercase())
 }
 
-/// Whether two channel groups are the same channel, by id or normalised page URL.
+/// A canonical `UC…` channel id in a `/channel/<id>` page URL.
+fn canonical_id_in_url(url: &str) -> Option<&str> {
+    let id = url.split("/channel/").nth(1)?.split(['/', '?', '#']).next()?;
+    id.starts_with("UC").then_some(id)
+}
+
+/// Whether two channel groups are the same channel, by id, normalised page URL, or a canonical
+/// id in the other group's URL.
 pub(crate) fn same_channel(a: &Group, b: &Group) -> bool {
-    a.id == b.id || channel_url_key(&a.url).zip(channel_url_key(&b.url)).is_some_and(|(a, b)| a == b)
+    a.id == b.id
+        || channel_url_key(&a.url).zip(channel_url_key(&b.url)).is_some_and(|(a, b)| a == b)
+        || [(&a.id, &b.url), (&b.id, &a.url)]
+            .into_iter()
+            .any(|(id, url)| id.starts_with("UC") && canonical_id_in_url(url) == Some(id.as_str()))
 }
 
 /// Drop duplicate local subscriptions, preferring a canonical `UC…` id when both are present.
@@ -133,7 +144,10 @@ impl GpuTube {
         if channel.id.starts_with("UC") {
             return Some(channel.id.clone());
         }
-        if self.subs.open.as_ref().is_some_and(|open| same_channel(open, channel)) {
+        if let Some(open) = self.subs.open.as_ref().filter(|open| same_channel(open, channel)) {
+            if open.id.starts_with("UC") {
+                return Some(open.id.clone());
+            }
             if let Some(id) = self.subs.videos.items().iter().find_map(channel_of) {
                 return Some(id.to_string());
             }
@@ -182,8 +196,8 @@ impl GpuTube {
                         }
                     }
                     Err(e) => {
-                        this.local_subs = previous;
                         if this.data_generation.load(Ordering::Relaxed) == generation {
+                            this.local_subs = previous;
                             this.subs.groups = Load::Ready(this.local_subs.clone());
                             this.notice = Some(format!("Couldn't save local subscriptions: {e}"));
                             cx.notify();
@@ -522,5 +536,26 @@ mod tests {
         assert!(dedupe_subscriptions(&mut groups));
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].id, "UCxyz");
+    }
+
+    #[test]
+    fn same_channel_matches_canonical_id_in_other_url() {
+        let open = Group {
+            id: "UCxyz".into(),
+            title: "Handle".into(),
+            url: "https://www.youtube.com/@handle/videos".into(),
+            thumb: None,
+            subscribers: None,
+            privacy: None,
+        };
+        let stored = Group {
+            id: "@handle".into(),
+            title: "Canonical".into(),
+            url: "https://www.youtube.com/channel/UCxyz/videos".into(),
+            thumb: None,
+            subscribers: None,
+            privacy: None,
+        };
+        assert!(same_channel(&open, &stored));
     }
 }
