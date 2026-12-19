@@ -66,9 +66,14 @@ impl GpuTube {
         self.status_requested = None;
         self.playlist_owner = None;
         self.saving = false;
+        self.save_editable = None;
+        self.menu_lists = None;
         self.video_menu = None;
         self.playlist_menu = None;
         self.channel_menu = None;
+        self.confirm_unsub = None;
+        self.confirm_delete_playlist = None;
+        self.confirm_clear_watched = false;
         if self.local_data() {
             self.load_local_subs(cx);
             self.refresh_local_playlists();

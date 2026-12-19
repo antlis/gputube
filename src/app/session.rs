@@ -1,6 +1,23 @@
 use super::*;
 use std::sync::atomic::Ordering;
 
+/// Playlists that can receive the playing video, narrowed by the typed filter.
+fn filter_save_targets(groups: &[Group], filter: &str, editable: &Option<Option<HashSet<String>>>) -> Vec<Group> {
+    let filter = filter.to_lowercase();
+    groups
+        .iter()
+        // "Liked videos" isn't a playlist you can add to, nor are ones you only saved from others
+        // (Watch later is not in YouTube's list, and always works).
+        .filter(|g| g.id != "LL" && g.title.to_lowercase().contains(&filter))
+        .filter(|g| match editable {
+            Some(Some(editable)) => g.id == "WL" || editable.contains(&g.id),
+            Some(None) => true,
+            None => false,
+        })
+        .cloned()
+        .collect()
+}
+
 impl GpuTube {
     /// An account list failed like a login that stopped working (expired cookies, a browser
     /// profile that is gone): show it in Settings → Account, where Try again / Choose another
@@ -25,7 +42,8 @@ impl GpuTube {
         self.save_editable = None;
         if self.local_data() {
             self.refresh_local_playlists();
-            self.save_editable = Some(None);
+            let editable = self.local_playlists.playlists.iter().map(|p| p.id.clone()).collect();
+            self.save_editable = Some(Some(editable));
         } else {
             if let Some(video) = self.current.as_ref().map(|v| v.id.clone()) {
                 let id = video.clone();
@@ -56,7 +74,6 @@ impl GpuTube {
 
     /// Playlists you can save to, narrowed by the typed filter.
     pub(crate) fn save_targets(&self) -> Vec<Group> {
-        let filter = self.save_filter.to_lowercase();
         let local_groups;
         let groups: &[Group] = if self.local_data() {
             local_groups = self.local_playlists.groups();
@@ -64,18 +81,7 @@ impl GpuTube {
         } else {
             self.playlists.groups.items()
         };
-        groups
-            .iter()
-            // "Liked videos" isn't a playlist you can add to, nor are ones you only saved from others
-            // (Watch later is not in YouTube's list, and always works).
-            .filter(|g| g.id != "LL" && g.title.to_lowercase().contains(&filter))
-            .filter(|g| match &self.save_editable {
-                Some(Some(editable)) => g.id == "WL" || editable.contains(&g.id),
-                Some(None) => true,
-                None => false,
-            })
-            .cloned()
-            .collect()
+        filter_save_targets(groups, &self.save_filter, &self.save_editable)
     }
 
     /// Apply a local playlist change in memory and persist it on the background writer.
@@ -88,16 +94,22 @@ impl GpuTube {
     ) {
         let generation = self.data_generation.load(Ordering::Relaxed);
         let previous = self.local_playlists.clone();
-        let previous_open = self.playlists.open.clone();
         let version = self.local_playlists_version.wrapping_add(1);
         self.local_playlists_version = version;
         let result = mutate(&mut self.local_playlists);
         let snapshot = self.local_playlists.clone();
         let rx = store::save_data_queued("local_playlists", snapshot);
         self.refresh_local_playlists();
-        let task = blocking::unblock(move || rx.recv().unwrap_or_else(|_| Err("store writer stopped".into())));
         cx.spawn(async move |this, cx| {
-            let res = task.await;
+            let res = loop {
+                match rx.try_recv() {
+                    Ok(res) => break res,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        cx.background_executor().timer(std::time::Duration::from_millis(20)).await;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break Err("store writer stopped".into()),
+                }
+            };
             this.update(cx, |this, cx| {
                 if this.local_playlists_version != version {
                     return;
@@ -110,10 +122,11 @@ impl GpuTube {
                         }
                     }
                     Err(e) => {
-                        if this.data_generation.load(Ordering::Relaxed) == generation {
-                            this.local_playlists = previous;
-                            this.playlists.open = previous_open;
+                        this.local_playlists = previous;
+                        if this.local_data() {
                             this.refresh_local_playlists();
+                        }
+                        if this.data_generation.load(Ordering::Relaxed) == generation {
                             this.notice = Some(format!("Couldn't save local playlists: {e}"));
                             cx.notify();
                         }
@@ -1080,5 +1093,22 @@ impl GpuTube {
         cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
         self.notice = Some(format!("Link copied at {}: {link}", fmt_duration(secs as f64)));
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group(id: &str, title: &str) -> Group {
+        Group { id: id.into(), title: title.into(), url: String::new(), thumb: None, subscribers: None, privacy: None }
+    }
+
+    #[test]
+    fn save_targets_include_local_playlists() {
+        let groups = vec![group("WL", "Watch later"), group("local-1", "Music"), group("LL", "Liked videos")];
+        let editable = Some(Some(groups.iter().filter(|g| g.id != "LL").map(|g| g.id.clone()).collect()));
+        let ids: Vec<String> = filter_save_targets(&groups, "", &editable).into_iter().map(|g| g.id).collect();
+        assert_eq!(ids, ["WL", "local-1"]);
     }
 }

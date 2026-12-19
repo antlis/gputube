@@ -570,6 +570,7 @@ impl GpuTube {
         if tab == Tab::Playlists && self.local_data() {
             if let Some(p) = self.local_playlists.get(&group.id) {
                 self.playlists.videos = Load::Ready(p.videos.clone());
+                cx.notify();
                 return;
             }
         }

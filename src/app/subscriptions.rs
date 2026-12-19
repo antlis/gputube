@@ -1,27 +1,34 @@
 use super::*;
 use std::sync::atomic::Ordering;
 
-/// A channel page URL without its tab suffix, lower-cased so handle case doesn't matter.
+/// A channel page URL without query/tab suffix, lower-cased so handle case doesn't matter.
 fn channel_url_key(url: &str) -> Option<String> {
-    let mut base = url.trim_end_matches('/');
+    let parsed = url::Url::parse(url.trim()).ok()?;
+    let host = parsed.host_str()?.trim_start_matches("www.").trim_start_matches("m.");
+    if host != "youtube.com" {
+        return None;
+    }
+    let mut path = parsed.path().trim_end_matches('/').to_string();
     for suffix in ["/videos", "/shorts", "/streams"] {
-        if let Some(stripped) = base.strip_suffix(suffix) {
-            base = stripped;
+        if let Some(stripped) = path.strip_suffix(suffix) {
+            path = stripped.to_string();
             break;
         }
     }
-    let base = base.trim_end_matches('/');
-    let path = base.strip_prefix("https://www.youtube.com/")?;
-    if path.starts_with("channel/") {
-        return Some(base.to_string());
+    let path = path.trim_end_matches('/');
+    if let Some(id) = path.strip_prefix("/channel/") {
+        let id = id.split('/').next()?;
+        return Some(format!("channel:{id}"));
     }
-    (path.starts_with('@') || path.starts_with("c/") || path.starts_with("user/")).then(|| base.to_lowercase())
+    (path.starts_with("/@") || path.starts_with("/c/") || path.starts_with("/user/")).then(|| path.to_lowercase())
 }
 
 /// A canonical `UC…` channel id in a `/channel/<id>` page URL.
-fn canonical_id_in_url(url: &str) -> Option<&str> {
-    let id = url.split("/channel/").nth(1)?.split(['/', '?', '#']).next()?;
-    id.starts_with("UC").then_some(id)
+fn canonical_id_in_url(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url.trim()).ok()?;
+    let path = parsed.path().trim_end_matches('/');
+    let id = path.strip_prefix("/channel/")?.split('/').next()?;
+    id.starts_with("UC").then(|| id.to_string())
 }
 
 /// Whether two channel groups are the same channel, by id, normalised page URL, or a canonical
@@ -31,7 +38,7 @@ pub(crate) fn same_channel(a: &Group, b: &Group) -> bool {
         || channel_url_key(&a.url).zip(channel_url_key(&b.url)).is_some_and(|(a, b)| a == b)
         || [(&a.id, &b.url), (&b.id, &a.url)]
             .into_iter()
-            .any(|(id, url)| id.starts_with("UC") && canonical_id_in_url(url) == Some(id.as_str()))
+            .any(|(id, url)| id.starts_with("UC") && canonical_id_in_url(url).as_deref() == Some(id.as_str()))
 }
 
 /// Drop duplicate local subscriptions, preferring a canonical `UC…` id when both are present.
@@ -181,24 +188,39 @@ impl GpuTube {
         if self.local_data() {
             self.subs.groups = Load::Ready(self.local_subs.clone());
         }
-        let task = blocking::unblock(move || rx.recv().unwrap_or_else(|_| Err("store writer stopped".into())));
         cx.spawn(async move |this, cx| {
-            let res = task.await;
+            let res = loop {
+                match rx.try_recv() {
+                    Ok(res) => break res,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        cx.background_executor().timer(std::time::Duration::from_millis(20)).await;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break Err("store writer stopped".into()),
+                }
+            };
             this.update(cx, |this, cx| {
                 if this.local_subs_version != version {
                     return;
                 }
                 match res {
                     Ok(()) => {
+                        if this.local_data() {
+                            this.refresh_live_after_local_change(cx);
+                        }
                         if this.data_generation.load(Ordering::Relaxed) == generation {
                             done(this, result, cx);
                             cx.notify();
                         }
                     }
                     Err(e) => {
-                        if this.data_generation.load(Ordering::Relaxed) == generation {
-                            this.local_subs = previous;
+                        this.local_subs = previous;
+                        let same_generation = this.data_generation.load(Ordering::Relaxed) == generation;
+                        if this.local_data() {
                             this.subs.groups = Load::Ready(this.local_subs.clone());
+                            this.refresh_live_after_local_change(cx);
+                            cx.notify();
+                        }
+                        if same_generation {
                             this.notice = Some(format!("Couldn't save local subscriptions: {e}"));
                             cx.notify();
                         }
@@ -209,6 +231,15 @@ impl GpuTube {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Live subscriptions are fetched per subscribed channel; reload after local subs change.
+    fn refresh_live_after_local_change(&mut self, cx: &mut Context<Self>) {
+        if self.local_data() && self.subs_live && self.browser_ref(Tab::Subscriptions).open.is_none() {
+            self.live = Load::Idle;
+            self.live_at = None;
+            self.load_live(cx);
+        }
     }
 
     /// When a channel opened from a handle URL finishes loading, use its canonical `UC…` id,
@@ -536,6 +567,27 @@ mod tests {
         assert!(dedupe_subscriptions(&mut groups));
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].id, "UCxyz");
+    }
+
+    #[test]
+    fn channel_urls_ignore_scheme_host_and_query() {
+        let a = Group {
+            id: "@Handle".into(),
+            title: "Handle".into(),
+            url: "http://m.youtube.com/@handle/videos?si=123".into(),
+            thumb: None,
+            subscribers: None,
+            privacy: None,
+        };
+        let b = Group {
+            id: "other".into(),
+            title: "Handle".into(),
+            url: "https://www.youtube.com/@handle/streams/".into(),
+            thumb: None,
+            subscribers: None,
+            privacy: None,
+        };
+        assert!(same_channel(&a, &b));
     }
 
     #[test]

@@ -131,7 +131,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        std::fs::rename(&tmp, path)
+        std::fs::rename(&tmp, path)?;
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+        Ok(())
     };
     let res = {
         let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -149,22 +153,26 @@ struct WriteJob {
     reply: Option<mpsc::Sender<Result<(), String>>>,
 }
 
-fn writer() -> &'static mpsc::Sender<WriteJob> {
-    static WRITER: OnceLock<mpsc::Sender<WriteJob>> = OnceLock::new();
-    WRITER.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<WriteJob>();
-        if let Err(e) = std::thread::Builder::new().name("gputube-store".into()).spawn(move || {
-            for job in rx {
-                let res = (job.run)();
-                if let Some(reply) = job.reply {
-                    let _ = reply.send(res);
-                }
-            }
-        }) {
-            eprintln!("gputube: store writer thread failed ({e}); saving synchronously");
-        }
-        tx
-    })
+fn writer() -> Result<&'static mpsc::Sender<WriteJob>, String> {
+    static WRITER: OnceLock<Result<mpsc::Sender<WriteJob>, String>> = OnceLock::new();
+    WRITER
+        .get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<WriteJob>();
+            std::thread::Builder::new()
+                .name("gputube-store".into())
+                .spawn(move || {
+                    for job in rx {
+                        let res = (job.run)();
+                        if let Some(reply) = job.reply {
+                            let _ = reply.send(res);
+                        }
+                    }
+                })
+                .map(|_| tx)
+                .map_err(|e| format!("store writer thread failed: {e}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 /// Serialize `value` and write it on the background store writer, in call order; the receiver
@@ -179,12 +187,18 @@ pub fn save_data_queued<T: Serialize + Send + 'static>(name: &str, value: T) -> 
         }),
         reply: Some(reply),
     };
-    if let Err(e) = writer().send(job) {
-        // The background writer is unavailable: do the write here rather than failing forever.
-        let WriteJob { run, reply } = e.0;
-        let res = run();
-        if let Some(reply) = reply {
-            let _ = reply.send(res);
+    match writer() {
+        Ok(tx) => {
+            if let Err(e) = tx.send(job) {
+                if let Some(reply) = e.0.reply {
+                    let _ = reply.send(Err("store writer stopped".into()));
+                }
+            }
+        }
+        Err(e) => {
+            if let Some(reply) = job.reply {
+                let _ = reply.send(Err(e));
+            }
         }
     }
     rx
@@ -226,7 +240,7 @@ impl History {
 
     pub fn save(&self) {
         if let Ok(json) = serde_json::to_vec(self) {
-            let _ = write_atomic(&Self::path(), &json);
+            let _ = std::fs::write(Self::path(), json);
         }
     }
 
@@ -391,13 +405,35 @@ impl LocalPlaylists {
 }
 
 /// Small app state kept in the data dir (e.g. the Up next queue).
+/// Read a JSON data file. If the file exists but cannot be parsed, keep a copy beside it so
+/// the next save cannot destroy the user's data.
+fn load_data_file<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    let bytes = std::fs::read(path).ok()?;
+    match serde_json::from_slice(&bytes) {
+        Ok(value) => Some(value),
+        Err(e) => {
+            let mut backup = path.with_extension("json.bak");
+            let mut n = 1;
+            while backup.exists() {
+                backup = path.with_extension(format!("json.bak.{n}"));
+                n += 1;
+            }
+            match std::fs::copy(path, &backup) {
+                Ok(_) => eprintln!("gputube: could not read {} ({e}); saved a copy as {}", path.display(), backup.display()),
+                Err(copy_err) => eprintln!("gputube: could not read {} ({e}), and could not back it up: {copy_err}", path.display()),
+            }
+            None
+        }
+    }
+}
+
 pub fn load_data<T: DeserializeOwned>(name: &str) -> Option<T> {
-    serde_json::from_slice(&std::fs::read(data_dir().join(format!("{name}.json"))).ok()?).ok()
+    load_data_file(&data_dir().join(format!("{name}.json")))
 }
 
 pub fn save_data<T: Serialize>(name: &str, value: &T) -> Result<(), String> {
     let bytes = serde_json::to_vec(value).map_err(|e| format!("{name}.json: {e}"))?;
-    write_atomic(&data_dir().join(format!("{name}.json")), &bytes)
+    std::fs::write(data_dir().join(format!("{name}.json")), bytes).map_err(|e| format!("{name}.json: {e}"))
 }
 
 fn list_path(key: &str) -> PathBuf {
@@ -411,7 +447,7 @@ pub fn load_list<T: DeserializeOwned>(key: &str) -> Option<Vec<T>> {
 
 pub fn save_list<T: Serialize>(key: &str, items: &[T]) {
     if let Ok(json) = serde_json::to_vec(items) {
-        let _ = write_atomic(&list_path(key), &json);
+        let _ = std::fs::write(list_path(key), json);
     }
 }
 
@@ -636,7 +672,7 @@ impl Settings {
 
     pub fn save(&self) {
         if let Ok(json) = serde_json::to_vec_pretty(self) {
-            let _ = write_atomic(&Self::path(), &json);
+            let _ = std::fs::write(Self::path(), json);
         }
     }
 }
@@ -668,7 +704,7 @@ impl Seen {
 
     pub fn save(&self) {
         if let Ok(json) = serde_json::to_vec(self) {
-            let _ = write_atomic(&Self::path(), &json);
+            let _ = std::fs::write(Self::path(), json);
         }
     }
 }
@@ -760,6 +796,22 @@ mod tests {
         assert!(lists.delete(&id));
         assert!(lists.get(&id).is_none());
         assert!(!lists.delete("WL"));
+    }
+
+    #[test]
+    fn corrupt_data_file_is_backed_up() {
+        let dir = std::env::temp_dir().join(format!(
+            "gputube-store-test-{}-{}",
+            std::process::id(),
+            TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("local_playlists.json");
+        std::fs::write(&path, b"{not json").unwrap();
+        assert!(load_data_file::<LocalPlaylists>(&path).is_none());
+        let backup = dir.join("local_playlists.json.bak");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"{not json");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
