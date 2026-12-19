@@ -110,7 +110,7 @@ impl GpuTube {
         }
         if let Some(i) = self.up_next.iter().position(|v| v.id == video.id) {
             self.up_next.remove(i);
-            store::save_data("up_next", &self.up_next);
+            let _ = store::save_data("up_next", &self.up_next);
         }
         self.history.touch(&video);
         self.history.save();

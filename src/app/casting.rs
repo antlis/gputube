@@ -4,6 +4,18 @@ impl GpuTube {
     /// Cast a playlist without opening it: its first 2000 videos are listed, then sent in chunks.
     pub(crate) fn cast_playlist(&mut self, group: Group, target: String, cx: &mut Context<Self>) {
         self.playlist_menu = None;
+        if self.local_data() {
+            if let Some(p) = self.local_playlists.get(&group.id) {
+                let videos = self.visible(&p.videos);
+                if videos.is_empty() {
+                    self.notice = Some(format!("{} has no videos", group.title));
+                } else {
+                    self.cast_list(Some(target), videos, cx);
+                }
+                cx.notify();
+                return;
+            }
+        }
         // The one that is open is already loaded.
         if self.playlists.open.as_ref().is_some_and(|g| g.id == group.id) {
             if let Load::Ready(v) = &self.playlists.videos {
@@ -163,9 +175,10 @@ impl GpuTube {
         .detach();
     }
 
-    /// Record `id` in the account's YouTube history (a background yt-dlp call); only when logged in.
+    /// Record `id` in the account's YouTube history (a background yt-dlp call); only when logged in
+    /// and not in Local only mode.
     pub(crate) fn mark_watched(&mut self, id: &str, _cx: &mut Context<Self>) {
-        if !self.cfg.has_auth() {
+        if !self.cfg.has_auth() || self.local_data() {
             return;
         }
         let (cfg, id) = (self.cfg.clone(), id.to_string());
@@ -207,7 +220,7 @@ impl GpuTube {
                 if let Some(v) = shown.filter(|v| this.current.as_ref().is_none_or(|c| c.id != v.id)) {
                     if let Some(i) = this.up_next.iter().position(|q| q.id == v.id) {
                         this.up_next.remove(i);
-                        store::save_data("up_next", &this.up_next);
+                        let _ = store::save_data("up_next", &this.up_next);
                     }
                     this.history.touch(&v);
                     this.current = Some(v);

@@ -7,7 +7,7 @@ pub(crate) const TOGGLES: &[Toggle] = &[
     ("Subscriptions", "Your subscribed channels", |s| &mut s.subscriptions),
     ("Playlists", "Watch later, Liked and your playlists", |s| &mut s.playlists),
     ("History", "What you watched, on YouTube or this device", |s| &mut s.history),
-    ("Local history", "Use the history saved on this device instead of your YouTube history", |s| &mut s.history_local),
+    ("Local only", "Keep subscriptions, playlists and history on this device; don't sync or write them to YouTube", |s| &mut s.local_only),
     ("Tab counters", "Counts next to the Subscriptions, Playlists and History tabs", |s| &mut s.tab_counts),
     ("Recommendations", "Your YouTube home feed under the player", |s| &mut s.recommendations),
     ("Chapters", "Chapters tab under the player, for videos that have them", |s| &mut s.chapters),
@@ -15,7 +15,7 @@ pub(crate) const TOGGLES: &[Toggle] = &[
     ("Transcript", "Transcript tab under the player: the captions as text, searchable; click a line to jump there", |s| &mut s.transcript),
     ("Comments", "Comments tab under the player, loaded when you open it", |s| &mut s.comments),
     ("Downloads tab", "Videos you downloaded, played from the file (also offline); shows once there is one", |s| &mut s.downloads_tab),
-    ("Watch later tab", "Your Watch later list under the player (needs your login), loaded when you open it", |s| &mut s.watch_later_tab),
+    ("Watch later tab", "Your Watch later list under the player (needs your login or Local only), loaded when you open it", |s| &mut s.watch_later_tab),
     ("Shorts", "Shorts tab on channels, and Shorts in feeds and search", |s| &mut s.shorts),
     ("Vim mode", "j/k move, Enter opens, h goes back, ⇧F shows click hints; ? lists all keys", |s| &mut s.vim),
     #[cfg(not(windows))]
@@ -42,10 +42,9 @@ pub(crate) const PLAYER_TOGGLES: [Toggle; 8] = [
 ];
 
 /// Toggles that do nothing without a login; hidden in Settings until one is connected.
-pub(crate) const ACCOUNT_ONLY: [&str; 9] = [
+pub(crate) const ACCOUNT_ONLY: [&str; 8] = [
     "Subscriptions",
     "Playlists",
-    "Local history",
     "Watch later tab",
     "Subscribe",
     "Save to playlist",

@@ -96,7 +96,8 @@ yet. Details and the Wayland notes are in [docs/install.md](docs/install.md).
 2. For your subscriptions, playlists and history: Settings → **Sign in with Google** (or the
    welcome screen). The app shows a short code; approve it at youtube.com/activate in any browser
    ([how the login works and its limits](docs/login.md)). Browser cookies are still available under
-   **Use browser cookies instead**.
+   **Use browser cookies instead**. To keep those lists only on this device instead, turn on
+   **Local only** in Settings → SHOW.
 3. Press `?` for the shortcuts. Almost everything can be turned off in Settings.
 
 ## Documentation
@@ -116,7 +117,7 @@ yet. Details and the Wayland notes are in [docs/install.md](docs/install.md).
 ## Files
 
 - `~/.config/gputube/`: `config.toml` (optional login override), `auth.json` (the app's own login choice, set from Settings), `oauth.json` (Google sign-in tokens, visible only to you), `settings.json` (everything from the Settings page)
-- `~/.local/share/gputube/`: watch history with resume positions, seen videos, groups, channel flags, Up next, recent searches
+- `~/.local/share/gputube/`: watch history with resume positions, local subscriptions and playlists (`local_subscriptions.json`, `local_playlists.json`), seen videos, groups, channel flags, Up next, recent searches
 - `~/.cache/gputube/`: thumbnails, cached lists, `mpv.log`
 
 Folders from the app's old names (`unbloatedtube`, `unbloated-youtube`, `jtube`) are moved over

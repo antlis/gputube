@@ -25,6 +25,11 @@ pub(crate) enum Owner {
 impl GpuTube {
     /// Fetch your playlists again (after one was made).
     fn reload_playlists(&mut self, cx: &mut Context<Self>) {
+        if self.local_data() {
+            self.refresh_local_playlists();
+            cx.notify();
+            return;
+        }
         self.fetch(cx, "playlists", |s| &mut s.playlists.groups, Some("playlists".into()), |cfg, on| yt::playlists(cfg, on));
     }
 
@@ -69,6 +74,64 @@ impl GpuTube {
     }
 
     fn save_playlist_edit(&mut self, target: PlaylistEdit, text: String, cx: &mut Context<Self>) {
+        if self.local_data() {
+            match target {
+                PlaylistEdit::New => {
+                    let title = text.clone();
+                    self.update_local_playlists(
+                        cx,
+                        move |lists| {
+                            lists.create(&title);
+                        },
+                        move |this, (), cx| {
+                            this.notice = Some(format!("Created {text}"));
+                            cx.notify();
+                        },
+                    );
+                }
+                PlaylistEdit::Queue => {
+                    let videos = self.up_next.clone();
+                    let title = text.clone();
+                    self.update_local_playlists(
+                        cx,
+                        move |lists| {
+                            let id = lists.create(&title);
+                            for video in videos {
+                                lists.add(&id, &video);
+                            }
+                        },
+                        move |this, (), cx| {
+                            this.notice = Some(format!("Saved the queue as {text}"));
+                            cx.notify();
+                        },
+                    );
+                }
+                PlaylistEdit::Rename(id) => {
+                    if id == "WL" || self.local_playlists.get(&id).is_none() {
+                        self.notice = Some("Playlist not found".into());
+                        cx.notify();
+                    } else {
+                        let title = text.clone();
+                        self.update_local_playlists(
+                            cx,
+                            move |lists| {
+                                lists.rename(&id, &title);
+                            },
+                            move |this, (), cx| {
+                                this.notice = Some(format!("Renamed to {text}"));
+                                cx.notify();
+                            },
+                        );
+                    }
+                }
+                // Local playlists have no description or privacy to sync.
+                PlaylistEdit::Describe(_) => {
+                    self.notice = Some("Descriptions are only on YouTube".into());
+                    cx.notify();
+                }
+            }
+            return;
+        }
         self.notice = Some("Saving…".into());
         let ids: Vec<String> = if target == PlaylistEdit::Queue { self.up_next.iter().map(|v| v.id.clone()).collect() } else { Vec::new() };
         let (job, name) = (target.clone(), text.clone());
@@ -106,6 +169,11 @@ impl GpuTube {
     /// Make a playlist of yours "PUBLIC", "UNLISTED" or "PRIVATE".
     pub(crate) fn set_playlist_privacy(&mut self, playlist: Group, privacy: &'static str, cx: &mut Context<Self>) {
         self.playlist_menu = None;
+        if self.local_data() {
+            self.notice = Some("Playlist privacy is only on YouTube".into());
+            cx.notify();
+            return;
+        }
         self.notice = Some(format!("Updating {}…", playlist.title));
         let id = playlist.id.clone();
         self.with_account(cx, move |a| a.set_playlist_privacy(&id, privacy), move |this, res, cx| {
@@ -131,6 +199,26 @@ impl GpuTube {
         }
         self.confirm_delete_playlist = None;
         self.playlist_menu = None;
+        if self.local_data() {
+            let id = playlist.id.clone();
+            let title = playlist.title.clone();
+            if id == "WL" || self.local_playlists.get(&id).is_none() {
+                self.notice = Some(format!("Can't delete {title}"));
+                cx.notify();
+                return;
+            }
+            self.update_local_playlists(
+                cx,
+                move |lists| {
+                    lists.delete(&id);
+                },
+                move |this, (), cx| {
+                    this.notice = Some(format!("Deleted {title}"));
+                    cx.notify();
+                },
+            );
+            return;
+        }
         self.notice = Some(format!("Deleting {}…", playlist.title));
         let id = playlist.id.clone();
         self.with_account(cx, move |a| a.delete_playlist(&id), move |this, res, cx| {
@@ -152,19 +240,41 @@ impl GpuTube {
     /// The videos you have watched: finished here, or in your YouTube history.
     pub(crate) fn watched_ids(&self) -> HashSet<String> {
         let finished = self.history.items.iter().filter(|w| w.finished).map(|w| w.video.id.clone());
+        if self.local_data() {
+            return finished.collect();
+        }
         finished.chain(self.yt_history.items().iter().map(|v| v.id.clone())).collect()
     }
 
     /// Take the watched videos out of Watch later; asks for a second click first.
     pub(crate) fn remove_watched_from_watch_later(&mut self, cx: &mut Context<Self>) {
         let watched = self.watched_ids();
-        let gone: HashSet<String> = self.watch_later.items().iter().filter(|v| watched.contains(&v.id)).map(|v| v.id.clone()).collect();
+        let local_later = self.local_data().then(|| self.local_playlists.watch_later());
+        let source = local_later.as_deref().unwrap_or_else(|| self.watch_later.items());
+        let gone: HashSet<String> = source.iter().filter(|v| watched.contains(&v.id)).map(|v| v.id.clone()).collect();
         if gone.is_empty() {
             self.notice = Some("No watched videos in Watch later".into());
         } else if !self.confirm_clear_watched {
             self.confirm_clear_watched = true;
         } else {
             self.confirm_clear_watched = false;
+            if self.local_data() {
+                let ids = gone.clone();
+                let count = gone.len();
+                self.update_local_playlists(
+                    cx,
+                    move |lists| {
+                        for id in &ids {
+                            lists.remove("WL", id);
+                        }
+                    },
+                    move |this, (), cx| {
+                        this.notice = Some(format!("Removed {count} watched from Watch later"));
+                        cx.notify();
+                    },
+                );
+                return;
+            }
             self.notice = Some(format!("Removing {} watched…", gone.len()));
             let ids = gone.clone();
             self.with_account(cx, move |a| a.remove_videos("WL", &ids), move |this, res, cx| {

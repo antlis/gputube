@@ -133,7 +133,7 @@ impl GpuTube {
                     self.load_live(cx);
                 }
             }
-            "history" if self.current.is_none() => self.current = self.yt_history.items().iter().find(|v| !v.short).cloned(),
+            "history" if self.current.is_none() && !self.local_data() => self.current = self.yt_history.items().iter().find(|v| !v.short).cloned(),
             // Logged out: a random video waits in the player (not playing), like the last
             // watched one does with a login.
             "anon" if self.current.is_none() && !self.cfg.has_auth() => {
@@ -155,13 +155,58 @@ impl GpuTube {
                 }
                 self.notify_uploads();
             }
+            "subs.videos" => self.canonicalize_open_channel(cx),
             _ => {}
         }
     }
 
-    /// The History tab shows local history when logged out, or when picked in Settings.
+    /// Whether subscriptions, playlists and history come from this device's stores.
+    pub(crate) fn local_data(&self) -> bool {
+        self.settings.local_only
+    }
+
+    /// The History tab shows local history when logged out, or when Local only is on.
     pub(crate) fn history_local(&self) -> bool {
-        !self.cfg.has_auth() || self.settings.history_local
+        !self.cfg.has_auth() || self.local_data()
+    }
+
+    /// Put the local subscriptions into the Subscriptions browser.
+    pub(crate) fn load_local_subs(&mut self, cx: &mut Context<Self>) {
+        let mut groups = self.local_subs.clone();
+        groups.sort_by_key(|g| g.title.to_lowercase());
+        self.subs.groups = Load::Ready(groups);
+        self.feed = Load::Ready(Vec::new());
+        if self.subs_live {
+            self.load_live(cx);
+        }
+        cx.notify();
+    }
+
+    /// Reload local playlists into the Playlists browser; keep an open local playlist up to date.
+    pub(crate) fn refresh_local_playlists(&mut self) {
+        let lists = self.local_playlists.clone();
+        self.playlists.groups = Load::Ready(lists.groups());
+        if let Some(open) = self.playlists.open.clone() {
+            if let Some(p) = lists.get(&open.id) {
+                self.playlists.open = Some(Group {
+                    title: p.title.clone(),
+                    thumb: p.videos.first().map(|v| v.thumb_url()),
+                    ..open
+                });
+                self.playlists.videos = Load::Ready(p.videos.clone());
+            } else if open.url.starts_with(":local:") {
+                self.playlists.open = None;
+                self.playlists.videos = Load::Ready(Vec::new());
+            }
+        }
+        if matches!(self.watch_later, Load::Ready(_) | Load::Loading(_)) {
+            self.watch_later = Load::Ready(lists.watch_later());
+        }
+    }
+
+    pub(crate) fn load_local_playlists(&mut self, cx: &mut Context<Self>) {
+        self.refresh_local_playlists();
+        cx.notify();
     }
 
     pub(crate) fn load_tab(&mut self, cx: &mut Context<Self>) {
@@ -171,10 +216,11 @@ impl GpuTube {
             Tab::Search => self.run_search(cx),
             Tab::History if self.history_local() => {}
             Tab::History => self.load_yt_history(cx),
-            tab => match self.browser(tab).open.clone() {
-                Some(_) => self.load_group_videos(tab, cx),
+            Tab::Subscriptions => match self.subs.open.clone() {
+                Some(_) => self.load_group_videos(Tab::Subscriptions, cx),
+                None if self.local_data() => self.load_local_subs(cx),
                 None if !self.cfg.has_auth() => self.load_anon(cx),
-                None if tab == Tab::Subscriptions => {
+                None => {
                     self.fetch(cx, "subs", |s| &mut s.subs.groups, Some("subs".into()), |cfg, on| yt::subscriptions(cfg, on));
                     if !matches!(self.feed, Load::Loading(_)) {
                         self.fetch(cx, "feed", |s| &mut s.feed, Some("feed".into()), |cfg, on| yt::feed(cfg, on));
@@ -183,6 +229,10 @@ impl GpuTube {
                         self.load_live(cx);
                     }
                 }
+            },
+            Tab::Playlists => match self.playlists.open.clone() {
+                Some(_) => self.load_group_videos(Tab::Playlists, cx),
+                None if self.local_data() => self.load_local_playlists(cx),
                 None => {
                     self.fetch(cx, "playlists", |s| &mut s.playlists.groups, Some("playlists".into()), |cfg, on| yt::playlists(cfg, on));
                 }
@@ -262,7 +312,7 @@ impl GpuTube {
         self.recent_searches.retain(|q| *q != query);
         self.recent_searches.insert(0, query.clone());
         self.recent_searches.truncate(10);
-        store::save_data("searches", &self.recent_searches);
+        let _ = store::save_data("searches", &self.recent_searches);
         // A new query replaces the old results right away instead of after it finishes.
         self.search = Load::Idle;
         let filter = self.search_filter;
@@ -515,9 +565,16 @@ impl GpuTube {
 
     /// (Re)load the open group's list: a channel's videos or Shorts, or a playlist.
     pub(crate) fn load_group_videos(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        let b = self.browser(tab);
-        let Some(group) = b.open.clone() else { return };
-        let (page, suffix) = match b.view {
+        let Some(group) = self.browser_ref(tab).open.clone() else { return };
+        // A local playlist is in memory: no lookup or cache file.
+        if tab == Tab::Playlists && self.local_data() {
+            if let Some(p) = self.local_playlists.get(&group.id) {
+                self.playlists.videos = Load::Ready(p.videos.clone());
+                cx.notify();
+                return;
+            }
+        }
+        let (page, suffix) = match self.browser_ref(tab).view {
             ChannelView::Shorts => ("/shorts", "-shorts"),
             ChannelView::Live => ("/streams", "-live"),
             ChannelView::Videos => ("/videos", ""),
@@ -525,7 +582,7 @@ impl GpuTube {
         let url = group.url.replace("/videos", page);
         // Revisiting a channel or playlist shows its last list instantly, then refreshes.
         let cache = Some(format!("group-{}{suffix}", group.id));
-        b.videos = Load::Idle;
+        self.browser(tab).videos = Load::Idle;
         if tab == Tab::Subscriptions {
             self.fetch(cx, "subs.videos", |s| &mut s.subs.videos, cache, move |cfg, on| yt::group_videos(cfg, &url, on));
         } else {
@@ -548,7 +605,9 @@ impl GpuTube {
             // Local history is already in memory.
             Tab::History if self.history_local() => false,
             // Logged out: only fetch the anonymous home the first time (or after a failure).
-            _ if !self.cfg.has_auth() => matches!(self.anon, Load::Idle | Load::Failed(_)),
+            _ if !self.cfg.has_auth() && !self.local_data() => matches!(self.anon, Load::Idle | Load::Failed(_)),
+            // Local subscriptions and playlists are loaded from disk when their tab opens.
+            Tab::Subscriptions | Tab::Playlists if self.local_data() => matches!(self.browser_ref(tab).groups, Load::Idle),
             // The list shown may be the one saved last time, or from a while ago: ask again
             // (it stays on screen until the new one is complete).
             Tab::History => {
@@ -575,8 +634,10 @@ impl GpuTube {
                 let b = self.browser_ref(tab);
                 if b.open.is_some() {
                     matches!(b.videos, Load::Loading(_))
-                } else if !self.cfg.has_auth() {
+                } else if !self.cfg.has_auth() && !self.local_data() {
                     matches!(self.anon, Load::Loading(_))
+                } else if (tab == Tab::Subscriptions || tab == Tab::Playlists) && self.local_data() {
+                    false
                 } else if tab == Tab::Subscriptions && self.subs_live {
                     matches!(self.live, Load::Loading(_))
                 } else {
@@ -593,6 +654,9 @@ impl GpuTube {
         if !auth && channel.is_none() {
             // Logged out with nothing playing: `render_recs` falls back to the anonymous home.
             self.recs = Load::Idle;
+            if matches!(self.anon, Load::Idle | Load::Failed(_)) {
+                self.load_anon(cx);
+            }
             return;
         }
         // Only the home feed is the same every time, so only it is cached.
@@ -622,7 +686,7 @@ impl GpuTube {
 
     /// Ask each subscribed channel's Live tab for its current streams.
     pub(crate) fn load_live(&mut self, cx: &mut Context<Self>) {
-        if !self.cfg.has_auth() {
+        if !self.cfg.has_auth() && !self.local_data() {
             self.live = Load::Ready(Vec::new());
             return;
         }
@@ -668,7 +732,7 @@ impl GpuTube {
                 Some(_) if tab == Tab::Playlists => videos(self.browser_videos(tab)),
                 Some(_) => videos(self.wanted(self.browser_videos(tab))),
                 // Logged out: the anonymous home list.
-                None if !self.cfg.has_auth() => videos(self.wanted(self.anon.items().to_vec())),
+                None if !self.cfg.has_auth() && !self.local_data() => videos(self.wanted(self.anon.items().to_vec())),
                 None if tab == Tab::Subscriptions && self.subs_live => videos(self.wanted(self.live_videos(true))),
                 None => self.group_items(tab, &self.unseen_counts()).into_iter().map(Item::Group).collect(),
             },
@@ -725,15 +789,17 @@ impl GpuTube {
         let mut g: Vec<Group> = self.browser_ref(tab).groups.items().to_vec();
         let filtering = !self.list_filter.trim().is_empty();
         g.retain(|c| self.filter_match(&c.title));
-        if let (Tab::Playlists, Some(owner)) = (tab, self.playlist_owner) {
-            g.retain(|c| (c.privacy.is_some() || matches!(c.id.as_str(), "WL" | "LL")) == (owner == Owner::Mine));
+        if !self.local_data() {
+            if let (Tab::Playlists, Some(owner)) = (tab, self.playlist_owner) {
+                g.retain(|c| (c.privacy.is_some() || matches!(c.id.as_str(), "WL" | "LL")) == (owner == Owner::Mine));
+            }
         }
         if tab == Tab::Subscriptions {
             if let Some(group) = self.active_group() {
                 g.retain(|c| group.channels.contains(&c.id));
             }
             g.sort_by_key(|g| !counts.contains_key(&g.id));
-            if !filtering {
+            if !filtering && !self.local_data() {
                 g.insert(0, Group { id: FEED_ID.into(), title: "New uploads".into(), url: ":ytsubs".into(), thumb: None, subscribers: None, privacy: None });
             }
         }

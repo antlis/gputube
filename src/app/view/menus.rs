@@ -14,17 +14,22 @@ impl GpuTube {
         let top = f32::from(pos.y).min(f32::from(win.height) - 48. - 28. - 36. * (targets.len() + 9) as f32).max(8.);
         let play_group = group.clone();
         let (rename, describe, delete) = (group.clone(), group.clone(), group.clone());
+        let local = self.local_data();
         // Watch later and Liked videos can't be renamed, deleted or changed in this way.
         let editable = !matches!(group.id.as_str(), "WL" | "LL");
         let row = |id: &'static str| div().id(id).px_3().py_2().text_sm().cursor_pointer().text_color(themed(TEXT)).hover(|d| d.bg(themed(BORDER)));
-        let privacy_rows: Vec<_> = [("Make public", "PUBLIC"), ("Make unlisted", "UNLISTED"), ("Make private", "PRIVATE")]
-            .into_iter()
-            .filter(|(_, privacy)| group.privacy.as_deref().map(str::to_uppercase).as_deref() != Some(*privacy))
-            .map(|(label, privacy)| {
-                let g = group.clone();
-                row(privacy).child(label).on_click(cx.listener(move |this, _, _, cx| this.set_playlist_privacy(g.clone(), privacy, cx)))
-            })
-            .collect();
+        let privacy_rows: Vec<_> = if local {
+            Vec::new()
+        } else {
+            [("Make public", "PUBLIC"), ("Make unlisted", "UNLISTED"), ("Make private", "PRIVATE")]
+                .into_iter()
+                .filter(|(_, privacy)| group.privacy.as_deref().map(str::to_uppercase).as_deref() != Some(*privacy))
+                .map(|(label, privacy)| {
+                    let g = group.clone();
+                    row(privacy).child(label).on_click(cx.listener(move |this, _, _, cx| this.set_playlist_privacy(g.clone(), privacy, cx)))
+                })
+                .collect()
+        };
         let confirming = self.confirm_delete_playlist.as_deref() == Some(group.id.as_str());
         let rows: Vec<_> = targets
             .into_keys()
@@ -99,9 +104,11 @@ impl GpuTube {
                                 .child(row("playlist-menu-rename").child("Rename").on_click(cx.listener(move |this, _, window, cx| {
                                     this.edit_playlist_name(PlaylistEdit::Rename(rename.id.clone()), rename.title.clone(), window, cx)
                                 })))
-                                .child(row("playlist-menu-describe").child("Edit description").on_click(cx.listener(move |this, _, window, cx| {
-                                    this.edit_playlist_name(PlaylistEdit::Describe(describe.id.clone()), String::new(), window, cx)
-                                })))
+                                .when(!local, |d| {
+                                    d.child(row("playlist-menu-describe").child("Edit description").on_click(cx.listener(move |this, _, window, cx| {
+                                        this.edit_playlist_name(PlaylistEdit::Describe(describe.id.clone()), String::new(), window, cx)
+                                    })))
+                                })
                                 .children(privacy_rows)
                                 .child(
                                     row("playlist-menu-delete")
@@ -118,7 +125,7 @@ impl GpuTube {
     /// scrolling list. A backdrop closes it.
     pub(crate) fn render_video_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let (video, pos, over_player, _) = self.video_menu.clone()?;
-        let auth = self.cfg.has_auth();
+        let can_save = self.cfg.has_auth() || self.local_data();
         let queued = self.up_next.iter().any(|v| v.id == video.id);
         let downloaded = self.library.iter().any(|s| s.video.id == video.id);
         let row = |id: &'static str| div().id(id).px_3().py_2().text_sm().cursor_pointer().text_color(themed(TEXT)).hover(|d| d.bg(themed(BORDER)));
@@ -161,7 +168,7 @@ impl GpuTube {
         const MENU_W: f32 = 240.;
         const ROW_H: f32 = 36.;
         const EDGE: f32 = 48.;
-        let fixed_h = 28. + ROW_H * if downloaded { 3. } else { 2. } + if self.menu_queue.is_some() && self.cast_available() { ROW_H * self.cast_targets().len() as f32 } else { 0. } + if auth { ROW_H + 9. + 24. } else { 0. } + if self.player_menu { ROW_H * (8. + if self.quality_menu { 10. } else { 0. } + if self.sleep_menu { 7. } else { 0. } + if self.sub_menu { self.sub_choices().len() as f32 } else { 0. }) + 9. } else { 0. };
+        let fixed_h = 28. + ROW_H * if downloaded { 3. } else { 2. } + if self.menu_queue.is_some() && self.cast_available() { ROW_H * self.cast_targets().len() as f32 } else { 0. } + if can_save { ROW_H + 9. + 24. } else { 0. } + if self.player_menu { ROW_H * (8. + if self.quality_menu { 10. } else { 0. } + if self.sleep_menu { 7. } else { 0. } + if self.sub_menu { self.sub_choices().len() as f32 } else { 0. }) + 9. } else { 0. };
         let win = window.viewport_size();
         let (win_w, mut win_h) = (f32::from(win.width), f32::from(win.height));
         if let Some(display) = window.display(cx) {
@@ -169,7 +176,7 @@ impl GpuTube {
             win_h = win_h.min(f32::from(display.bounds().size.height) - top_on_screen);
         }
         let list_max = (ROW_H * 5.5).min(win_h - fixed_h - EDGE).max(ROW_H);
-        let list_h = if auth { (n_lists as f32 * ROW_H).max(ROW_H).min(list_max) } else { 0. };
+        let list_h = if can_save { (n_lists as f32 * ROW_H).max(ROW_H).min(list_max) } else { 0. };
         let column_right = if over_player { win_w } else { self.settings.split * win_w };
         let left = f32::from(pos.x).min(column_right - MENU_W - 8.).max(8.);
         // Too short a window for every row: the menu itself scrolls (the playlists already
@@ -433,7 +440,7 @@ impl GpuTube {
                                 this.delete_download(&id, cx);
                             })))
                         })
-                        .when(auth, |d| {
+                        .when(can_save, |d| {
                             d.child(row("video-menu-later").child("Save to Watch later").on_click(cx.listener(move |this, _, _, cx| {
                                 this.close_video_menu(cx);
                                 this.add_to_watch_later(v_later.clone(), cx);

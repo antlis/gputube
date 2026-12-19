@@ -249,6 +249,14 @@ pub(crate) struct GpuTube {
     pub(crate) field_focus: [FocusHandle; TEXT_FIELDS.len()],
     /// Latest fetch per list; older fetches of the same list are ignored.
     pub(crate) generations: HashMap<&'static str, u64>,
+    /// Local-only data, kept in memory so rendering and input never read or write the disk.
+    pub(crate) local_playlists: store::LocalPlaylists,
+    pub(crate) local_subs: Vec<Group>,
+    /// Latest local-store mutation, so a slow write doesn't undo a newer edit.
+    pub(crate) local_playlists_version: u64,
+    pub(crate) local_subs_version: u64,
+    /// Bumped when Local only or the login changes; stale account/local completions are ignored.
+    pub(crate) data_generation: Arc<std::sync::atomic::AtomicU64>,
     pub(crate) history: History,
     pub(crate) current: Option<Video>,
     pub(crate) player: Player,
@@ -352,6 +360,10 @@ impl GpuTube {
         let nav: Vec<Video> = history.items.iter().take(50).rev().map(|w| w.video.clone()).collect();
         let nav_pos = nav.len().checked_sub(1);
         let settings = Settings::load();
+        let library = Saved::load();
+        let local_playlists = store::LocalPlaylists::load();
+        let mut local_subs = store::local_subscriptions();
+        let deduped_local_subs = dedupe_subscriptions(&mut local_subs);
         let keys = crate::backend::keybindings::KeyBindings::load();
         // Before anything goes out: lists, thumbnails and mpv follow Settings → Network.
         if let Err(e) = apply_network(&settings) {
@@ -381,21 +393,14 @@ impl GpuTube {
         });
         // Logged out: no account tabs, no restored video — the anonymous home takes over.
         let restore = cfg.has_auth().then(|| history.last()).flatten().map(|w| w.video.clone());
-        let tab = if cfg.has_auth() {
-            [(settings.subscriptions, Tab::Subscriptions), (settings.playlists, Tab::Playlists), (settings.history, Tab::History)]
-                .into_iter()
-                .find_map(|(on, tab)| on.then_some(tab))
-                .unwrap_or(Tab::Settings)
-        } else {
-            Tab::Subscriptions
-        };
+        let tab = layout::startup_tab(&settings, settings.local_only, cfg.has_auth(), settings.downloads_tab && !library.is_empty());
         // Refresh the feed every few minutes while some channel has notifications on.
         let notify_poll = cx.spawn(async move |this, cx| {
             loop {
                 let Ok(minutes) = this.update(cx, |this, _| this.settings.notify_minutes.max(1)) else { break };
                 cx.background_executor().timer(Duration::from_secs(minutes as u64 * 60)).await;
                 let res = this.update(cx, |this, cx| {
-                    let wanted = this.settings.notifications && !this.flags.notify.is_empty() && this.cfg.has_auth();
+                    let wanted = this.settings.notifications && !this.flags.notify.is_empty() && this.cfg.has_auth() && !this.local_data();
                     if wanted && !matches!(this.feed, Load::Loading(_)) {
                         this.fetch(cx, "feed", |s| &mut s.feed, Some("feed".into()), |cfg, on| yt::feed(cfg, on));
                     }
@@ -537,6 +542,11 @@ impl GpuTube {
             settings_focus: cx.focus_handle(),
             field_focus: std::array::from_fn(|_| cx.focus_handle()),
             generations: HashMap::new(),
+            local_playlists,
+            local_subs,
+            local_playlists_version: 0,
+            local_subs_version: 0,
+            data_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             current: restore,
             history,
             player: Player::new(volume, backend),
@@ -586,10 +596,17 @@ impl GpuTube {
             notice: None,
             notice_seen: None,
             downloads: HashMap::new(),
-            library: Saved::load(),
+            library,
             ticks: 0,
             _poll: poll,
         };
+        if deduped_local_subs {
+            let rx = store::save_data_queued("local_subscriptions", app.local_subs.clone());
+            blocking::unblock(move || {
+                let _ = rx.recv();
+            })
+            .detach();
+        }
         let check = blocking::unblock(tools::missing);
         cx.spawn(async move |this, cx| {
             let missing = check.await;
@@ -602,7 +619,10 @@ impl GpuTube {
         .detach();
         // Cached lists, so the sidebar counts show before a tab has been opened (opening one
         // refreshes them).
-        if app.cfg.has_auth() {
+        if app.local_data() {
+            app.load_local_subs(cx);
+            app.refresh_local_playlists();
+        } else if app.cfg.has_auth() {
             if let Some(groups) = store::load_list("subs") {
                 app.subs.groups = Load::Ready(groups);
             }
@@ -618,13 +638,13 @@ impl GpuTube {
             }
         }
         app.load_tab(cx);
-        if app.settings.subscriptions && app.cfg.has_auth() && !matches!(app.feed, Load::Loading(_)) {
+        if app.settings.subscriptions && app.cfg.has_auth() && !app.local_data() && !matches!(app.feed, Load::Loading(_)) {
             app.fetch(cx, "feed", |s| &mut s.feed, Some("feed".into()), |cfg, on| yt::feed(cfg, on));
         }
         if app.settings.recommendations {
             app.load_recs(cx);
         }
-        if app.current.is_none() && app.settings.history && app.cfg.has_auth() {
+        if app.current.is_none() && app.settings.history && app.cfg.has_auth() && !app.local_data() {
             // No local history yet: fall back to YouTube's own history for "last watched".
             app.load_yt_history(cx);
         }

@@ -27,12 +27,12 @@ impl GpuTube {
                 self.up_next.push(v);
             }
         }
-        store::save_data("up_next", &self.up_next);
+        let _ = store::save_data("up_next", &self.up_next);
         let added = self.up_next.len() - before;
         self.lower = Lower::UpNext;
         if self.current.is_none() && !self.up_next.is_empty() {
             let v = self.up_next.remove(0);
-            store::save_data("up_next", &self.up_next);
+            let _ = store::save_data("up_next", &self.up_next);
             self.start(v, false);
         }
         // After `start`, which clears notices.
@@ -44,14 +44,14 @@ impl GpuTube {
         if !self.up_next.iter().any(|v| v.id == video.id) {
             self.notice = Some(format!("Added to Up next: {}", video.title));
             self.up_next.push(video);
-            store::save_data("up_next", &self.up_next);
+            let _ = store::save_data("up_next", &self.up_next);
         }
         cx.notify();
     }
 
     pub fn dequeue(&mut self, id: &str, cx: &mut Context<Self>) {
         self.up_next.retain(|v| v.id != id);
-        store::save_data("up_next", &self.up_next);
+        let _ = store::save_data("up_next", &self.up_next);
         cx.notify();
     }
 
@@ -61,7 +61,7 @@ impl GpuTube {
         let Some(first) = videos.first().cloned() else { return };
         if !self.up_next.is_empty() {
             self.up_next.clear();
-            store::save_data("up_next", &self.up_next);
+            let _ = store::save_data("up_next", &self.up_next);
         }
         self.play(first, Some(videos.into()), cx);
     }
@@ -77,6 +77,18 @@ impl GpuTube {
                     self.play_all(videos, cx);
                     return;
                 }
+            }
+        }
+        if self.local_data() {
+            if let Some(p) = self.local_playlists.get(&group.id) {
+                let videos = self.visible(&p.videos);
+                if videos.is_empty() {
+                    self.notice = Some(format!("{} has no videos", group.title));
+                } else {
+                    self.play_all(videos, cx);
+                }
+                cx.notify();
+                return;
             }
         }
         self.notice = Some(format!("Loading {}…", group.title));

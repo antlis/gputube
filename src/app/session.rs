@@ -1,4 +1,22 @@
 use super::*;
+use std::sync::atomic::Ordering;
+
+/// Playlists that can receive the playing video, narrowed by the typed filter.
+fn filter_save_targets(groups: &[Group], filter: &str, editable: &Option<Option<HashSet<String>>>) -> Vec<Group> {
+    let filter = filter.to_lowercase();
+    groups
+        .iter()
+        // "Liked videos" isn't a playlist you can add to, nor are ones you only saved from others
+        // (Watch later is not in YouTube's list, and always works).
+        .filter(|g| g.id != "LL" && g.title.to_lowercase().contains(&filter))
+        .filter(|g| match editable {
+            Some(Some(editable)) => g.id == "WL" || editable.contains(&g.id),
+            Some(None) => true,
+            None => false,
+        })
+        .cloned()
+        .collect()
+}
 
 impl GpuTube {
     /// An account list failed like a login that stopped working (expired cookies, a browser
@@ -22,22 +40,28 @@ impl GpuTube {
         self.saving = true;
         self.save_filter.clear();
         self.save_editable = None;
-        if let Some(video) = self.current.as_ref().map(|v| v.id.clone()) {
-            let id = video.clone();
-            self.with_account(cx, move |a| a.save_options(&id), move |this, res, cx| {
-                // Ignore an answer for a video the list has moved on from.
-                if this.saving && this.current.as_ref().is_some_and(|c| c.id == video) {
-                    this.save_editable = Some(res.ok().map(|o| o.into_iter().map(|o| o.id).collect()));
-                    cx.notify();
-                }
-            });
+        if self.local_data() {
+            self.refresh_local_playlists();
+            let editable = self.local_playlists.playlists.iter().map(|p| p.id.clone()).collect();
+            self.save_editable = Some(Some(editable));
         } else {
-            self.save_editable = Some(None);
+            if let Some(video) = self.current.as_ref().map(|v| v.id.clone()) {
+                let id = video.clone();
+                self.with_account(cx, move |a| a.save_options(&id), move |this, res, cx| {
+                    // Ignore an answer for a video the list has moved on from.
+                    if this.saving && this.current.as_ref().is_some_and(|c| c.id == video) {
+                        this.save_editable = Some(res.ok().map(|o| o.into_iter().map(|o| o.id).collect()));
+                        cx.notify();
+                    }
+                });
+            } else {
+                self.save_editable = Some(None);
+            }
+            if matches!(self.playlists.groups, Load::Idle) {
+                self.fetch(cx, "playlists", |s| &mut s.playlists.groups, Some("playlists".into()), |cfg, on| yt::playlists(cfg, on));
+            }
         }
         window.focus(&self.save_focus);
-        if matches!(self.playlists.groups, Load::Idle) {
-            self.fetch(cx, "playlists", |s| &mut s.playlists.groups, Some("playlists".into()), |cfg, on| yt::playlists(cfg, on));
-        }
         self.sync_embed();
         cx.notify();
     }
@@ -50,21 +74,69 @@ impl GpuTube {
 
     /// Playlists you can save to, narrowed by the typed filter.
     pub(crate) fn save_targets(&self) -> Vec<Group> {
-        let filter = self.save_filter.to_lowercase();
-        self.playlists
-            .groups
-            .items()
-            .iter()
-            // "Liked videos" isn't a playlist you can add to, nor are ones you only saved from others
-            // (Watch later is not in YouTube's list, and always works).
-            .filter(|g| g.id != "LL" && g.title.to_lowercase().contains(&filter))
-            .filter(|g| match &self.save_editable {
-                Some(Some(editable)) => g.id == "WL" || editable.contains(&g.id),
-                Some(None) => true,
-                None => false,
+        let local_groups;
+        let groups: &[Group] = if self.local_data() {
+            local_groups = self.local_playlists.groups();
+            &local_groups
+        } else {
+            self.playlists.groups.items()
+        };
+        filter_save_targets(groups, &self.save_filter, &self.save_editable)
+    }
+
+    /// Apply a local playlist change in memory and persist it on the background writer.
+    /// Only the latest edit completes visibly; a failed write restores the previous list.
+    pub(crate) fn update_local_playlists<R: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        mutate: impl FnOnce(&mut store::LocalPlaylists) -> R,
+        done: impl FnOnce(&mut Self, R, &mut Context<Self>) + 'static,
+    ) {
+        let generation = self.data_generation.load(Ordering::Relaxed);
+        let previous = self.local_playlists.clone();
+        let version = self.local_playlists_version.wrapping_add(1);
+        self.local_playlists_version = version;
+        let result = mutate(&mut self.local_playlists);
+        let snapshot = self.local_playlists.clone();
+        let rx = store::save_data_queued("local_playlists", snapshot);
+        self.refresh_local_playlists();
+        cx.spawn(async move |this, cx| {
+            let res = loop {
+                match rx.try_recv() {
+                    Ok(res) => break res,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        cx.background_executor().timer(std::time::Duration::from_millis(20)).await;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break Err("store writer stopped".into()),
+                }
+            };
+            this.update(cx, |this, cx| {
+                if this.local_playlists_version != version {
+                    return;
+                }
+                match res {
+                    Ok(()) => {
+                        if this.data_generation.load(Ordering::Relaxed) == generation {
+                            done(this, result, cx);
+                            cx.notify();
+                        }
+                    }
+                    Err(e) => {
+                        this.local_playlists = previous;
+                        if this.local_data() {
+                            this.refresh_local_playlists();
+                        }
+                        if this.data_generation.load(Ordering::Relaxed) == generation {
+                            this.notice = Some(format!("Couldn't save local playlists: {e}"));
+                            cx.notify();
+                        }
+                    }
+                }
             })
-            .cloned()
-            .collect()
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Type to filter, Enter saves to the first match, Esc closes.
@@ -100,7 +172,8 @@ impl GpuTube {
     /// Some account button is switched on: shown signed out too, greyed (there is no state).
     pub(crate) fn account_buttons_shown(&self) -> bool {
         let st = &self.settings;
-        st.subscribe_button || st.save_button || st.watch_later_button || st.like_button || st.dislike_button
+        let local = self.local_data();
+        st.subscribe_button || st.save_button || st.watch_later_button || (!local && (st.like_button || st.dislike_button))
     }
 
     /// Some of the playing video's info (views, date, subscribers) is switched on and available.
@@ -117,8 +190,13 @@ impl GpuTube {
         f: impl Fn(&Account) -> Result<R, String> + Send + 'static,
         done: impl FnOnce(&mut Self, Result<R, String>, &mut Context<Self>) + 'static,
     ) {
+        let generation = self.data_generation.load(Ordering::Relaxed);
+        let generation_shared = self.data_generation.clone();
         let (cfg, account) = (self.cfg.clone(), self.account.clone());
-        let task = blocking::unblock(move || {
+        let task = blocking::unblock(move || -> Result<Option<(Arc<Account>, Result<R, String>)>, String> {
+            if generation_shared.load(Ordering::Relaxed) != generation {
+                return Ok(None);
+            }
             let cached = account.is_some();
             let mut account = match account {
                 Some(a) => a,
@@ -126,27 +204,37 @@ impl GpuTube {
             };
             // Cookies kept from an earlier start may have been rotated since, too.
             let cached = cached || account.from_kept;
+            if generation_shared.load(Ordering::Relaxed) != generation {
+                return Ok(None);
+            }
             let mut res = f(&account);
             // A login kept for long enough stops being accepted (YouTube rotates its cookies):
             // try once more with the cookies as the browser has them now.
-            if res.is_err() && cached {
+            if res.is_err() && cached && generation_shared.load(Ordering::Relaxed) == generation {
                 // Shared with the lists, which would otherwise keep the cookies that were refused.
                 if let Ok(fresh) = account::refresh(&cfg, &account) {
                     account = fresh;
+                    if generation_shared.load(Ordering::Relaxed) != generation {
+                        return Ok(None);
+                    }
                     res = f(&account);
                 }
             }
-            Ok::<_, String>((account, res))
+            Ok(Some((account, res)))
         });
         cx.spawn(async move |this, cx| {
             let res = task.await;
             this.update(cx, |this, cx| {
+                if this.data_generation.load(Ordering::Relaxed) != generation {
+                    return;
+                }
                 let res = match res {
-                    Ok((account, res)) => {
+                    Ok(Some((account, res))) => {
                         account::remember(&account);
                         this.account = Some(account);
                         res
                     }
+                    Ok(None) => return,
                     Err(e) => Err(e),
                 };
                 if let Err(e) = &res {
@@ -323,6 +411,7 @@ impl GpuTube {
     /// lists that failed without one reload. mpv gets the new cookie options; a playing video
     /// restarts at its position, like after any player-setting change.
     pub(crate) fn reload_auth(&mut self, cx: &mut Context<Self>) {
+        self.data_generation.fetch_add(1, Ordering::Relaxed);
         self.cfg = Arc::new(Config::load());
         self.account = None;
         account::forget();
@@ -450,7 +539,9 @@ impl GpuTube {
                                 this.current = None;
                             }
                             this.preloaded = true;
-                            this.load_yt_history(cx);
+                            if !this.local_data() {
+                                this.load_yt_history(cx);
+                            }
                             if this.settings.recommendations {
                                 this.load_recs(cx);
                             }
@@ -534,12 +625,17 @@ impl GpuTube {
         // No open channels behind the tabs that just disappeared.
         self.subs.open = None;
         self.playlists.open = None;
-        self.tab = match self.tab {
-            Tab::Playlists => Tab::Subscriptions,
-            t => t,
-        };
-        // The logged-out home, so the left list is ready behind the connect screen.
-        self.load_anon(cx);
+        if self.local_data() {
+            self.load_local_subs(cx);
+            self.refresh_local_playlists();
+        } else {
+            self.tab = match self.tab {
+                Tab::Playlists => Tab::Subscriptions,
+                t => t,
+            };
+            // The logged-out home, so the left list is ready behind the connect screen.
+            self.load_anon(cx);
+        }
         self.settings.welcome_seen = false;
         self.settings.save();
         self.connect = Connect::Idle;
@@ -623,7 +719,7 @@ impl GpuTube {
             this.update(cx, |this, cx| {
                 let Ok(date) = res else { return };
                 this.posted.insert(id, date);
-                store::save_data("posted", &this.posted);
+                let _ = store::save_data("posted", &this.posted);
                 cx.notify();
             })
             .ok();
@@ -685,6 +781,36 @@ impl GpuTube {
     }
 
     pub(crate) fn toggle_subscribe(&mut self, cx: &mut Context<Self>) {
+        if self.local_data() {
+            let st = self.current_status().cloned();
+            let Some(mut group) = self.current_channel_group(st.as_ref()) else {
+                self.notice = Some("Channel unknown".into());
+                cx.notify();
+                return;
+            };
+            if let Some(canonical) = self.canonical_channel_id(&group) {
+                group.id = canonical;
+            }
+            let on = !self.local_subscribed(&group);
+            let target = group.clone();
+            self.update_local_subs(
+                cx,
+                move |groups| {
+                    groups.retain(|g| !same_channel(g, &target));
+                    if on {
+                        groups.push(target);
+                    }
+                },
+                move |this, (), cx| {
+                    if let Some((_, s)) = &mut this.status {
+                        s.subscribed = on;
+                    }
+                    this.notice = Some(if on { "Subscribed".into() } else { "Unsubscribed".into() });
+                    cx.notify();
+                },
+            );
+            return;
+        }
         let Some(st) = self.current_status().cloned() else { return };
         let Some(channel) = st.channel_id.clone() else { return };
         let on = !st.subscribed;
@@ -706,6 +832,11 @@ impl GpuTube {
     }
 
     pub(crate) fn toggle_like(&mut self, cx: &mut Context<Self>) {
+        if self.local_data() {
+            self.notice = Some("Likes are only on YouTube".into());
+            cx.notify();
+            return;
+        }
         let Some(st) = self.current_status().cloned() else { return };
         let Some(id) = self.current.as_ref().map(|v| v.id.clone()) else { return };
         let on = !st.liked;
@@ -726,6 +857,11 @@ impl GpuTube {
     }
 
     pub(crate) fn toggle_dislike(&mut self, cx: &mut Context<Self>) {
+        if self.local_data() {
+            self.notice = Some("Likes are only on YouTube".into());
+            cx.notify();
+            return;
+        }
         let Some(st) = self.current_status().cloned() else { return };
         let Some(id) = self.current.as_ref().map(|v| v.id.clone()) else { return };
         let on = !st.disliked;
@@ -756,6 +892,31 @@ impl GpuTube {
             self.add_to_watch_later(video, cx);
             return;
         }
+        if self.local_data() {
+            let id = playlist.id.clone();
+            let title = playlist.title.clone();
+            if self.local_playlists.get(&id).is_none() {
+                self.notice = Some(format!("{title} is not a local playlist"));
+                cx.notify();
+                return;
+            }
+            if self.local_playlists.get(&id).is_some_and(|p| p.videos.iter().any(|v| v.id == video.id)) {
+                self.notice = Some(format!("Already in {title}"));
+                cx.notify();
+                return;
+            }
+            self.update_local_playlists(
+                cx,
+                move |lists| {
+                    lists.add(&id, &video);
+                },
+                move |this, (), cx| {
+                    this.notice = Some(format!("Saved to {title}"));
+                    cx.notify();
+                },
+            );
+            return;
+        }
         let id = video.id;
         self.notice = Some(format!("Saving to {}…", playlist.title));
         let pid = playlist.id.clone();
@@ -769,6 +930,27 @@ impl GpuTube {
 
     /// Remove `video` from `playlist` on YouTube (Liked videos: unlike it), then from the open list.
     pub(crate) fn remove_from_playlist(&mut self, playlist: Group, video: Video, cx: &mut Context<Self>) {
+        if self.local_data() {
+            let id = playlist.id.clone();
+            let title = playlist.title.clone();
+            let vid = video.id.clone();
+            if !self.local_playlists.get(&id).is_some_and(|p| p.videos.iter().any(|v| v.id == vid)) {
+                self.notice = Some(format!("Not in {title}"));
+                cx.notify();
+                return;
+            }
+            self.update_local_playlists(
+                cx,
+                move |lists| {
+                    lists.remove(&id, &vid);
+                },
+                move |this, (), cx| {
+                    this.notice = Some(format!("Removed from {title}"));
+                    cx.notify();
+                },
+            );
+            return;
+        }
         self.notice = Some(format!("Removing from {}…", playlist.title));
         let (pid, vid) = (playlist.id.clone(), video.id.clone());
         self.with_account(
@@ -813,8 +995,14 @@ impl GpuTube {
     /// Drop `id` from the history list here. YouTube's own history can't be changed from the app,
     /// so an entry that came from it is hidden until the next refresh brings it back.
     pub(crate) fn forget_video(&mut self, id: &str, cx: &mut Context<Self>) {
+        let existed = self.history.items.iter().any(|w| w.video.id == id);
         self.history.items.retain(|w| w.video.id != id);
         self.history.save();
+        if self.local_data() || !self.cfg.has_auth() {
+            self.notice = Some(if existed { "Removed from history" } else { "Not in history" }.into());
+            cx.notify();
+            return;
+        }
         let from_youtube = self.yt_history.items().iter().any(|v| v.id == id);
         if let Load::Ready(v) | Load::Loading(v) = &mut self.yt_history {
             v.retain(|x| x.id != id);
@@ -838,6 +1026,24 @@ impl GpuTube {
     /// Add any video to Watch later (the row buttons, the player button and the key), and to the
     /// Watch later tab's list if that is loaded.
     pub(crate) fn add_to_watch_later(&mut self, video: Video, cx: &mut Context<Self>) {
+        if self.local_data() {
+            if self.local_playlists.watch_later().iter().any(|v| v.id == video.id) {
+                self.notice = Some("Already in Watch later".into());
+                cx.notify();
+                return;
+            }
+            self.update_local_playlists(
+                cx,
+                move |lists| {
+                    lists.add("WL", &video);
+                },
+                |this, (), cx| {
+                    this.notice = Some("Added to Watch later".into());
+                    cx.notify();
+                },
+            );
+            return;
+        }
         self.notice = Some("Adding to Watch later…".into());
         let vid = video.id.clone();
         self.with_account(cx, move |a| a.save_to_playlist("WL", &vid), move |this, res, _| {
@@ -861,9 +1067,9 @@ impl GpuTube {
         Group { id: "WL".into(), title: "Watch later".into(), url: ":ytwatchlater".into(), thumb: None, subscribers: None, privacy: None }
     }
 
-    /// The Watch later tab is on and you are logged in.
+    /// The Watch later tab is on and the account or Local only can supply it.
     pub(crate) fn watch_later_on(&self) -> bool {
-        self.settings.watch_later_tab && self.cfg.has_auth()
+        self.settings.watch_later_tab && (self.cfg.has_auth() || self.local_data())
     }
 
     pub(crate) fn open_in_browser(&mut self, cx: &mut Context<Self>) {
@@ -887,5 +1093,22 @@ impl GpuTube {
         cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
         self.notice = Some(format!("Link copied at {}: {link}", fmt_duration(secs as f64)));
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group(id: &str, title: &str) -> Group {
+        Group { id: id.into(), title: title.into(), url: String::new(), thumb: None, subscribers: None, privacy: None }
+    }
+
+    #[test]
+    fn save_targets_include_local_playlists() {
+        let groups = vec![group("WL", "Watch later"), group("local-1", "Music"), group("LL", "Liked videos")];
+        let editable = Some(Some(groups.iter().filter(|g| g.id != "LL").map(|g| g.id.clone()).collect()));
+        let ids: Vec<String> = filter_save_targets(&groups, "", &editable).into_iter().map(|g| g.id).collect();
+        assert_eq!(ids, ["WL", "local-1"]);
     }
 }

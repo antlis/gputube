@@ -15,7 +15,21 @@ impl GpuTube {
         self.menu_hovered = false;
         // Your editable playlists, and which hold this video, as YouTube's Save menu has them.
         self.menu_lists = None;
-        if self.cfg.has_auth() {
+        if self.local_data() {
+            let id = self.video_menu.as_ref().map(|m| m.0.id.clone()).unwrap_or_default();
+            let lists = &self.local_playlists;
+            let options = lists
+                .playlists
+                .iter()
+                .filter(|p| p.id != "WL")
+                .map(|p| account::SaveOption {
+                    id: p.id.clone(),
+                    title: p.title.clone(),
+                    contains: p.videos.iter().any(|v| v.id == id),
+                })
+                .collect();
+            self.menu_lists = Some((id, Some(options)));
+        } else if self.cfg.has_auth() {
             let id = self.video_menu.as_ref().map(|m| m.0.id.clone()).unwrap_or_default();
             self.menu_lists = Some((id.clone(), None));
             let vid = id.clone();

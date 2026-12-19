@@ -1,9 +1,12 @@
 //! Config (~/.config/gputube/config.toml) and local watch history (~/.local/share/gputube/history.json).
 
 use crate::backend::auth::Auth;
-use crate::backend::yt::Video;
+use crate::backend::yt::{Group, Video};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock, mpsc};
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Config {
@@ -110,6 +113,97 @@ pub fn cache_dir() -> PathBuf {
     dirs::cache_dir().unwrap_or_else(|| PathBuf::from(".")).join("gputube")
 }
 
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Write through a temp file in the same directory and rename, so a crash or a concurrent
+/// reader never sees half-written JSON.
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("data");
+    let tmp = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), TMP_COUNTER.fetch_add(1, Ordering::Relaxed)));
+    let write = || -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)?;
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+        Ok(())
+    };
+    let res = {
+        let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        write()
+    };
+    if let Err(e) = res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{}: {e}", path.display()));
+    }
+    Ok(())
+}
+
+struct WriteJob {
+    run: Box<dyn FnOnce() -> Result<(), String> + Send>,
+    reply: Option<mpsc::Sender<Result<(), String>>>,
+}
+
+fn writer() -> Result<&'static mpsc::Sender<WriteJob>, String> {
+    static WRITER: OnceLock<Result<mpsc::Sender<WriteJob>, String>> = OnceLock::new();
+    WRITER
+        .get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<WriteJob>();
+            std::thread::Builder::new()
+                .name("gputube-store".into())
+                .spawn(move || {
+                    for job in rx {
+                        let res = (job.run)();
+                        if let Some(reply) = job.reply {
+                            let _ = reply.send(res);
+                        }
+                    }
+                })
+                .map(|_| tx)
+                .map_err(|e| format!("store writer thread failed: {e}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// Serialize `value` and write it on the background store writer, in call order; the receiver
+/// delivers the result. Keeps rendering and input handlers off the disk.
+pub fn save_data_queued<T: Serialize + Send + 'static>(name: &str, value: T) -> mpsc::Receiver<Result<(), String>> {
+    let (reply, rx) = mpsc::channel();
+    let name = name.to_string();
+    let job = WriteJob {
+        run: Box::new(move || {
+            let bytes = serde_json::to_vec(&value).map_err(|e| format!("{name}.json: {e}"))?;
+            write_atomic(&data_dir().join(format!("{name}.json")), &bytes)
+        }),
+        reply: Some(reply),
+    };
+    match writer() {
+        Ok(tx) => {
+            if let Err(e) = tx.send(job) {
+                if let Some(reply) = e.0.reply {
+                    let _ = reply.send(Err("store writer stopped".into()));
+                }
+            }
+        }
+        Err(e) => {
+            if let Some(reply) = job.reply {
+                let _ = reply.send(Err(e));
+            }
+        }
+    }
+    rx
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Watched {
     pub video: Video,
@@ -145,7 +239,6 @@ impl History {
     }
 
     pub fn save(&self) {
-        let _ = std::fs::create_dir_all(data_dir());
         if let Ok(json) = serde_json::to_vec(self) {
             let _ = std::fs::write(Self::path(), json);
         }
@@ -191,16 +284,156 @@ impl History {
     }
 }
 
-/// Small app state kept in the data dir (e.g. the Up next queue).
-pub fn load_data<T: DeserializeOwned>(name: &str) -> Option<T> {
-    serde_json::from_slice(&std::fs::read(data_dir().join(format!("{name}.json"))).ok()?).ok()
+/// Channels subscribed on this device, kept apart from the account's YouTube subscriptions.
+pub fn local_subscriptions() -> Vec<Group> {
+    load_data("local_subscriptions").unwrap_or_default()
 }
 
-pub fn save_data<T: Serialize>(name: &str, value: &T) {
-    let _ = std::fs::create_dir_all(data_dir());
-    if let Ok(json) = serde_json::to_vec(value) {
-        let _ = std::fs::write(data_dir().join(format!("{name}.json")), json);
+/// One playlist saved on this device.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct LocalPlaylist {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub videos: Vec<Video>,
+}
+
+/// Playlists kept on this device, including the built-in "Watch later" (id `WL`).
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct LocalPlaylists {
+    #[serde(default)]
+    pub playlists: Vec<LocalPlaylist>,
+    #[serde(default)]
+    pub next_id: u64,
+}
+
+impl LocalPlaylists {
+    pub fn load() -> Self {
+        let mut lists: Self = load_data("local_playlists").unwrap_or_default();
+        lists.ensure_watch_later();
+        lists
     }
+
+    fn ensure_watch_later(&mut self) {
+        if !self.playlists.iter().any(|p| p.id == "WL") {
+            self.playlists.insert(0, LocalPlaylist { id: "WL".into(), title: "Watch later".into(), videos: Vec::new() });
+        }
+    }
+
+    pub fn groups(&self) -> Vec<Group> {
+        self.playlists
+            .iter()
+            .map(|p| Group {
+                id: p.id.clone(),
+                title: p.title.clone(),
+                url: format!(":local:{}", p.id),
+                thumb: p.videos.first().map(|v| v.thumb_url()),
+                subscribers: None,
+                privacy: None,
+            })
+            .collect()
+    }
+
+    pub fn get(&self, id: &str) -> Option<&LocalPlaylist> {
+        self.playlists.iter().find(|p| p.id == id)
+    }
+
+    pub fn get_mut(&mut self, id: &str) -> Option<&mut LocalPlaylist> {
+        self.playlists.iter_mut().find(|p| p.id == id)
+    }
+
+    /// Make a new empty playlist and return its id.
+    pub fn create(&mut self, title: &str) -> String {
+        let id = loop {
+            self.next_id += 1;
+            let id = format!("local-{}", self.next_id);
+            if self.get(&id).is_none() {
+                break id;
+            }
+        };
+        self.playlists.push(LocalPlaylist { id: id.clone(), title: title.into(), videos: Vec::new() });
+        id
+    }
+
+    pub fn rename(&mut self, id: &str, title: &str) -> bool {
+        if id == "WL" {
+            return false;
+        }
+        match self.get_mut(id) {
+            Some(p) => {
+                p.title = title.into();
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn delete(&mut self, id: &str) -> bool {
+        if id == "WL" {
+            return false;
+        }
+        let before = self.playlists.len();
+        self.playlists.retain(|p| p.id != id);
+        self.playlists.len() != before
+    }
+
+    /// Add `video` to a playlist; false if the playlist is missing or already holds it.
+    pub fn add(&mut self, id: &str, video: &Video) -> bool {
+        let Some(p) = self.get_mut(id) else { return false };
+        if p.videos.iter().any(|v| v.id == video.id) {
+            return false;
+        }
+        // Watch later puts the newest first, like YouTube's Watch later.
+        if id == "WL" {
+            p.videos.insert(0, video.clone());
+        } else {
+            p.videos.push(video.clone());
+        }
+        true
+    }
+
+    pub fn remove(&mut self, id: &str, video_id: &str) -> bool {
+        let Some(p) = self.get_mut(id) else { return false };
+        let before = p.videos.len();
+        p.videos.retain(|v| v.id != video_id);
+        p.videos.len() != before
+    }
+
+    pub fn watch_later(&self) -> Vec<Video> {
+        self.get("WL").map(|p| p.videos.clone()).unwrap_or_default()
+    }
+}
+
+/// Small app state kept in the data dir (e.g. the Up next queue).
+/// Read a JSON data file. If the file exists but cannot be parsed, keep a copy beside it so
+/// the next save cannot destroy the user's data.
+fn load_data_file<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    let bytes = std::fs::read(path).ok()?;
+    match serde_json::from_slice(&bytes) {
+        Ok(value) => Some(value),
+        Err(e) => {
+            let mut backup = path.with_extension("json.bak");
+            let mut n = 1;
+            while backup.exists() {
+                backup = path.with_extension(format!("json.bak.{n}"));
+                n += 1;
+            }
+            match std::fs::copy(path, &backup) {
+                Ok(_) => eprintln!("gputube: could not read {} ({e}); saved a copy as {}", path.display(), backup.display()),
+                Err(copy_err) => eprintln!("gputube: could not read {} ({e}), and could not back it up: {copy_err}", path.display()),
+            }
+            None
+        }
+    }
+}
+
+pub fn load_data<T: DeserializeOwned>(name: &str) -> Option<T> {
+    load_data_file(&data_dir().join(format!("{name}.json")))
+}
+
+pub fn save_data<T: Serialize>(name: &str, value: &T) -> Result<(), String> {
+    let bytes = serde_json::to_vec(value).map_err(|e| format!("{name}.json: {e}"))?;
+    std::fs::write(data_dir().join(format!("{name}.json")), bytes).map_err(|e| format!("{name}.json: {e}"))
 }
 
 fn list_path(key: &str) -> PathBuf {
@@ -213,10 +446,8 @@ pub fn load_list<T: DeserializeOwned>(key: &str) -> Option<Vec<T>> {
 }
 
 pub fn save_list<T: Serialize>(key: &str, items: &[T]) {
-    let path = list_path(key);
-    let _ = std::fs::create_dir_all(path.parent().unwrap());
     if let Ok(json) = serde_json::to_vec(items) {
-        let _ = std::fs::write(path, json);
+        let _ = std::fs::write(list_path(key), json);
     }
 }
 
@@ -231,8 +462,8 @@ pub struct Settings {
     pub subscriptions: bool,
     pub playlists: bool,
     pub history: bool,
-    /// Show the history saved on this device instead of YouTube's (only matters when signed in).
-    pub history_local: bool,
+    /// Use subscriptions, playlists and history saved on this device instead of YouTube's.
+    pub local_only: bool,
     /// Counts next to the Subscriptions, Playlists and History tabs.
     pub tab_counts: bool,
     pub recommendations: bool,
@@ -349,7 +580,7 @@ impl Default for Settings {
             subscriptions: true,
             playlists: true,
             history: true,
-            history_local: false,
+            local_only: false,
             tab_counts: true,
             recommendations: true,
             chapters: true,
@@ -426,23 +657,30 @@ impl Settings {
 
     pub fn load() -> Self {
         let bytes = std::fs::read(Self::path()).ok();
-        let mut s: Self = bytes.as_deref().and_then(|b| serde_json::from_slice(b).ok()).unwrap_or_default();
+        let raw = bytes.as_deref().and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok());
+        let mut s: Self = raw.as_ref().and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
         // Before the on/off switch existed, a subtitle language meant subtitles on.
-        let has_switch = bytes
-            .as_deref()
-            .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
-            .is_some_and(|v| v.get("subtitles").is_some());
+        let has_switch = raw.as_ref().is_some_and(|v| v.get("subtitles").is_some());
         if !has_switch && !s.sub_lang.trim().is_empty() {
             s.subtitles = true;
+        }
+        if let Some(raw) = raw {
+            apply_legacy_settings(&mut s, &raw);
         }
         s
     }
 
     pub fn save(&self) {
-        let _ = std::fs::create_dir_all(config_dir());
         if let Ok(json) = serde_json::to_vec_pretty(self) {
             let _ = std::fs::write(Self::path(), json);
         }
+    }
+}
+
+/// Carry old settings forward: `history_local` became the single `local_only` switch.
+fn apply_legacy_settings(s: &mut Settings, raw: &serde_json::Value) {
+    if raw.get("local_only").is_none() && raw.get("history_local").and_then(|v| v.as_bool()) == Some(true) {
+        s.local_only = true;
     }
 }
 
@@ -465,7 +703,6 @@ impl Seen {
     }
 
     pub fn save(&self) {
-        let _ = std::fs::create_dir_all(data_dir());
         if let Ok(json) = serde_json::to_vec(self) {
             let _ = std::fs::write(Self::path(), json);
         }
@@ -519,7 +756,82 @@ mod tests {
     }
 
     #[test]
-    fn youtube_history_is_the_default_for_a_signed_in_account() {
-        assert!(!Settings::default().history_local);
+    fn local_only_is_off_by_default() {
+        assert!(!Settings::default().local_only);
+    }
+
+    #[test]
+    fn old_history_local_setting_turns_on_local_only() {
+        let raw = serde_json::json!({ "history_local": true });
+        let mut s: Settings = serde_json::from_value(raw.clone()).unwrap();
+        apply_legacy_settings(&mut s, &raw);
+        assert!(s.local_only);
+        assert!(!serde_json::to_string(&s).unwrap().contains("history_local"));
+    }
+
+    #[test]
+    fn local_playlists_keep_watch_later_and_videos() {
+        let mut lists = LocalPlaylists::default();
+        lists.ensure_watch_later();
+        assert!(lists.get("WL").is_some());
+        let id = lists.create("Music");
+        assert_eq!(id, "local-1");
+        let video = Video {
+            id: "vid".into(),
+            title: "Video".into(),
+            channel: None,
+            channel_url: None,
+            duration: None,
+            short: false,
+            views: None,
+            watched: None,
+            live: false,
+        };
+        assert!(lists.add(&id, &video));
+        assert!(!lists.add(&id, &video));
+        assert_eq!(lists.get(&id).unwrap().videos.len(), 1);
+        assert!(lists.rename(&id, "Tracks"));
+        assert_eq!(lists.get(&id).unwrap().title, "Tracks");
+        assert!(lists.remove(&id, "vid"));
+        assert!(lists.delete(&id));
+        assert!(lists.get(&id).is_none());
+        assert!(!lists.delete("WL"));
+    }
+
+    #[test]
+    fn corrupt_data_file_is_backed_up() {
+        let dir = std::env::temp_dir().join(format!(
+            "gputube-store-test-{}-{}",
+            std::process::id(),
+            TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("local_playlists.json");
+        std::fs::write(&path, b"{not json").unwrap();
+        assert!(load_data_file::<LocalPlaylists>(&path).is_none());
+        let backup = dir.join("local_playlists.json.bak");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"{not json");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_write_replaces_the_file_without_leaving_temp_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "gputube-store-test-{}-{}",
+            std::process::id(),
+            TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("data.json");
+        write_atomic(&path, b"one").unwrap();
+        write_atomic(&path, b"two").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        let temp_files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(temp_files.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
