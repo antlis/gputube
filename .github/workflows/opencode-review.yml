@@ -40,7 +40,7 @@ jobs:
 
       - name: Install OpenCode
         if: steps.config.outputs.enabled == 'true'
-        run: npm install --global @opencode/cli@2.6.4
+        run: npm install --global --ignore-scripts @opencode/cli@2.6.4
 
       - name: Review pull request
         if: steps.config.outputs.enabled == 'true'
@@ -72,7 +72,7 @@ jobs:
           if opencode run --standalone --model "${OPENCODE_MODEL:-opencode-go/deepseek-v4.1-flash}" \
             --agent reviewer --file pr.diff \
             "Review the attached pull request diff. Focus on correctness, regressions, concurrency and UI-thread blocking, and security." > review.md; then
-            if [ ! -s review.md ] || grep -q 'DSML' review.md; then
+            if [ ! -s review.md ] || grep -q $'<\uff5c' review.md; then
               echo "::warning::OpenCode produced no usable review, so no comment will be posted."
               rm -f review.md
             fi
