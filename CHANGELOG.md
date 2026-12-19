@@ -4,7 +4,7 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
-## Unreleased
+## 0.53.38 - 2026-12-19
 
 ### Added
 - **Local only mode** (Settings → SHOW → Local only): use subscriptions, playlists and history saved on this device instead of your YouTube account's, even while signed in. Subscribe/unsubscribe, Save to playlist, Watch later, playlist create/rename/delete and history removal work against local stores; YouTube watch history is not written while it is on. Signing in stays separate for account-only playback, and switching Local only back off restores the account lists. Old `history_local` settings migrate to Local only.
