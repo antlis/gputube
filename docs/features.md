@@ -36,6 +36,12 @@ Everything the app can do today. For installing it see [install.md](install.md);
   Switching Local only off restores your account lists; the local lists stay on disk in
   `local_subscriptions.json` and `local_playlists.json`. Signed out, Local only also makes the
   Subscriptions and Playlists tabs available without a login.
+- **Import data**: the welcome/login modal and Settings → Account offer **Import data** alongside
+  **Sign in with Google** (InnerTube TV device code) and **Use browser cookies**. Paste a FreeTube
+  `.db`, YouTube Takeout (`subscriptions.csv`, `watch-history.json`, OPML) or NewPipe JSON file,
+  preview the counts of new and already-present items, and import subscriptions, playlists and
+  history into the local stores without an account. Existing local data is kept, duplicates are
+  skipped, and importing turns Local only on.
 - **Search**: a search mode with recent searches. Nothing is sent to YouTube until you press
   Enter. Chips under the field cycle sort (relevance, upload date, views, rating), upload date,
   length and type (videos, any, Shorts only). YouTube's own search API gets the filters as

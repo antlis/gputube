@@ -93,11 +93,12 @@ yet. Details and the Wayland notes are in [docs/install.md](docs/install.md).
 ## Getting started
 
 1. Start it. Search and public playlists work without an account.
-2. For your subscriptions, playlists and history: Settings → **Sign in with Google** (or the
-   welcome screen). The app shows a short code; approve it at youtube.com/activate in any browser
-   ([how the login works and its limits](docs/login.md)). Browser cookies are still available under
-   **Use browser cookies instead**. To keep those lists only on this device instead, turn on
-   **Local only** in Settings → SHOW.
+2. For your subscriptions, playlists and history, choose a path on the welcome screen (also in
+   Settings → Account / **Sign in**): **Sign in with Google** (approve a short code at
+   youtube.com/activate in any browser), **Use browser cookies** (read a signed-in browser or
+   import a `cookies.txt`), or **Import data** (bring FreeTube, YouTube Takeout or NewPipe
+   subscriptions, playlists and history into the local stores, which turns **Local only** on).
+   See [how the login and import work](docs/login.md).
 3. Press `?` for the shortcuts. Almost everything can be turned off in Settings.
 
 ## Documentation
