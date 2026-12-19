@@ -3,6 +3,9 @@ use super::*;
 impl GpuTube {
     /// Read an export file off the UI thread and work out what it would add.
     pub(crate) fn preview_data_import(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.data_import, DataImportState::Loading) {
+            return;
+        }
         let input = self.data_import_path.trim().to_string();
         if input.is_empty() {
             self.data_import = DataImportState::Failed("Enter the path to an export file.".into());
@@ -55,17 +58,38 @@ impl GpuTube {
         }
         // Apply to the cached state now; both helpers serialize the background write and roll back
         // their own store if it fails. History is written through its own save.
+        let actual = Arc::new(std::sync::Mutex::new(import::ImportSummary::default()));
         let p = parsed.clone();
-        self.update_local_subs(cx, move |groups| { import::merge_subscriptions(p.as_ref(), groups); }, |_, (), _| {});
+        let a = actual.clone();
+        self.update_local_subs(
+            cx,
+            move |groups| {
+                let merged = import::merge_subscriptions(p.as_ref(), groups);
+                a.lock().unwrap().add(merged);
+                merged
+            },
+            |_, _, _| {},
+        );
         let p = parsed.clone();
-        self.update_local_playlists(cx, move |lists| { import::merge_playlists(p.as_ref(), lists); }, |_, (), _| {});
-        import::merge_history(parsed.as_ref(), &mut self.history);
+        let a = actual.clone();
+        self.update_local_playlists(
+            cx,
+            move |lists| {
+                let merged = import::merge_playlists(p.as_ref(), lists);
+                a.lock().unwrap().add(merged);
+                merged
+            },
+            |_, _, _| {},
+        );
+        let history = import::merge_history(parsed.as_ref(), &mut self.history);
+        actual.lock().unwrap().add(history);
         self.history.save();
-        self.data_import = DataImportState::Done(summary);
+        let actual = *actual.lock().unwrap();
+        self.data_import = DataImportState::Done(actual);
         self.notice = Some(if enabled_local {
-            format!("Imported {} — Local only is on", summary.describe_new())
+            format!("Imported {} — Local only is on", actual.describe_new())
         } else {
-            format!("Imported {}", summary.describe_new())
+            format!("Imported {}", actual.describe_new())
         });
         if was_welcome {
             self.finish_welcome(cx);

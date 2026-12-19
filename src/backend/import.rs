@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 const NOTHING: &str = "Nothing to import in this file.";
 const UNKNOWN: &str =
     "Unrecognized file format. Supported: FreeTube .db, YouTube Takeout subscriptions.csv / watch-history.json / OPML, and NewPipe JSON.";
+const MAX_IMPORT_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ImportedPlaylist {
@@ -66,7 +67,7 @@ impl ImportSummary {
         }
     }
 
-    fn add(&mut self, other: Self) {
+    pub(crate) fn add(&mut self, other: Self) {
         self.subscriptions += other.subscriptions;
         self.playlists += other.playlists;
         self.playlist_videos += other.playlist_videos;
@@ -101,6 +102,13 @@ pub(crate) fn parse_and_preview(
 }
 
 pub(crate) fn parse_file(path: &Path) -> Result<ParsedImport, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{}: not a regular file", path.display()));
+    }
+    if meta.len() > MAX_IMPORT_BYTES {
+        return Err(format!("{}: file is too large (maximum 64 MB)", path.display()));
+    }
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     parse_text(&String::from_utf8_lossy(&bytes))
 }
@@ -188,13 +196,39 @@ fn video_id_from_url(url: &str) -> Option<String> {
     None
 }
 
+fn safe_thumbnail(url: Option<&str>) -> Option<String> {
+    let parsed = url::Url::parse(url?.trim()).ok()?;
+    if parsed.scheme() != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let allowed = ["ytimg.com", "ggpht.com", "googleusercontent.com", "youtube.com"]
+        .iter()
+        .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")));
+    allowed.then(|| parsed.to_string())
+}
+
+fn youtube_channel_url(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url.trim()).ok()?;
+    let host = parsed.host_str()?.trim_start_matches("www.").trim_start_matches("m.");
+    if host != "youtube.com" {
+        return None;
+    }
+    if let Some(id) = canonical_id_in_url(url) {
+        return Some(format!("https://www.youtube.com/channel/{id}"));
+    }
+    let path = parsed.path().trim_end_matches('/');
+    (path.starts_with("/@") || path.starts_with("/c/") || path.starts_with("/user/"))
+        .then(|| format!("https://www.youtube.com{path}"))
+}
+
 fn channel_group(id: String, name: Option<String>, thumb: Option<String>) -> Group {
     let title = name.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| id.clone());
     Group {
         url: format!("https://www.youtube.com/channel/{id}/videos"),
         id,
         title,
-        thumb: thumb.filter(|s| !s.trim().is_empty()),
+        thumb: safe_thumbnail(thumb.as_deref()),
         subscribers: None,
         privacy: None,
     }
@@ -331,9 +365,7 @@ fn subscription_from_value(entry: &Value) -> Option<Group> {
 
 fn takeout_history_video(entry: &Value) -> Option<Video> {
     let url = entry.get("titleUrl").and_then(Value::as_str)?;
-    let id = video_id_from_url(url).or_else(|| {
-        url.split("v=").nth(1).and_then(|s| s.split('&').next()).filter(|s| is_video_id(s)).map(str::to_string)
-    })?;
+    let id = video_id_from_url(url)?;
     let raw_title = entry.get("title").and_then(Value::as_str).unwrap_or("Video").trim();
     let title = raw_title.strip_prefix("Watched ").unwrap_or(raw_title);
     let title = if title.is_empty() { "Video".to_string() } else { title.to_string() };
@@ -344,7 +376,7 @@ fn takeout_history_video(entry: &Value) -> Option<Video> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let channel_url = sub.and_then(|s| s.get("url")).and_then(Value::as_str).map(str::to_string);
+    let channel_url = sub.and_then(|s| s.get("url")).and_then(Value::as_str).and_then(youtube_channel_url);
     Some(Video {
         id,
         title,
@@ -385,7 +417,8 @@ fn freetube_video(entry: &Value) -> Option<Video> {
     let channel_url = entry
         .get("authorId")
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
+        .map(str::trim)
+        .filter(|author| is_channel_id(author))
         .map(|author| format!("https://www.youtube.com/channel/{author}"));
     let duration = entry.get("lengthSeconds").and_then(|v| {
         v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))
@@ -459,11 +492,11 @@ fn xml_attr(tag: &str, want: &str) -> Option<String> {
 }
 
 fn xml_unescape(text: &str) -> String {
-    text.replace("&amp;", "&")
-        .replace("&quot;", "\"")
+    text.replace("&quot;", "\"")
         .replace("&apos;", "'")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
+        .replace("&amp;", "&")
 }
 
 fn split_csv(line: &str) -> Vec<String> {
@@ -558,12 +591,42 @@ fn canonical_id_in_url(url: &str) -> Option<String> {
     is_channel_id(id).then(|| id.to_string())
 }
 
-fn same_channel(a: &Group, b: &Group) -> bool {
-    a.id == b.id
-        || channel_url_key(&a.url).zip(channel_url_key(&b.url)).is_some_and(|(a, b)| a == b)
-        || [(&a.id, &b.url), (&b.id, &a.url)]
-            .into_iter()
-            .any(|(id, url)| is_channel_id(id) && canonical_id_in_url(url).as_deref() == Some(id.as_str()))
+#[derive(Default)]
+struct SubscriptionIndex {
+    ids: HashSet<String>,
+    canonical_ids: HashSet<String>,
+    url_keys: HashSet<String>,
+    url_canonical_ids: HashSet<String>,
+}
+
+impl SubscriptionIndex {
+    fn from_groups(groups: &[Group]) -> Self {
+        let mut index = Self::default();
+        for group in groups {
+            index.insert(group);
+        }
+        index
+    }
+
+    fn insert(&mut self, group: &Group) {
+        self.ids.insert(group.id.clone());
+        if is_channel_id(&group.id) {
+            self.canonical_ids.insert(group.id.clone());
+        }
+        if let Some(key) = channel_url_key(&group.url) {
+            self.url_keys.insert(key);
+        }
+        if let Some(id) = canonical_id_in_url(&group.url) {
+            self.url_canonical_ids.insert(id);
+        }
+    }
+
+    fn contains(&self, group: &Group) -> bool {
+        self.ids.contains(&group.id)
+            || channel_url_key(&group.url).is_some_and(|key| self.url_keys.contains(&key))
+            || canonical_id_in_url(&group.url).is_some_and(|id| self.canonical_ids.contains(&id))
+            || (is_channel_id(&group.id) && self.url_canonical_ids.contains(&group.id))
+    }
 }
 
 fn normalized_title(title: &str) -> String {
@@ -582,11 +645,13 @@ fn existing_playlist_id(playlists: &LocalPlaylists, title: &str) -> Option<Strin
 
 pub(crate) fn merge_subscriptions(parsed: &ParsedImport, subs: &mut Vec<Group>) -> ImportSummary {
     let mut summary = ImportSummary::default();
+    let mut index = SubscriptionIndex::from_groups(subs);
     for group in &parsed.subscriptions {
-        if subs.iter().any(|have| same_channel(have, group)) {
+        if index.contains(group) {
             summary.skipped += 1;
         } else {
             subs.push(group.clone());
+            index.insert(group);
             summary.subscriptions += 1;
         }
     }
@@ -607,11 +672,29 @@ pub(crate) fn merge_playlists(parsed: &ParsedImport, playlists: &mut LocalPlayli
                 id
             }
         };
-        for video in &imported.videos {
-            if playlists.add(&id, video) {
-                summary.playlist_videos += 1;
-            } else {
-                summary.skipped += 1;
+        let Some(playlist) = playlists.get_mut(&id) else { continue };
+        let mut seen: HashSet<String> = playlist.videos.iter().map(|video| video.id.clone()).collect();
+        if id == "WL" {
+            let mut added = Vec::new();
+            for video in &imported.videos {
+                if seen.insert(video.id.clone()) {
+                    added.push(video.clone());
+                    summary.playlist_videos += 1;
+                } else {
+                    summary.skipped += 1;
+                }
+            }
+            added.reverse();
+            added.extend(std::mem::take(&mut playlist.videos));
+            playlist.videos = added;
+        } else {
+            for video in &imported.videos {
+                if seen.insert(video.id.clone()) {
+                    playlist.videos.push(video.clone());
+                    summary.playlist_videos += 1;
+                } else {
+                    summary.skipped += 1;
+                }
             }
         }
     }
@@ -734,6 +817,53 @@ mod tests {
         assert_eq!(parsed.history[0].id, "dQw4w9WgXcQ");
         assert_eq!(parsed.history[0].title, "Song Title");
         assert_eq!(parsed.history[0].channel.as_deref(), Some("Artist"));
+        assert_eq!(
+            parsed.history[0].channel_url.as_deref(),
+            Some("https://www.youtube.com/channel/UC1234567890123456789012")
+        );
+    }
+
+    #[test]
+    fn imported_urls_are_restricted_to_youtube_hosts() {
+        assert_eq!(
+            safe_thumbnail(Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/hq.jpg")).as_deref(),
+            Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/hq.jpg")
+        );
+        assert_eq!(safe_thumbnail(Some("http://i.ytimg.com/vi/dQw4w9WgXcQ/hq.jpg")), None);
+        assert_eq!(safe_thumbnail(Some("https://example.invalid/a.jpg")), None);
+        assert_eq!(
+            youtube_channel_url("https://www.youtube.com/@Fireship").as_deref(),
+            Some("https://www.youtube.com/@Fireship")
+        );
+        assert_eq!(youtube_channel_url("https://example.invalid/channel/UC123"), None);
+        assert_eq!(xml_unescape("Fireship &amp;quot; Co"), "Fireship &quot; Co");
+    }
+
+    #[test]
+    fn subscription_duplicates_use_ids_and_canonical_urls() {
+        let existing = Group {
+            id: "UCsBjURrPoezykLs9EqgamOA".into(),
+            title: "Fireship".into(),
+            url: "https://www.youtube.com/channel/UCsBjURrPoezykLs9EqgamOA/videos".into(),
+            thumb: None,
+            subscribers: None,
+            privacy: None,
+        };
+        let same_url = Group {
+            id: "some-handle".into(),
+            title: "Duplicate".into(),
+            url: "https://m.youtube.com/channel/UCsBjURrPoezykLs9EqgamOA/shorts".into(),
+            thumb: None,
+            subscribers: None,
+            privacy: None,
+        };
+        let parsed = ParsedImport { subscriptions: vec![existing.clone(), same_url], ..Default::default() };
+        let mut subs = Vec::new();
+        let summary = merge_subscriptions(&parsed, &mut subs);
+        assert_eq!(summary.subscriptions, 1);
+        assert_eq!(summary.skipped, 1);
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].id, existing.id);
     }
 
     #[test]

@@ -318,10 +318,14 @@ impl GpuTube {
                                 cx.notify();
                             })),
                     )
-                    .child(
-                        self.cta((scope, 1usize), if loading { "Reading…" } else { "Preview" }, false)
-                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.preview_data_import(cx)),
-                    ),
+                    .child({
+                        let preview = self.cta((scope, 1usize), if loading { "Reading…" } else { "Preview" }, false);
+                        if loading {
+                            preview
+                        } else {
+                            preview.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.preview_data_import(cx))
+                        }
+                    }),
             )
             .child(div().text_xs().text_color(themed(MUTED)).child(
                 "FreeTube .db, YouTube Takeout subscriptions.csv / watch-history.json / OPML, or NewPipe JSON. ~/ works.",
@@ -336,7 +340,7 @@ impl GpuTube {
             }
             DataImportState::Preview { parsed, summary } => {
                 let skipped = if summary.skipped > 0 {
-                    format!(" · {} already present", summary.skipped)
+                    format!(" · {} skipped", summary.skipped)
                 } else {
                     String::new()
                 };
@@ -627,13 +631,7 @@ impl GpuTube {
                     .child(self.cookies_file_row(window, cx, "import-field", "import-go"))
                     .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child(
                         "A Netscape cookies.txt exported from a browser. It contains your YouTube session, so keep it private.",
-                    ))
-                    .child(div().px_4().pt_4().pb_1().text_xs().text_color(themed(MUTED)).child("OR IMPORT DATA"))
-                    .child(div().px_4().text_sm().text_color(themed(TEXT)).child("Import subscriptions, playlists and history"))
-                    .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child(
-                        "Read a FreeTube .db, YouTube Takeout subscriptions.csv / watch-history.json / OPML, or NewPipe JSON file into the local stores. No account is needed; after importing, Local only turns on.",
-                    ))
-                    .child(self.data_import_panel(window, cx, "account-data-import"));
+                    ));
             }
             Connect::Idle if is_device => {
                 let info = oauth::account().unwrap_or_default();
@@ -983,8 +981,8 @@ impl GpuTube {
         let show_account = matches(
             "Connect YouTube",
             "account login logged in sign in with google tv device code switch account add account browser connect cookies cookies.txt",
-        ) || (!self.cfg.has_auth() && show_import);
-        let import_standalone = show_import && self.cfg.has_auth();
+        );
+        let import_standalone = show_import;
         let nothing = sections.iter().all(|(_, rows)| rows.is_empty())
             && !show_account
             && !import_standalone
