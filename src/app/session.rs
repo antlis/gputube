@@ -403,13 +403,58 @@ impl GpuTube {
             Auth::Device.save();
             self.account = None;
             account::forget();
+            self.forget_account_lists();
             self.reload_auth(cx);
+            if self.settings.recommendations {
+                self.load_recs(cx);
+            }
             self.connect = Connect::Running(1);
             self.run_probe(false, cx);
+            cx.notify();
         } else {
             self.notice = Some("That account is no longer saved.".into());
             cx.notify();
         }
+    }
+
+    /// Drop the previous account's cached subscriptions, playlists and history (memory,
+    /// in-flight fetches and disk) so the new account loads its own lists.
+    fn forget_account_lists(&mut self) {
+        for key in ["subs", "subs.videos", "subs.live", "feed", "history", "playlists", "playlists.videos", "recs", "watch-later"] {
+            *self.generations.entry(key).or_insert(0) += 1;
+        }
+        for key in ["subs", "playlists", "history", "feed", "recs", "watch-later"] {
+            store::clear_list(key);
+        }
+        self.feed = if self.local_data() { Load::Ready(Vec::new()) } else { Load::Idle };
+        self.live = Load::Idle;
+        self.live_at = None;
+        self.yt_history = Load::Idle;
+        self.yt_history_next = None;
+        self.yt_history_asked = None;
+        self.recs = Load::Idle;
+        self.status = None;
+        self.status_requested = None;
+        if self.local_data() {
+            return;
+        }
+        self.subs.groups = Load::Idle;
+        self.subs.videos = Load::Idle;
+        self.subs.open = None;
+        self.playlists.groups = Load::Idle;
+        self.playlists.videos = Load::Idle;
+        self.playlists.open = None;
+        self.watch_later = Load::Idle;
+        self.playlist_owner = None;
+        self.saving = false;
+        self.save_editable = None;
+        self.menu_lists = None;
+        self.video_menu = None;
+        self.playlist_menu = None;
+        self.channel_menu = None;
+        self.confirm_unsub = None;
+        self.confirm_delete_playlist = None;
+        self.confirm_clear_watched = false;
     }
 
     /// Pick up the login from disk again (config.toml + auth.json) after it changed, and let

@@ -657,11 +657,13 @@ impl GpuTube {
                 );
                 if !accounts.is_empty() {
                     d = d.child(div().px_4().pt_2().pb_1().text_xs().text_color(themed(MUTED)).child("SWITCH ACCOUNT"));
-                    d = d.children(accounts.iter().enumerate().map(|(i, acc)| {
-                        self.cta(("switch-account", i), acc.name.clone(), false).on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
-                            this.switch_account(i, cx);
-                        })
-                    }));
+                    d = d.child(
+                        div().px_4().pb_2().flex().flex_wrap().gap_2().children(accounts.iter().enumerate().map(|(i, acc)| {
+                            self.cta(("switch-account", i), acc.name.clone(), false).on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                                this.switch_account(i, cx);
+                            })
+                        })),
+                    );
                 }
             }
             Connect::Idle => {
@@ -760,11 +762,13 @@ impl GpuTube {
                 );
                 if !accounts.is_empty() {
                     d = d.child(div().px_4().pt_2().pb_1().text_xs().text_color(themed(MUTED)).child("SWITCH ACCOUNT"));
-                    d = d.children(accounts.iter().enumerate().map(|(i, acc)| {
-                        self.cta(("switch-account", i), acc.name.clone(), false).on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
-                            this.switch_account(i, cx);
-                        })
-                    }));
+                    d = d.child(
+                        div().px_4().pb_2().flex().flex_wrap().gap_2().children(accounts.iter().enumerate().map(|(i, acc)| {
+                            self.cta(("switch-account", i), acc.name.clone(), false).on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                                this.switch_account(i, cx);
+                            })
+                        })),
+                    );
                 }
             }
         }

@@ -451,6 +451,11 @@ pub fn save_list<T: Serialize>(key: &str, items: &[T]) {
     }
 }
 
+/// Drop a cached list (it belongs to the account that was active when it was fetched).
+pub fn clear_list(key: &str) {
+    let _ = std::fs::remove_file(list_path(key));
+}
+
 /// The height of one list row as the UI draws it (`ui::ROW_H`; a test keeps the two equal).
 const ROW_H: f32 = 64.;
 

@@ -4,6 +4,11 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## Unreleased
+
+### Fixed
+- **Account switching** now reloads the new account's subscriptions, playlists and history instead of keeping the previous account's cached lists, and the switch-account buttons in Settings fit inside the account panel.
+
 ## 0.53.39 - 2026-12-19
 
 ### Added
