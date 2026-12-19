@@ -120,7 +120,10 @@ pub(crate) fn parse_text(text: &str) -> Result<ParsedImport, String> {
         return Err(NOTHING.into());
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("<?xml") || lower.starts_with("<opml") {
+    if lower.starts_with("<?xml")
+        || lower.starts_with("<opml")
+        || ((lower.starts_with("<!--") || lower.starts_with("<!doctype")) && lower.contains("<opml"))
+    {
         return parse_opml(trimmed);
     }
     if trimmed.starts_with('{') || trimmed.starts_with('[') {
@@ -198,7 +201,11 @@ fn video_id_from_url(url: &str) -> Option<String> {
 
 fn safe_thumbnail(url: Option<&str>) -> Option<String> {
     let parsed = url::Url::parse(url?.trim()).ok()?;
-    if parsed.scheme() != "https" {
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || !matches!(parsed.port(), None | Some(443))
+    {
         return None;
     }
     let host = parsed.host_str()?.to_ascii_lowercase();
@@ -269,8 +276,7 @@ fn parse_json_doc(value: &Value) -> Result<ParsedImport, String> {
 
 fn parse_json_array(arr: &[Value]) -> Result<ParsedImport, String> {
     let mut parsed = ParsedImport::default();
-    let takeout_history = arr.iter().any(|e| e.get("titleUrl").is_some() || e.get("subtitles").is_some())
-        || arr.iter().any(|e| e.get("title").and_then(Value::as_str).is_some_and(|t| t.starts_with("Watched ")));
+    let takeout_history = arr.iter().any(|e| e.get("titleUrl").is_some() || e.get("subtitles").is_some());
     if takeout_history {
         for entry in arr {
             if let Some(video) = takeout_history_video(entry) {
@@ -329,8 +335,10 @@ fn parse_object(value: &Value, parsed: &mut ParsedImport) -> bool {
             .trim()
             .to_string();
         let videos: Vec<Video> = videos.iter().filter_map(freetube_video).collect();
-        parsed.playlists.push(ImportedPlaylist { title, videos });
-        set_source(parsed, "FreeTube playlists");
+        if !videos.is_empty() {
+            parsed.playlists.push(ImportedPlaylist { title, videos });
+            set_source(parsed, "FreeTube playlists");
+        }
         return true;
     }
     if value.get("timeWatched").is_some() {
@@ -830,6 +838,8 @@ mod tests {
             Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/hq.jpg")
         );
         assert_eq!(safe_thumbnail(Some("http://i.ytimg.com/vi/dQw4w9WgXcQ/hq.jpg")), None);
+        assert_eq!(safe_thumbnail(Some("https://i.ytimg.com:8443/vi/dQw4w9WgXcQ/hq.jpg")), None);
+        assert_eq!(safe_thumbnail(Some("https://user@i.ytimg.com/vi/dQw4w9WgXcQ/hq.jpg")), None);
         assert_eq!(safe_thumbnail(Some("https://example.invalid/a.jpg")), None);
         assert_eq!(
             youtube_channel_url("https://www.youtube.com/@Fireship").as_deref(),
