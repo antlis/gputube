@@ -4,6 +4,12 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## 0.53.41 - 2026-12-20
+
+### Fixed
+- Google TV account history now reads the TV client's history tiles, so History loads after switching accounts instead of showing an unauthenticated yt-dlp "login details are needed" error. Account-only lists no longer fall back to yt-dlp when signed in with a Google account.
+- The account switcher in Settings shows every saved Google account as an avatar circle, with the active account highlighted.
+
 ## 0.53.40 - 2026-12-19
 
 ### Fixed
