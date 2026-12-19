@@ -9,6 +9,7 @@ Start with the [README](../README.md) for what the app is and how to install it.
 - [integrations.md](integrations.md): command line, media keys (MPRIS), cast targets
 - [roadmap.md](roadmap.md): what is not done yet, ranked, with the details of each item
 - [design-notes.md](design-notes.md): why it is built the way it is
+- [opencode-review.md](opencode-review.md): setting up the automated OpenCode Go PR review workflow
 - [../ARCHITECTURE.md](../ARCHITECTURE.md): the map of the code
 - [research/](research/): measurements and decisions
   - [javascript-runtimes.md](research/javascript-runtimes.md): deno vs QuickJS vs the rest, for yt-dlp
