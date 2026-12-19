@@ -55,14 +55,25 @@ jobs:
             "websearch": false,
             "permissions": [
               { "action": "*", "resource": "*", "effect": "deny" }
-            ]
+            ],
+            "agents": {
+              "reviewer": {
+                "description": "Reviews a pull request diff without using tools",
+                "mode": "primary",
+                "steps": 1,
+                "system": "You are a code reviewer. The complete pull request diff is attached to the prompt. Review only that diff. Do not call tools, run commands, or ask questions. Reply with a Markdown review grouped by severity (High, Medium, Low), citing file and line, or state \"No findings.\" if there are none.",
+                "permissions": [
+                  { "action": "*", "resource": "*", "effect": "deny" }
+                ]
+              }
+            }
           }
           JSON
           if opencode run --standalone --model "${OPENCODE_MODEL:-opencode-go/deepseek-v4.1-flash}" \
-            --agent plan --file pr.diff \
-            "Review this pull request diff. Focus on correctness, regressions, concurrency and UI-thread blocking, and security. Group findings by severity and cite file and line. Do not modify files." > review.md; then
-            if [ ! -s review.md ]; then
-              echo "::warning::OpenCode produced no review, so no comment will be posted."
+            --agent reviewer --file pr.diff \
+            "Review the attached pull request diff. Focus on correctness, regressions, concurrency and UI-thread blocking, and security." > review.md; then
+            if [ ! -s review.md ] || grep -q 'DSML' review.md; then
+              echo "::warning::OpenCode produced no usable review, so no comment will be posted."
               rm -f review.md
             fi
           else
