@@ -6,9 +6,9 @@
 //! falls back to yt-dlp.
 
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const ORIGIN: &str = "https://www.youtube.com";
 const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -92,48 +92,80 @@ pub(crate) fn audio_tracks_for(id: &str) -> (Vec<(String, String)>, Option<Strin
     (tracks, v["gputube_audio_track"].as_str().map(str::to_string))
 }
 
-fn visitor_file() -> PathBuf {
-    crate::backend::store::cache_dir().join("visitor.json")
-}
-
-fn read_cached_visitor() -> Option<String> {
-    let text = std::fs::read(visitor_file()).ok()?;
+fn read_cached_visitor(path: &Path) -> Option<(String, u64)> {
+    let text = std::fs::read(path).ok()?;
     let v: Value = serde_json::from_slice(&text).ok()?;
     let at = v["at"].as_u64()?;
     let value = v["value"].as_str().filter(|s| !s.is_empty())?.to_string();
-    (now_secs().saturating_sub(at) < VISITOR_TTL.as_secs()).then_some(value)
+    Some((value, at))
 }
 
-fn save_visitor(value: &str) {
-    let path = visitor_file();
+fn save_visitor(path: &Path, value: &str, at: u64) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    if std::fs::write(&tmp, serde_json::to_vec(&json!({ "value": value, "at": now_secs() })).unwrap_or_default()).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
+    if std::fs::write(&tmp, serde_json::to_vec(&json!({ "value": value, "at": at })).unwrap_or_default()).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
     }
 }
 
-fn forget_visitor() {
-    static CACHE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    let _ = std::fs::remove_file(visitor_file());
+/// Serialize cold lookups within this process. A late rejection must not evict a
+/// newer visitor obtained by another worker or saved by the mpv shim.
+#[derive(Default)]
+struct VisitorCache(Mutex<Option<(String, u64)>>);
+
+fn visitor_lock(path: &Path) -> Option<std::fs::File> {
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    let file = std::fs::File::options().create(true).truncate(false).write(true).open(path.with_extension("lock")).ok()?;
+    file.lock().ok()?;
+    Some(file)
+}
+
+impl VisitorCache {
+    fn get(&self, path: &Path, rejected: Option<&str>, fetch: impl FnOnce() -> Option<String>) -> Option<String> {
+        let mut cached = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let now = now_secs();
+        let valid = |(value, at): &(String, u64)| {
+            Some(value.as_str()) != rejected && now.saturating_sub(*at) < VISITOR_TTL.as_secs()
+        };
+        if let Some((value, _)) = cached.as_ref().filter(|v| valid(v)) {
+            return Some(value.clone());
+        }
+        // Coordinate the read and invalidation with other app and shim processes.
+        // Never hold a filesystem lock during the network request.
+        let lock = visitor_lock(path);
+        *cached = read_cached_visitor(path);
+        if cached.as_ref().is_some_and(|(v, _)| Some(v.as_str()) == rejected) && lock.is_some() {
+            let _ = std::fs::remove_file(path);
+        }
+        *cached = cached.take().filter(valid);
+        drop(lock);
+        if let Some((value, _)) = cached.as_ref() {
+            return Some(value.clone());
+        }
+        let value = fetch().filter(|v| !v.is_empty() && Some(v.as_str()) != rejected)?;
+        let at = now_secs();
+        if let Some(_lock) = visitor_lock(path) {
+            if let Some((newer, when)) = read_cached_visitor(path).filter(valid) {
+                *cached = Some((newer.clone(), when));
+                return Some(newer);
+            }
+            save_visitor(path, &value, at);
+        }
+        *cached = Some((value.clone(), at));
+        Some(value)
+    }
 }
 
 /// The anonymous visitor id YouTube's player requests like to carry. Kept in memory and on disk
 /// for six hours: a fresh lookup starts a new visitor, and the player response can be worse.
-fn visitor_data() -> Option<String> {
-    static CACHE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
-    if let Some((v, at)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-        if at.elapsed() < VISITOR_TTL {
-            return Some(v);
-        }
-    }
-    if let Some(v) = read_cached_visitor() {
-        *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((v.clone(), Instant::now()));
-        return Some(v);
-    }
+fn visitor_data(rejected: Option<&str>) -> Option<String> {
+    static CACHE: VisitorCache = VisitorCache(Mutex::new(None));
+    CACHE.get(&crate::backend::store::cache_dir().join("visitor.json"), rejected, fetch_visitor)
+}
+
+fn fetch_visitor() -> Option<String> {
     let body = json!({ "context": { "client": { "clientName": "WEB", "clientVersion": WEB_VERSION, "hl": "en", "gl": "US" } } });
     let r = crate::backend::http::agent()
         .post("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
@@ -144,20 +176,14 @@ fn visitor_data() -> Option<String> {
         .ok()?
         .into_json::<Value>()
         .ok()?;
-    let v = r.pointer("/responseContext/visitorData")?.as_str()?.to_string();
-    if v.is_empty() {
-        return None;
-    }
-    save_visitor(&v);
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((v.clone(), Instant::now()));
-    Some(v)
+    Some(r.pointer("/responseContext/visitorData")?.as_str()?.to_string())
 }
 
 /// Fetch the visitor id, runtime and player script now, so the first playback request does
 /// not pay for them.
 pub(crate) fn warm() {
     std::thread::spawn(|| {
-        let _ = visitor_data();
+        let _ = visitor_data(None);
     });
     std::thread::spawn(crate::backend::jsc::warm);
 }
@@ -313,7 +339,7 @@ fn playable(r: &Value) -> bool {
 /// The player and watch-next responses, fetched together. A stale cached visitor is retried once
 /// with a fresh one before giving up.
 fn responses(video_id: &str) -> (Option<Value>, Option<Value>) {
-    let visitor = visitor_data().unwrap_or_default();
+    let visitor = visitor_data(None).unwrap_or_default();
     let (next_tx, next_rx) = std::sync::mpsc::channel();
     let next_id = video_id.to_string();
     std::thread::spawn(move || {
@@ -325,11 +351,8 @@ fn responses(video_id: &str) -> (Option<Value>, Option<Value>) {
     // straight through to yt-dlp rather than paying another timeout.
     let retry = player_res.as_ref().is_some_and(|r| r["playabilityStatus"]["status"].as_str() != Some("OK"));
     if retry && !visitor.is_empty() {
-        forget_visitor();
-        if let Some(fresh) = visitor_data() {
-            if fresh != visitor {
-                player_res = player(video_id, &fresh).ok();
-            }
+        if let Some(fresh) = visitor_data(Some(&visitor)) {
+            player_res = player(video_id, &fresh).ok();
         }
     }
     if !player_res.as_ref().is_some_and(playable) {
@@ -704,6 +727,46 @@ pub(crate) fn resolve(video_id: &str, format_selector: &str) -> Option<Vec<u8>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn visitor_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("gputube-visitor-{}-{name}-{}", std::process::id(), now_secs())).join("visitor.json")
+    }
+
+    #[test]
+    fn rejected_visitor_refreshes_once_across_workers() {
+        let path = visitor_path("workers");
+        let cache = VisitorCache::default();
+        assert_eq!(cache.get(&path, None, || Some("old".into())).as_deref(), Some("old"));
+        let fetches = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let value = cache.get(&path, Some("old"), || {
+                        fetches.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        Some("fresh".into())
+                    });
+                    assert_eq!(value.as_deref(), Some("fresh"));
+                });
+            }
+        });
+        assert_eq!(fetches.into_inner(), 1);
+        assert_eq!(read_cached_visitor(&path).unwrap().0, "fresh");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn rejected_visitor_respects_new_disk_value_and_failed_refresh() {
+        let path = visitor_path("disk");
+        let cache = VisitorCache::default();
+        save_visitor(&path, "old", now_secs());
+        assert_eq!(cache.get(&path, None, || unreachable!()).as_deref(), Some("old"));
+        save_visitor(&path, "other", now_secs());
+        assert_eq!(cache.get(&path, Some("old"), || unreachable!()).as_deref(), Some("other"));
+        assert_eq!(cache.get(&path, Some("other"), || None), None);
+        assert!(!path.exists());
+        assert_eq!(cache.get(&path, None, || Some("new".into())).as_deref(), Some("new"));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
 
     #[test]
     fn format_choices_are_recognized() {
