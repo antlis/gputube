@@ -100,9 +100,7 @@ impl LibMpv {
 
     /// A player that isn't started yet: set its options, then `initialize`.
     pub fn create(&self) -> Result<*mut c_void, String> {
-        // mpv's client API refuses to create a player unless LC_NUMERIC is "C". GTK/WebKit
-        // (Shaka's webview) call setlocale(LC_ALL, "") during init, which changes it from the
-        // user's locale (e.g. ru_RU): reset it before every player, since GTK can run after one.
+        // mpv's client API refuses to create a player unless LC_NUMERIC is "C".
         // SAFETY: setlocale with a static NUL-terminated string; mpv requires this global change.
         unsafe { libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr()) };
         // SAFETY: no arguments; the handle is freed by `terminate_destroy`.

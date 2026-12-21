@@ -9,7 +9,6 @@ repository = "https://github.com/antlis/gputube"
 [features]
 default = []
 native-sabr = []
-shaka = ["dep:wry", "dep:gtk", "dep:glib", "dep:gdkx11"]
 
 [dependencies]
 gpui = "0.2.2"
@@ -50,20 +49,12 @@ wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-protocols = { version = "0.32", features = ["client"] }
 raw-window-handle = "0.6"
 libloading = "0.8"
-# The experimental Shaka/SABR backend's webview (src/platform/webview.rs): WebKitGTK through wry,
-# owned by a dedicated GTK thread. GTK and GLib are needed to run that thread's loop.
-wry = { version = "0.57", default-features = false, features = ["os-webview", "x11"], optional = true }
-gtk = { version = "0.18", optional = true }
-glib = { version = "0.18", optional = true }
-gdkx11 = { version = "0.18", optional = true }
 # MPRIS (media keys): already a dependency of gpui and notify-rust.
 zbus = "5"
 
 # Named pipes (mpv's Windows IPC), file locks and private handles. Already in the lockfile via gpui.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
-# The experimental Shaka/SABR backend's webview (src/platform/webview.rs): WebView2 through wry.
-wry = { version = "0.57", default-features = false, features = ["os-webview"], optional = true }
 # The video is an owned popup window rather than a child: GPUI's DirectComposition surface covers
 # child windows, but never a window of its own. GPUI already brings this in.
 raw-window-handle = "0.6"

@@ -614,8 +614,6 @@ pub fn query(socket: &Path) -> Option<State> {
         sub_id: ours.first().and_then(|t| t["id"].as_i64()),
         sub_on: vals[13].as_bool().unwrap_or(false) && ours.iter().any(|t| t["selected"] == true),
         height: tracks.iter().find(|t| t["type"] == "video" && t["selected"] == true).and_then(|t| t["demux-h"].as_u64()).map(|h| h as u32),
-        audio_tracks: Vec::new(),
-        audio_track: None,
         error: vals[14].as_str().map(String::from).filter(|s| !s.is_empty()),
         seeking: vals[15].as_bool().unwrap_or(false),
         paused_for_cache: vals[16].as_bool().unwrap_or(false),

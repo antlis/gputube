@@ -962,8 +962,6 @@ impl GpuTube {
         let matches = |label: &str, hint: &str| {
             query.is_empty() || label.to_lowercase().contains(&query) || hint.to_lowercase().contains(&query)
         };
-        let shaka = BackendKind::from_settings(&self.settings) == BackendKind::Shaka;
-        let mpv_only = ["Hardware decoding", "mpv controls and hotkeys", "Block in-video ads (SponsorBlock)"];
         let toggle_row = |i: usize, &(label, hint, field): &Toggle, cx: &mut Context<Self>| {
             let on = *field(&mut self.settings.clone());
             let switch = div()
@@ -1023,47 +1021,19 @@ impl GpuTube {
                     matches(t.0, t.1)
                         && (self.cfg.has_auth() || self.local_data() || !ACCOUNT_ONLY.contains(&t.0))
                         && !(self.local_data() && matches!(t.0, "Like" | "Dislike"))
-                        && !(shaka && mpv_only.contains(&t.0))
                 })
                 .map(|(i, t)| toggle_row(offset + i, t, cx))
                 .collect();
             offset += toggles.len();
             sections.push((title, rows));
         }
-        let mut backend_rows: Vec<AnyElement> = Vec::new();
-        if matches("Player backend", "backend mpv shaka sabr experimental webview feature webkitgtk gstreamer appimage rebuild") {
-            let current = if cfg!(feature = "shaka") { self.settings.player_backend.clone() } else { "mpv".to_string() };
-            backend_rows.push(
-                self.choice_row(
-                    "Player backend",
-                    BACKENDS.iter().map(|(label, value)| (label.to_string(), *value == current)).collect(),
-                    |s, i| s.player_backend = BACKENDS[i].1.into(),
-                    cx,
-                )
-                .into_any_element(),
-            );
-            #[cfg(feature = "shaka")]
-            let backend_hint = "mpv is the default embedded player. Shaka/SABR (experimental) streams YouTube through Shaka Player in a WebKit webview: it uses more memory, and the mpv-only settings (hardware decoding, mpv controls, SponsorBlock, extra mpv options, subtitle size) are hidden while it is selected. On Linux it needs X11/XWayland, system WebKitGTK 4.1, GTK 3 and GStreamer codecs (the Shaka AppImage uses those system libraries); Windows uses WebView2.";
-            #[cfg(all(not(feature = "shaka"), feature = "native-sabr"))]
-            let backend_hint = "This build uses mpv. Choose Direct or Native SABR below. Only the optional Shaka WebView player is omitted.";
-            #[cfg(not(any(feature = "shaka", feature = "native-sabr")))]
-            let backend_hint = "This build uses mpv. The optional Shaka WebView player requires the shaka Cargo feature or the gputube-shaka AppImage.";
-            backend_rows.push(
-                div()
-                    .px_4()
-                    .pb_3()
-                    .text_xs()
-                    .text_color(themed(MUTED))
-                    .child(self.selectable("settings-backend-hint", backend_hint, cx))
-                    .into_any_element(),
-            );
-        }
-        if !shaka && matches("mpv source", "player backend direct native sabr streaming experimental") {
+        let mut source_rows: Vec<AnyElement> = Vec::new();
+        if matches("mpv source", "player direct native sabr streaming experimental") {
             #[cfg(feature = "native-sabr")]
             let hint = {
                 use crate::backend::native_sabr;
                 let native = native_sabr::enabled(&self.settings);
-                backend_rows.push(self.choice_row(
+                source_rows.push(self.choice_row(
                     "mpv source",
                     vec![("Direct".into(), !native), ("Native SABR (experimental)".into(), native)],
                     |s, i| s.native_sabr = Some(i == 1),
@@ -1079,12 +1049,12 @@ impl GpuTube {
             };
             #[cfg(not(feature = "native-sabr"))]
             let hint = "For native SABR in mpv, build the app with --features native-sabr and build tools/sabr-probe. Restart ./run to choose the source.";
-            backend_rows.push(div().px_4().pb_3().text_xs().text_color(themed(MUTED))
+            source_rows.push(div().px_4().pb_3().text_xs().text_color(themed(MUTED))
                 .child(self.selectable("settings-mpv-source-hint", hint, cx)).into_any_element());
         }
-        sections[2].1.splice(0..0, backend_rows);
+        sections[2].1.splice(0..0, source_rows);
         let player = &mut sections[2].1;
-        if !shaka && self.settings.sponsorblock && (matches("SponsorBlock segments", "sponsor ads skip")) {
+        if self.settings.sponsorblock && (matches("SponsorBlock segments", "sponsor ads skip")) {
             player.push(self.segment_chips(cx).into_any_element());
         }
         if matches("Max quality", "resolution 1080p") {
@@ -1112,12 +1082,12 @@ impl GpuTube {
         let mut sub_rows: Vec<AnyElement> = Vec::new();
         for (i, (label, hint, _)) in TEXT_FIELDS.iter().enumerate() {
             // The proxy's address goes with the rest of Network.
-            if matches(label, hint) && *label != "Proxy address" && !(shaka && *label == "Extra mpv options") {
+            if matches(label, hint) && *label != "Proxy address" {
                 let row = self.text_field(i, window, cx).into_any_element();
                 if *label == "Subtitle language" { sub_rows.push(row) } else { player.push(row) }
             }
         }
-        if !shaka && matches("Subtitle size", "subtitles captions text size") {
+        if matches("Subtitle size", "subtitles captions text size") {
             sub_rows.push(
                 self.choice_row(
                     "Subtitle size",
@@ -1263,7 +1233,7 @@ impl GpuTube {
                         .child(self.selectable("settings-apply-note", "Changes apply right away (text fields: after Enter).", cx)),
                 )
             })
-            .when(!shaka && self.settings.sponsorblock && player::sponsorblock_script().is_none(), |d| {
+            .when(self.settings.sponsorblock && player::sponsorblock_script().is_none(), |d| {
                 d.child(div().px_4().pt_1().text_xs().text_color(themed(ACCENT)).child(
                     self.selectable("settings-sponsorblock-missing", "SponsorBlock script not found: set GPUTUBE_SPONSORBLOCK to sponsorblock_minimal.lua.", cx),
                 ))

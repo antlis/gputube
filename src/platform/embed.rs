@@ -46,7 +46,7 @@ pub struct X11Video {
     /// A rectangle (child pixels) cut out of the video's bounding shape so the app's
     /// menu can be drawn over the playing video.
     hole: Option<(u32, u32, u32, u32)>,
-    /// Pointer and keys pass through to the app; the Shaka page is driven by the app's pointer layer.
+    /// Pointer and keys pass through to the app.
     input_transparent: bool,
 }
 
@@ -775,8 +775,7 @@ impl Embed {
         }
     }
 
-    /// Let the pointer and keys pass through the video window to the app (Shaka's hover bar is
-    /// rendered by the page but driven by the app's pointer layer so keyboard focus stays in GPUI).
+    /// Let the pointer and keys pass through the video window to the app.
     pub fn set_input_transparent(&mut self, on: bool) {
         match self {
             #[cfg(target_os = "linux")]

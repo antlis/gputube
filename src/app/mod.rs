@@ -9,7 +9,7 @@ use gpui::{
     Transformation, Window, canvas, div, img, list, prelude::*, px, radians, relative, rgb, svg,
     uniform_list, ListAlignment, ListState, ScrollStrategy, UniformListScrollHandle, Bounds as GBounds, Pixels as GPixels,
 };
-use crate::backend::player::{BackendKind, Player};
+use crate::backend::player::Player;
 use serde::{Serialize, de::DeserializeOwned};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -390,7 +390,6 @@ impl GpuTube {
         crate::backend::stream::warm();
         let cfg = Arc::new(Config::load());
         let volume = settings.volume;
-        let backend = BackendKind::from_settings(&settings);
         LIGHT.store(settings.light_theme, std::sync::atomic::Ordering::Relaxed);
         crate::platform::embed::set_window(window);
         let root_focus = cx.focus_handle();
@@ -460,7 +459,7 @@ impl GpuTube {
                         last_tick = Instant::now();
                     }
                     let left = normal.saturating_sub(last_tick.elapsed());
-                    playback::poll_delay(this.loading && this.player.kind() == BackendKind::Mpv,
+                    playback::poll_delay(this.loading,
                         this.load_requested.elapsed(), left)
                 }) else { break };
                 delay = next;
@@ -596,7 +595,7 @@ impl GpuTube {
             data_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             current: restore,
             history,
-            player: Player::new(volume, backend),
+            player: Player::new(volume),
             volume_set: Instant::now(),
             embed: None,
             preloaded: false,

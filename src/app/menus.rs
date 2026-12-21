@@ -63,7 +63,7 @@ impl GpuTube {
         cx.notify();
     }
 
-    /// Convert a position from the embedded player (mpv or the Shaka webview) to the app window.
+    /// Convert a position from the embedded player to the app window.
     fn embed_position(&self, at: (f64, f64), window: &Window) -> Option<gpui::Point<Pixels>> {
         let embed = self.embed.clone()?;
         let s = window.scale_factor() as f64;
@@ -90,8 +90,7 @@ impl GpuTube {
         self.open_player_menu_at(pos, window, cx);
     }
 
-    /// Open the gear settings panel at a position in the app's window (the under-video button
-    /// and the Shaka gear).
+    /// Open the gear settings panel at a position in the app's window.
     pub(crate) fn open_player_menu_at(&mut self, pos: gpui::Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         let Some(video) = self.current.clone() else { return };
         self.open_video_menu(video.clone(), None, pos, true, window, cx);
@@ -99,16 +98,7 @@ impl GpuTube {
         if let Some(m) = &mut self.video_menu {
             m.2 = true;
         }
-        // Audio tracks: Shaka reports them in its state; mpv's resolver writes them into the
-        // kept lookup answer being played.
-        if let Some(state) = self.state.as_ref().filter(|s| !s.audio_tracks.is_empty()) {
-            self.menu_audio = state.audio_tracks.clone();
-            self.menu_audio_current = state.audio_track.clone();
-        } else {
-            let (tracks, current) = crate::backend::stream::audio_tracks_for(&video.id);
-            self.menu_audio = tracks;
-            self.menu_audio_current = current;
-        }
+        (self.menu_audio, self.menu_audio_current) = crate::backend::stream::audio_tracks_for(&video.id);
         self.sync_embed();
         cx.notify();
     }

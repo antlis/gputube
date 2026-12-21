@@ -109,20 +109,11 @@ impl GpuTube {
         if let Err(e) = self.refresh_network() {
             self.notice = Some(e);
         }
-        let want = BackendKind::from_settings(&self.settings);
-        let switched = want != self.player.kind();
-        if switched {
-            self.player.set_kind(want);
-            if !self.player.supports_pip() {
-                self.pip = false;
-            }
-        }
         let paused = self.state.as_ref().is_none_or(|s| s.paused);
         let changed = self.player.config_changed(&self.cfg, &self.settings, self.pip);
         self.player.set_speed(self.settings.speed);
-        self.player.set_ui_settings(&self.settings);
-        let reload_source = source_changed && self.casting.is_none() && want == BackendKind::Mpv;
-        if (switched || changed || reload_source) && self.current.is_some() {
+        let reload_source = source_changed && self.casting.is_none();
+        if (changed || reload_source) && self.current.is_some() {
             let paused = if reload_source {
                 // A manual source change is a fresh attempt. A failed player
                 // has no state and must not restart paused at zero.

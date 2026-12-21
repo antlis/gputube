@@ -18,8 +18,6 @@ pub(crate) mod native_sabr;
 pub(crate) mod player;
 pub(crate) mod prefetch;
 pub(crate) mod proxy;
-#[cfg(feature = "shaka")]
-pub(crate) mod shaka;
 pub(crate) mod store;
 pub(crate) mod storyboard;
 pub(crate) mod stream;

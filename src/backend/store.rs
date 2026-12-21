@@ -536,8 +536,6 @@ pub struct Settings {
     pub dearrow_titles: bool,
     pub dearrow_thumbs: bool,
     /// Player
-    /// Playback backend: "mpv" (the default) or "shaka" (the experimental Shaka/SABR webview).
-    pub player_backend: String,
     /// None preserves the original GPUTUBE_SABR_HELPER opt-in.
     pub native_sabr: Option<bool>,
     pub autoplay: bool,
@@ -636,7 +634,6 @@ impl Default for Settings {
             proxy: String::new(),
             dearrow_titles: false,
             dearrow_thumbs: false,
-            player_backend: "mpv".into(),
             native_sabr: None,
             autoplay: true,
             max_quality: 1080,

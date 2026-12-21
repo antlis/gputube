@@ -457,10 +457,9 @@ impl GpuTube {
         let generation = self.generations.entry("open-link").or_default();
         *generation += 1;
         let generation = *generation;
-        let format = (self.player.kind() == BackendKind::Mpv)
-            .then(|| player::format_at(&self.settings, self.settings.quality_override.get(&id).copied()));
+        let format = player::format_at(&self.settings, self.settings.quality_override.get(&id).copied());
         let task = blocking::unblock(move || {
-            if let Some(video) = format.and_then(|format| prefetch::resolve_link(&id, &format)) {
+            if let Some(video) = prefetch::resolve_link(&id, &format) {
                 return Ok(video);
             }
             yt::video(&cfg, &id)

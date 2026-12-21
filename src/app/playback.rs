@@ -65,7 +65,7 @@ impl GpuTube {
     /// can now exit immediately, even when the chapter service is slow.
     pub(super) fn fetch_missing_chapters(&mut self, cx: &mut Context<Self>) {
         let (Some(video), Some(state)) = (&self.current, &self.state) else { return };
-        if self.player.kind() != BackendKind::Mpv || self.casting.is_some() || video.live {
+        if self.casting.is_some() || video.live {
             return;
         }
         let attempt = self.load_attempt;
@@ -86,7 +86,7 @@ impl GpuTube {
             let result = blocking::unblock(move || crate::backend::stream::fetch_chapters(&video_id, duration)).await;
             let Ok(list) = result else { return };
             this.update(cx, |this, _| {
-                if this.casting.is_some() || this.player.kind() != BackendKind::Mpv
+                if this.casting.is_some()
                     || !needs_chapters(this.state.as_ref(), &url, attempt, this.load_attempt) {
                     return;
                 }
@@ -118,11 +118,6 @@ impl GpuTube {
     }
 
     pub(crate) fn toggle_pip(&mut self, cx: &mut Context<Self>) {
-        if !self.player.supports_pip() {
-            self.notice = Some("Picture-in-picture needs the mpv player".into());
-            cx.notify();
-            return;
-        }
         self.pip = !self.pip;
         if let (true, Some(video)) = (self.player.alive(), self.current.clone()) {
             let paused = self.state.as_ref().is_some_and(|s| s.paused);
@@ -132,7 +127,7 @@ impl GpuTube {
         cx.notify();
     }
 
-    /// Whether the video has its hover bar (mpv's controls.lua, or the Shaka page's own bar);
+    /// Whether the video has its hover bar (mpv's controls.lua);
     /// when off, the app's playback buttons under the video are used.
     pub(crate) fn hover_controls(&self) -> bool {
         self.settings.video_controls
@@ -164,7 +159,7 @@ impl GpuTube {
                 e.set_hole(None);
             }
             // While a menu is over the video, the app gets the pointer so the backdrop closes it.
-            e.set_input_transparent(self.player.kind() == BackendKind::Shaka || menu_over_player);
+            e.set_input_transparent(menu_over_player);
             e.set_visible(visible);
         }
     }
@@ -229,7 +224,7 @@ impl GpuTube {
     pub(super) fn preload_next_media(&self, state: Option<&player::State>) {
         use crate::backend::media_preload;
         if !self.settings.prefetch || self.loading || self.cfg.has_auth() || self.casting.is_some()
-            || self.player.kind() != BackendKind::Mpv || !proxy::is_direct()
+            || !proxy::is_direct()
             || self.current.as_ref().is_none_or(|v| v.live)
             || !state.is_some_and(|s| s.playing && !s.idle && !s.paused && !s.seeking && !s.paused_for_cache
                 && s.position > 2. && s.duration > s.position && s.duration - s.position <= 30.) {
@@ -245,10 +240,6 @@ impl GpuTube {
     /// Queue a lookup; lower priorities run first (1: next/hovered, 2: other, 3: list warming).
     pub(crate) fn prefetch_with(&mut self, id: &str, priority: u8, cx: &mut Context<Self>) {
         if !self.settings.prefetch || self.current.as_ref().is_some_and(|c| c.id == id) {
-            return;
-        }
-        if self.player.kind() == BackendKind::Shaka {
-            self.player.prefetch(id);
             return;
         }
         let format = player::format_at(&self.settings, self.settings.quality_override.get(id).copied());
@@ -385,7 +376,7 @@ impl GpuTube {
 
     #[cfg(feature = "native-sabr")]
     fn try_native(&mut self, video: &Video, paused: bool) -> bool {
-        if !crate::backend::native_sabr::enabled(&self.settings) || self.player.kind() != BackendKind::Mpv
+        if !crate::backend::native_sabr::enabled(&self.settings)
             || video.live || self.cfg.has_auth() || !proxy::is_direct() || self.media_path(video) != video.url()
             || self.stall_retried.is_some() || self.end_retried.is_some()
             || crate::backend::stream::audio_track_choice(&video.id).is_some() {
@@ -442,8 +433,7 @@ impl GpuTube {
             }
         }
         if let Some(e) = &self.embed {
-            // The Shaka page's controls are driven by the app's pointer layer (keyboard focus stays in GPUI).
-            e.borrow_mut().set_input_transparent(self.player.kind() == BackendKind::Shaka);
+            e.borrow_mut().set_input_transparent(false);
         }
         // Wayland: mpv runs in this process and draws into the app's own surface.
         let host = self.embed.as_ref().filter(|_| !self.pip).and_then(|e| e.borrow().host());
@@ -502,9 +492,8 @@ impl GpuTube {
         };
         let result = self.player.play(req);
         if yt::timing_on() {
-            let backend = self.player.kind();
             let accepted = result.is_ok();
-            yt::timing(&format!("playback attempt={} backend={backend:?} restart={restarts} accepted={accepted} dispatch", self.load_attempt), self.load_requested);
+            yt::timing(&format!("playback attempt={} backend=Mpv restart={restarts} accepted={accepted} dispatch", self.load_attempt), self.load_requested);
         }
         if let Err(e) = result {
             self.notice = Some(format!("Couldn't start the player: {e}"));
@@ -722,11 +711,6 @@ impl GpuTube {
             Some(0) => "Quality: audio only".into(),
             Some(h) => format!("Quality: up to {h}p"),
         };
-        if self.player.set_quality(pick, &self.settings) {
-            self.notice = Some(notice);
-            cx.notify();
-            return;
-        }
         self.link_start = Some(position);
         self.start(video, paused);
         // After `start`, which clears notices.
@@ -766,17 +750,11 @@ impl GpuTube {
         cx.notify();
     }
 
-    /// Pick an audio track from the player menu. Shaka switches tracks live; mpv resolves one
+    /// Pick an audio track from the player menu. mpv resolves one
     /// audio format, so the video is reloaded at the same place with the chosen track.
     pub(crate) fn pick_audio_track(&mut self, id: String, label: String, cx: &mut Context<Self>) {
         let Some(video) = self.current.clone() else { return };
         let Some((position, paused)) = self.state.as_ref().filter(|s| s.playing).map(|s| (s.position, s.paused)) else { return };
-        if self.player.select_audio_track(&id) {
-            self.menu_audio_current = Some(id);
-            self.notice = Some(format!("Audio track: {label}"));
-            cx.notify();
-            return;
-        }
         if let Err(e) = crate::backend::stream::set_audio_track_choice(&video.id, Some(&id)) {
             self.notice = Some(format!("Audio track: {e}"));
             cx.notify();
@@ -912,37 +890,6 @@ impl GpuTube {
     pub(crate) fn preload(&mut self, cx: &mut Context<Self>) {
         if self.preloaded || self.player.alive() {
             self.preloaded = true;
-            return;
-        }
-        if self.player.kind() == BackendKind::Shaka {
-            if self.embed.is_none() {
-                self.embed = Embed::new().map(|e| Rc::new(RefCell::new(e)));
-            }
-            let Some(video) = self.current.clone() else {
-                // Nothing to resume: still start the Shaka webview and warm its page so the
-                // first video starts without paying for WebKit and JavaScript setup.
-                let wid = self.embed.as_ref().and_then(|e| {
-                    let mut e = e.borrow_mut();
-                    e.set_input_transparent(true);
-                    e.id()
-                });
-                if let Some(wid) = wid {
-                    self.player.prepare(Some(wid));
-                    self.preloaded = true;
-                    cx.notify();
-                } else if self.ticks > 20 {
-                    self.preloaded = true;
-                }
-                return;
-            };
-            if let Some(e) = &self.embed {
-                e.borrow_mut().set_input_transparent(true);
-                self.start(video, true);
-                self.preloaded = true;
-                cx.notify();
-            } else if self.ticks > 20 {
-                self.preloaded = true;
-            }
             return;
         }
         let Some(video) = self.current.clone() else { return };
