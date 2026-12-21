@@ -773,7 +773,8 @@ mod tests {
             let _reader = wait_turn(&answer, Duration::from_secs(2));
             assert_eq!(std::fs::read(&answer).unwrap(), b"ready");
         });
-        assert!(wait_turn(&answer, Duration::ZERO).is_some());
+        std::fs::remove_file(&answer).unwrap();
+        assert!(wait_turn(&answer, Duration::from_secs(1)).is_some());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -79,7 +79,13 @@ mod tests {
         assert!(try_lock_exclusive(&first));
         assert!(!try_lock_exclusive(&second));
         drop(first);
-        assert!(try_lock_exclusive(&second));
+        // A parallel test can fork with a copy of the descriptor. CLOEXEC
+        // closes that copy only once the child reaches exec.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while !try_lock_exclusive(&second) {
+            assert!(std::time::Instant::now() < deadline, "file lock was never released");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         let _ = std::fs::remove_file(&path);
     }
 }
