@@ -8,8 +8,34 @@ can make a startup number look better while making the experience worse.
 Keep GPUI, the existing mpv default, Shaka as an optional comparison and yt-dlp as
 the safety net. Add native SABR as an optional mpv **source**. Keep the existing
 renderer, player controls and state machine. See the [feasibility study](research/native-sabr.md)
-for the synthetic DASH test and the pinned Rust candidate. Real SABR playback,
-random access, performance and dependency compatibility remain unverified.
+for the synthetic DASH test and the pinned Rust candidate.
+
+## Implementation and evidence
+
+- Direct playback now shares visitor refresh, defers chapters, joins matching
+  prefetch work with a bounded wait, checks cache scope and URL expiry, and
+  reuses playable link metadata. mpv batches state queries and polls faster
+  while loading. Verbose embedded logging requires `GPUTUBE_MPV_LOG=1`.
+- The optional `GPUTUBE_MEDIA_PRELOAD=1` experiment stages up to 1 MiB per track
+  for one unstarted Up next VOD during the last 30 seconds. Staged data expires
+  after 60 seconds. Keep this off on metered networks. Resume-region preload
+  and direct delivery that skips the resolver hook remain unverified.
+- The [paired libmpv measurements](research/playback-benchmarks.md) did not
+  justify changing cache defaults. These are local playback-restart measurements.
+  Screen sampling is a separate regression check.
+- [Native SABR](../tools/sabr-probe/README.md) uses a separate process to isolate
+  QuickJS. mpv opens a two-track EDL over loopback. Indexed test media passes
+  forward and backward seeks. The X11 app tests cover visible frames, paused
+  fallback, load replacement and early failure. The default, Shaka, native and
+  combined test builds pass on Linux.
+- Public YouTube probes failed during bootstrap. The real-video X11 check
+  succeeded through Direct, including after native timeout. Adaptive quality,
+  real SABR seeks and sustained playback remain blocked on reliable media
+  delivery. Windows, Wayland, signed-in playback, PiP and release packages
+  need separate validation.
+
+The checklist below tracks the original acceptance criteria. Partial work
+stays open until the corresponding measurements and platform checks pass.
 
 ## 0. Establish a baseline before changing defaults
 

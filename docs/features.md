@@ -125,7 +125,15 @@ Everything the app can do today. For installing it see [install.md](install.md);
   backend is selected) and system WebKitGTK 4.1, GTK 3 and GStreamer codecs; Windows uses
   WebView2. In an mpv-only build, Settings → Player notes that Shaka is not compiled in and gives
   the rebuild command.
- - Opens on **the last video you watched, at the position you left it**; every video resumes
+- **mpv source** appears under Settings → Player in builds with `native-sabr`.
+  Direct is the default. Native SABR (experimental) uses a separate
+  [helper](../tools/sabr-probe/README.md) with no WebView. It can add up to
+  eight seconds of startup delay before falling back to Direct if the helper
+  cannot open the stream. Real YouTube compatibility remains unverified.
+- **Hardware decoding** uses copy-back for embedded Linux X11 video to avoid
+  black frames with some VAAPI/EGL drivers. This adds a frame copy. Custom
+  mpv arguments take precedence, including `--hwdec=auto-safe` to try zero-copy.
+- Opens on **the last video you watched, at the position you left it**; every video resumes
    where you stopped.
 - **Fast startup**: Shaka's webview and Innertube session are warmed at app launch (with the last
   video preloaded paused), and mpv's challenge solver/runtime and player script are warmed too;
