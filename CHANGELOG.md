@@ -6,6 +6,8 @@ may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
 ## Unreleased
 
+- Scrollbars appear on hover in scrollable lists, panes, and menus. Choose Hidden, On hover, or Always visible under Settings → Show → Scrollbars.
+
 ## 0.55.0 - 2026-12-21
 
 - All packages include the experimental native SABR helper. Switch between Direct (default) and Native SABR under Settings → Player → mpv source. Public SABR playback can still fall back to Direct.

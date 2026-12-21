@@ -123,6 +123,7 @@ impl GpuTube {
                 }),
             )
             .flex_1()
+            .scrollbar(self.settings.scrollbars)
             .into_any_element()
         };
         div()
@@ -270,7 +271,7 @@ impl GpuTube {
                             .child(div().text_xs().text_color(themed(MUTED)).child("? or Esc to close")),
                     )
                     // Scrolls when the window is too short for it.
-                    .child(div().id("sheet-body").flex_1().min_h_0().overflow_y_scroll().flex().items_start().gap_10().children(columns)),
+                    .child(div().id("sheet-body").flex_1().min_h_0().overflow_y_scroll().flex().items_start().gap_10().children(columns).scrollbar(self.settings.scrollbars)),
             )
     }
 }

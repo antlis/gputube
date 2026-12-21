@@ -33,6 +33,7 @@ impl GpuTube {
             .children(text.split("\n\n").enumerate().map(|(i, p)| {
                 div().text_sm().text_color(themed(TEXT)).child(self.linked_text(format!("description-text-{i}"), p.trim().to_string(), cx))
             }))
+            .scrollbar(self.settings.scrollbars)
             .into_any_element()
     }
 
@@ -173,8 +174,8 @@ impl GpuTube {
                     .collect()
             }),
         )
-        .track_scroll(self.transcript_scroll.clone())
         .flex_1()
+        .scrollbar(self.settings.scrollbars).tracked(self.transcript_scroll.clone())
         .into_any_element()
     }
 
@@ -303,6 +304,7 @@ impl GpuTube {
                 let n = self.comments.items().len();
                 d.child(div().p_3().flex().justify_center().text_xs().text_color(themed(MUTED)).child(format!("All {n} comments shown")))
             })
+            .scrollbar(self.settings.scrollbars)
             .into_any_element()
     }
 
@@ -356,8 +358,8 @@ impl GpuTube {
                     .collect()
             }),
         )
-        .track_scroll(self.chapters_scroll.clone())
         .flex_1()
+        .scrollbar(self.settings.scrollbars).tracked(self.chapters_scroll.clone())
         .into_any_element()
     }
 }

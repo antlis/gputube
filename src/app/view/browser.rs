@@ -576,9 +576,20 @@ impl GpuTube {
         self.history_list.set_scroll_handler(move |ev, _, cx| {
             this.update(cx, |this, cx| this.history_scrolled(ev.visible_range.end, ev.count, cx)).ok();
         });
+        const HEADING: f32 = 36.;
+        let mut starts = Vec::new();
+        if self.settings.scrollbars != store::ScrollbarMode::Hidden {
+            starts.reserve(rows.len() + 1);
+            starts.push(0.);
+            let mut y = 0.;
+            for row in rows.iter() {
+                y += match row { HistoryRow::Day(_) => HEADING, HistoryRow::Video(_) => ROW_H };
+                starts.push(y);
+            }
+        }
         let queue = videos.clone();
-        list(self.history_list.clone(), cx.processor(move |this, ix, _, cx| match &rows[ix] {
-            HistoryRow::Day(day) => div()
+        let list = list(self.history_list.clone(), cx.processor(move |this, ix, _, cx| match &rows[ix] {
+            HistoryRow::Day(day) => div().h(px(HEADING))
                 .px_3()
                 .pt_3()
                 .pb_1()
@@ -591,9 +602,8 @@ impl GpuTube {
                 let selected = left.is_some_and(|o| this.vim_selected(o + i));
                 this.video_row(("history", ix), videos[*i].clone(), queue.clone(), false, false, selected, None, true, cx).into_any_element()
             }
-        }))
-        .flex_1()
-        .into_any_element()
+        })).flex_1();
+        history_scrollbar(list, self.settings.scrollbars, self.history_list.clone(), starts).into_any_element()
     }
 
     /// `left`: this is the left column's list, whose rows start at that index for Vim selection.
@@ -632,8 +642,9 @@ impl GpuTube {
                     .collect()
             }),
         )
-        .when(left.is_some(), |l| l.track_scroll(self.vim_scroll.clone()))
         .flex_1()
+        .scrollbar(self.settings.scrollbars)
+        .when(left.is_some(), |l| l.tracked(self.vim_scroll.clone()))
         .into_any_element()
     }
 
@@ -773,9 +784,9 @@ impl GpuTube {
                     .collect()
             }),
         )
-        .track_scroll(self.continue_scroll.clone())
         // Never taller than its rows.
-        .h(px(self.settings.continue_height.min(offset as f32 * ROW_H)));
+        .h(px(self.settings.continue_height.min(offset as f32 * ROW_H)))
+        .scrollbar(self.settings.scrollbars).tracked(self.continue_scroll.clone());
         div()
             .flex()
             .flex_col()
@@ -1160,8 +1171,8 @@ impl GpuTube {
                     .collect()
             }),
         )
-        .track_scroll(self.vim_scroll.clone())
         .flex_1()
+        .scrollbar(self.settings.scrollbars).tracked(self.vim_scroll.clone())
         .into_any_element()
     }
 

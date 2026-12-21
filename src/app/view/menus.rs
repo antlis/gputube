@@ -729,7 +729,7 @@ impl GpuTube {
                                 .child("Save to playlist"),
                         )
                         .child(playlist_filter)
-                        .child(div().id("video-menu-playlists").max_h(px(list_max)).overflow_y_scroll().children(list_rows))
+                        .child(div().id("video-menu-playlists").max_h(px(list_max)).overflow_y_scroll().children(list_rows).scrollbar(self.settings.scrollbars))
                         .when(n_lists == 0, |d| {
                             d.child(div().px_3().py_1().text_xs().text_color(themed(MUTED)).child(if loading {
                                 "Loading playlists…"
@@ -806,7 +806,8 @@ impl GpuTube {
                     .max_h(px(avail))
                     .overflow_y_scroll()
                     .py_1()
-                    .child(body),
+                    .child(body)
+                    .scrollbar(self.settings.scrollbars),
             )
             .child(hole);
         let placed = if self.player_menu {
@@ -967,9 +968,11 @@ impl GpuTube {
                                 .id("channel-menu-groups")
                                 .max_h(px(list_max))
                                 .overflow_y_scroll()
-                                .children(group_rows),
+                                .children(group_rows)
+                                .scrollbar(self.settings.scrollbars),
                         )
-                        .when(no_groups, |d| d.child(div().px_3().py_1().text_xs().text_color(themed(MUTED)).child("No groups yet: make one with + Group"))),
+                        .when(no_groups, |d| d.child(div().px_3().py_1().text_xs().text_color(themed(MUTED)).child("No groups yet: make one with + Group")))
+                        .scrollbar(self.settings.scrollbars),
                 ),
         )
     }

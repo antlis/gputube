@@ -71,9 +71,14 @@ impl GpuTube {
                     .child(text)
                     .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
                         let previous = this.settings.native_sabr;
+                        let scrollbars = this.settings.scrollbars;
                         set(&mut this.settings, i);
                         this.settings.save();
-                        this.apply_player_settings_with_source(previous != this.settings.native_sabr, cx);
+                        if scrollbars != this.settings.scrollbars {
+                            cx.notify();
+                        } else {
+                            this.apply_player_settings_with_source(previous != this.settings.native_sabr, cx);
+                        }
                     })
             }))
     }
@@ -953,7 +958,8 @@ impl GpuTube {
                     .flex_col()
                     .gap_3()
                     .child(div().text_2xl().text_color(themed(TEXT)).child(self.selectable("welcome-title", "GPUTube", cx)))
-                    .child(body),
+                    .child(body)
+                    .scrollbar(self.settings.scrollbars),
             )
     }
 
@@ -1028,6 +1034,16 @@ impl GpuTube {
                 .collect();
             offset += toggles.len();
             sections.push((title, rows));
+        }
+        if matches("Scrollbars", "hidden on hover always visible") {
+            use store::ScrollbarMode::*;
+            const MODES: [(&str, store::ScrollbarMode); 3] = [("Hidden", Hidden), ("On hover", OnHover), ("Always visible", Always)];
+            sections[0].1.insert(0, self.choice_row(
+                "Scrollbars",
+                MODES.iter().map(|(label, mode)| (label.to_string(), self.settings.scrollbars == *mode)).collect(),
+                |s, i| s.scrollbars = MODES[i].1,
+                cx,
+            ).into_any_element());
         }
         let mut source_rows: Vec<AnyElement> = Vec::new();
         if matches("mpv source", "player direct native sabr streaming experimental") {
@@ -1277,6 +1293,7 @@ impl GpuTube {
                     )
                     .child(div().text_xs().text_color(themed(MUTED)).child(self.selectable("settings-version", format!("GPUTube {}", env!("CARGO_PKG_VERSION")), cx))),
             )
+            .scrollbar(self.settings.scrollbars)
             .into_any_element()
     }
 }

@@ -4,6 +4,10 @@ Everything the app can do today. For installing it see [install.md](install.md);
 
 ## Browsing
 
+- **Scrollbars** under Settings → Show controls visibility across lists, panels, and menus.
+  **On hover** (default) shows a bar while the pointer is over a scrollable area.
+  **Always visible** keeps it visible whenever content overflows. **Hidden** leaves
+  wheel, touchpad, and keyboard scrolling available. Drag the thumb or click the track to move.
 - **Subscriptions as a channel list**: avatars, A–Z, with channels that have new uploads on
   top with an unseen count. Click a channel for its videos (**Videos | Shorts | Live** tabs).
 - **Live tab in Subscriptions**: **Channels | Live (N)** at the top; Live lists the streams that are

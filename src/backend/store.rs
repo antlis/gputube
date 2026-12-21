@@ -484,6 +484,15 @@ pub fn clear_list(key: &str) {
 /// The height of one list row as the UI draws it (`ui::ROW_H`; a test keeps the two equal).
 const ROW_H: f32 = 64.;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScrollbarMode {
+    Hidden,
+    #[default]
+    OnHover,
+    Always,
+}
+
 /// In-app preferences, written by gputube itself (~/.config/gputube/settings.json).
 /// Kept apart from config.toml so saving never rewrites the user's hand-edited file.
 #[derive(Clone, Serialize, Deserialize)]
@@ -496,6 +505,7 @@ pub struct Settings {
     pub local_only: bool,
     /// Counts next to the Subscriptions, Playlists and History tabs.
     pub tab_counts: bool,
+    pub scrollbars: ScrollbarMode,
     pub recommendations: bool,
     /// Chapters tab under the player, for videos that have chapters.
     pub chapters: bool,
@@ -612,6 +622,7 @@ impl Default for Settings {
             history: true,
             local_only: false,
             tab_counts: true,
+            scrollbars: ScrollbarMode::default(),
             recommendations: true,
             chapters: true,
             description: true,
