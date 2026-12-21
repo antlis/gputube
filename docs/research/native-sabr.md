@@ -23,6 +23,12 @@ GPU presentation and sound hardware. The test did not use YouTube, GPUI,
 adaptive switching or a real SABR session. It establishes that mpv can request
 the target fragments directly given a correct timeline.
 
+Run `rtk python3 tests/segmented_playback.py` from the repository root with FFmpeg
+and libmpv installed. Set `GPUTUBE_LIBMPV` to the shared library path if needed.
+The test uses temporary files and a loopback port. Its elapsed time includes
+waiting for the playback clock to advance at least 300 ms beyond the target.
+Use it to check routing and seeking, never to estimate first-frame latency.
+
 To reproduce the fixture and request pattern with the mpv CLI, run in an empty
 temporary directory with FFmpeg, Python and mpv installed.
 
