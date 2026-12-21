@@ -8,6 +8,7 @@ Start with the [README](../README.md) for what the app is and how to install it.
 - [network.md](network.md): bypassing a slowdown, using a proxy, troubleshooting the connection
 - [integrations.md](integrations.md): command line, media keys (MPRIS), cast targets
 - [roadmap.md](roadmap.md): what is not done yet, ranked, with the details of each item
+- [App performance audit](research/app-performance.md) covers list loading, rendering and background work
 - [Playback performance plan](playback-performance.md) covers mpv startup, seeking and native SABR
 - [Local libmpv benchmarks](research/playback-benchmarks.md) compares startup and seeks
 - [design-notes.md](design-notes.md): why it is built the way it is

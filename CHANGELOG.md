@@ -8,6 +8,8 @@ may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
 - All packages include the experimental native SABR helper. Switch between Direct (default) and Native SABR under Settings → Player → mpv source. Public SABR playback can still fall back to Direct.
 - Subscriptions → Live checks likely live channels first and updates cached results during the scan.
+- Lists show the first result as soon as it arrives. Sidebar rendering, prefetch and Settings avoid copying unused rows and preferences.
+- Seek previews load in the background. A missing sheet no longer delays later previews. Paused and live playback skip unchanged history writes.
 
 ## 0.54.0 - 2026-12-21
 
