@@ -15,3 +15,8 @@ transitive dependencies and source revisions are recorded in Cargo.lock.
 During initial testing two public videos failed during bootstrap. The upstream
 client reported a player script failure before media delivery. A successful
 build or offline test does not demonstrate current YouTube compatibility.
+
+Use `--index` in place of the ID and pipe an indexed WebM or fragmented MP4
+file to stdin for an offline index check. This reads at most 8 MiB from the
+beginning of the stream. WebM needs a finite Segment size and Cues before the
+clusters. MP4 needs a global, flat sidx before the fragments.

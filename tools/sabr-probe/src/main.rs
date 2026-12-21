@@ -3,20 +3,34 @@ use innertube::{ClientConfig, NSigSolver, Quality, SegmentVod, SegmentVodOptions
 use std::time::{Duration, Instant};
 use tokio::time::timeout;
 
-fn index(bytes: &[u8]) -> &'static str {
-    if bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
-        if bytes.windows(4).any(|w| w == [0x1c, 0x53, 0xbb, 0x6b]) {
-            return "webm-cues-candidate";
-        }
-    } else if bytes.windows(4).any(|w| w == b"sidx") {
-        return "mp4-sidx-candidate";
-    }
-    "unknown"
+mod index;
+use index::Index;
+
+fn describe(bytes: &[u8]) -> Result<String, String> {
+    let idx = Index::parse(bytes).ok_or("missing or unsupported seek index")?;
+    let kind = if idx.webm { "webm" } else { "mp4" };
+    Ok(format!(
+        "{} segments={} total={} first={:?}",
+        kind,
+        idx.entries.len(),
+        idx.size,
+        idx.range(0)
+    ))
 }
 
 #[tokio::main]
 async fn main() -> Result<(), String> {
     let id = std::env::args().nth(1).ok_or("expected a public VOD id")?;
+    if id == "--index" {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::io::stdin()
+            .take(8 << 20)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "read error")?;
+        println!("{}", describe(&bytes)?);
+        return Ok(());
+    }
     if id.len() != 11
         || !id
             .bytes()
@@ -71,7 +85,7 @@ async fn main() -> Result<(), String> {
             piece.itag,
             piece.start_ms,
             piece.bytes.len(),
-            index(&piece.bytes),
+            describe(&piece.bytes)?,
             started.elapsed().as_millis()
         );
     }
