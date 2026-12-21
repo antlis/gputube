@@ -538,28 +538,44 @@ pub fn sponsorblock_script() -> Option<String> {
     std::env::var("GPUTUBE_SPONSORBLOCK").ok().filter(|p| std::path::Path::new(p).exists())
 }
 
+// mpv accepts newline-delimited IPC commands. Serialize the fixed batch once
+// and send it as a single write rather than formatting every property per poll.
+const PROPERTIES: [&str; 17] = ["time-pos", "duration", "pause", "fullscreen", "path", "idle-active", "eof-reached", "chapter-list", "user-data/gputube/help", "mute", "volume", "user-data/gputube/action", "track-list", "sub-visibility", "error", "seeking", "paused-for-cache"];
+static STATE_REQUEST: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+    let mut batch = Vec::new();
+    for (i, prop) in PROPERTIES.iter().enumerate() {
+        writeln!(batch, "{}", json!({ "command": ["get_property", prop], "request_id": i })).unwrap();
+    }
+    batch
+});
+
+fn state_reply(reader: impl BufRead) -> Option<[Value; PROPERTIES.len()]> {
+    let mut replies = std::array::from_fn(|_| Value::Null);
+    let mut received = [false; PROPERTIES.len()];
+    let mut remaining = PROPERTIES.len();
+    for line in reader.lines() {
+        let mut v: Value = serde_json::from_str(&line.ok()?).ok()?;
+        let Some(id) = v["request_id"].as_u64().and_then(|i| usize::try_from(i).ok()) else { continue };
+        if id >= received.len() || received[id] { continue; }
+        received[id] = true;
+        if let Some(data) = v.get_mut("data") {
+            replies[id] = data.take();
+        }
+        remaining -= 1;
+        if remaining == 0 { return Some(replies); }
+    }
+    None
+}
+
 /// Current playback state, or None if mpv doesn't answer. Blocks while mpv is busy opening a
 /// video (it answers only after yt-dlp finishes), so never call it on the UI thread.
 pub fn query(socket: &Path) -> Option<State> {
     let mut s = ipc::Stream::connect(socket).ok()?;
     s.set_read_timeout(Some(Duration::from_secs(2))).ok();
-    let props = ["time-pos", "duration", "pause", "fullscreen", "path", "idle-active", "eof-reached", "chapter-list", "user-data/gputube/help", "mute", "volume", "user-data/gputube/action", "track-list", "sub-visibility", "error", "seeking", "paused-for-cache"];
-    for (i, p) in props.iter().enumerate() {
-        writeln!(s, "{}", json!({ "command": ["get_property", p], "request_id": i })).ok()?;
-    }
-    let mut vals = vec![Value::Null; props.len()];
-    let mut got = 0;
-    for line in BufReader::new(s).lines() {
-        let v: Value = serde_json::from_str(&line.ok()?).ok()?;
-        if let Some(i) = v.get("request_id").and_then(Value::as_u64) {
-            vals[i as usize] = v.get("data").cloned().unwrap_or(Value::Null);
-            got += 1;
-            if got == props.len() {
-                break;
-            }
-        }
-    }
-    let tracks = vals[12].as_array().cloned().unwrap_or_default();
+    s.write_all(&STATE_REQUEST).ok()?;
+    let mut vals = state_reply(BufReader::new(s))?;
+    let tracks = vals[12].take();
+    let tracks = tracks.as_array().map_or(&[][..], Vec::as_slice);
     let ours: Vec<&Value> = tracks
         .iter()
         .filter(|t| t["type"] == "sub" && t["external-filename"].as_str().is_some_and(|f| f.starts_with('/')))
@@ -610,4 +626,29 @@ fn mpv_log() -> Stdio {
     let dir = crate::backend::store::cache_dir();
     let _ = std::fs::create_dir_all(&dir);
     std::fs::File::create(dir.join("mpv.log")).map_or(Stdio::null(), Stdio::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_poll_requires_one_reply_per_property_in_any_order() {
+        let requests: Vec<_> = STATE_REQUEST.lines().map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap()).collect();
+        assert_eq!(requests.len(), PROPERTIES.len());
+        let mut response = Vec::new();
+        writeln!(response, "{}", json!({"event":"file-loaded"})).unwrap();
+        writeln!(response, "{}", json!({"request_id": 999})).unwrap();
+        for i in (1..requests.len()).rev() {
+            assert_eq!(requests[i]["request_id"], i);
+            assert_eq!(requests[i]["command"][1], PROPERTIES[i]);
+            writeln!(response, "{}", json!({"request_id":i, "data": i})).unwrap();
+        }
+        writeln!(response, "{}", json!({"request_id": 1, "data": 999})).unwrap();
+        assert!(state_reply(response.as_slice()).is_none());
+        writeln!(response, "{}", json!({"request_id": 0, "error":"property unavailable"})).unwrap();
+        let reply = state_reply(response.as_slice()).unwrap();
+        assert!(reply[0].is_null());
+        assert_eq!(reply[1],1);
+    }
 }
