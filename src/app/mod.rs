@@ -830,9 +830,9 @@ impl GpuTube {
             // Finished videos restart from the beginning next time, and show as watched.
             let finished = s.duration > 0. && s.position > s.duration - 15.;
             let pos = if finished { 0. } else { s.position };
-            self.history.set_position(&v.id, pos, finished || (self.history.is_finished(&v.id) && pos < 30.));
+            self.history.set_position(&v.id, pos, finished);
             if self.ticks % 20 == 0 {
-                self.history.save();
+                self.history.save_progress();
             }
         }
         // Sleep timer: pause when the time is up (the receiver while casting), or end with this

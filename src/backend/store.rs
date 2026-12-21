@@ -221,6 +221,8 @@ pub struct Watched {
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct History {
     pub items: Vec<Watched>,
+    #[serde(skip)]
+    position_dirty: bool,
 }
 
 impl History {
@@ -243,9 +245,18 @@ impl History {
         history
     }
 
-    pub fn save(&self) {
+    pub fn save(&mut self) {
         if let Ok(json) = serde_json::to_vec(self) {
-            let _ = std::fs::write(Self::path(), json);
+            if std::fs::write(Self::path(), json).is_ok() {
+                self.position_dirty = false;
+            }
+        }
+    }
+
+    /// Keep the periodic checkpoint, including a final change just before pause.
+    pub fn save_progress(&mut self) {
+        if self.position_dirty {
+            self.save();
         }
     }
 
@@ -282,13 +293,14 @@ impl History {
 
     pub fn set_position(&mut self, id: &str, position: f64, finished: bool) {
         if let Some(w) = self.items.iter_mut().find(|w| w.video.id == id) {
-            if w.video.live {
-                w.position = 0.0;
-                w.finished = false;
+            let (position, finished) = if w.video.live {
+                (0., false)
             } else {
-                w.position = position;
-                w.finished = finished;
-            }
+                (position, finished || (w.finished && position < 30.))
+            };
+            self.position_dirty |= w.position != position || w.finished != finished;
+            w.position = position;
+            w.finished = finished;
         }
     }
 
@@ -786,6 +798,26 @@ mod tests {
         history.set_position(&video.id, 797499.0, false);
         assert_eq!(history.position(&video.id), 0.0);
         assert_eq!(history.items[0].position, 0.0);
+        assert!(!history.position_dirty);
+    }
+
+    #[test]
+    fn history_only_checkpoints_changed_progress() {
+        let mut history = History::default();
+        let video = serde_json::from_str(r#"{"id":"abcdefghijk","title":"Fixture"}"#).unwrap();
+        history.touch(&video);
+        history.set_position(&video.id, 12., false);
+        history.set_position(&video.id, 12., false);
+        assert!(history.position_dirty);
+        let mut loaded: History = serde_json::from_slice(&serde_json::to_vec(&history).unwrap()).unwrap();
+        loaded.set_position(&video.id, 12., false);
+        assert!(!loaded.position_dirty);
+        loaded.set_position(&video.id, 0., true);
+        assert!(loaded.position_dirty);
+        loaded.set_position(&video.id, 2., false);
+        assert!(loaded.is_finished(&video.id));
+        loaded.set_position(&video.id, 31., false);
+        assert!(!loaded.is_finished(&video.id));
     }
 
     #[test]
