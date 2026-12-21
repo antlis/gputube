@@ -283,7 +283,7 @@ pub(crate) struct GpuTube {
     pub(crate) nav: Vec<Video>,
     pub(crate) nav_pos: Option<usize>,
     pub(crate) nav_moving: bool,
-    pub(crate) prefetched: HashMap<(String, String), Instant>,
+    pub(crate) prefetched: HashMap<(String, String), PrefetchState>,
     pub(crate) prefetching: usize,
     pub(crate) prefetch_queue: Vec<PrefetchJob>,
     /// Videos or Shorts list of the History tab.

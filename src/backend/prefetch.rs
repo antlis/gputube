@@ -77,7 +77,12 @@ pub(crate) fn kept_answer(id: &str) -> Option<Vec<u8>> {
 }
 
 fn fresh(path: &Path) -> bool {
-    path.metadata().and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|age| age < TTL)
+    remaining(path).is_some()
+}
+
+fn remaining(path: &Path) -> Option<Duration> {
+    let age = SystemTime::now().duration_since(path.metadata().ok()?.modified().ok()?).ok()?;
+    TTL.checked_sub(age).filter(|left| !left.is_zero())
 }
 
 /// Where this app's helper listens (its process id keeps instances apart).
@@ -121,24 +126,24 @@ pub fn ytdlp() -> Command {
 }
 
 /// Resolve `id` as mpv's yt-dlp hook would for `format` (the flags are the ones it passes, minus
-/// the watched ping) and keep the answer. Blocking: run it on a background thread.
-pub fn fetch(cfg: &Config, id: &str, format: &str) -> Result<(), String> {
+/// the watched ping) and return its remaining cache lifetime. Blocking: run on a worker.
+pub fn fetch(cfg: &Config, id: &str, format: &str) -> Result<Duration, String> {
     let path = file(id, format);
-    if fresh(&path) {
-        return Ok(());
+    if let Some(left) = remaining(&path) {
+        return Ok(left);
     }
     // A speculative worker never queues behind a foreground lookup.
     let Some(turn) = wait_turn(&path, Duration::ZERO) else {
         return Err("prefetch lock unavailable".into());
     };
-    if fresh(&path) {
-        return Ok(());
+    if let Some(left) = remaining(&path) {
+        return Ok(left);
     }
     // Ordinary videos come from YouTube's own player API without starting yt-dlp; anything
     // unusual falls through to the shim/yt-dlp below.
     if let Some(json) = crate::backend::stream::resolve(id, format) {
         keep(&path, &json);
-        return Ok(());
+        return remaining(&path).ok_or_else(|| "direct answer was not cached".into());
     }
     // On Unix the child shim takes the same lock. Release it before spawning
     // and avoid repeating the same failed direct lookup in the child.
@@ -160,7 +165,7 @@ pub fn fetch(cfg: &Config, id: &str, format: &str) -> Result<(), String> {
         return Err(yt::short_error(&String::from_utf8_lossy(&out.stderr)));
     }
     keep(&path, &out.stdout);
-    Ok(())
+    remaining(&path).ok_or_else(|| "yt-dlp answer was not cached".into())
 }
 
 /// Keep an answer, if it is for a video that is not live (a live stream's links are only good

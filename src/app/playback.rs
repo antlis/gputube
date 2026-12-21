@@ -227,7 +227,7 @@ impl GpuTube {
         }
         let format = player::format_at(&self.settings, self.settings.quality_override.get(id).copied());
         let key = (id.to_string(), format.clone());
-        if self.prefetched.get(&key).is_some_and(|t| t.elapsed() < prefetch::TTL - Duration::from_secs(600)) {
+        if self.prefetched.get(&key).is_some_and(|state| state.skip(Instant::now())) {
             return;
         }
         if let Some(job) = self.prefetch_queue.iter_mut().find(|j| j.id == id && j.format == format) {
@@ -250,18 +250,19 @@ impl GpuTube {
             let Some(index) = (0..self.prefetch_queue.len()).min_by_key(|&i| (self.prefetch_queue[i].priority, i)) else { break };
             let job = self.prefetch_queue.remove(index);
             let key = (job.id.clone(), job.format.clone());
-            if self.prefetched.get(&key).is_some_and(|t| t.elapsed() < prefetch::TTL - Duration::from_secs(600)) {
+            if self.prefetched.get(&key).is_some_and(|state| state.skip(Instant::now())) {
                 continue;
             }
-            self.prefetched.insert(key, Instant::now());
+            self.prefetched.insert(key.clone(), PrefetchState::Pending);
             self.prefetching += 1;
             let (cfg, id, format) = (self.cfg.clone(), job.id, job.format);
             let task = blocking::unblock(move || prefetch::fetch(&cfg, &id, &format));
             cx.spawn(async move |this, cx| {
-                // A video whose lookup failed (members only, upcoming, removed…) isn't asked
-                // again until the entry expires: it would fail again, seconds each time.
-                let _ = task.await;
+                let remaining = task.await.ok();
+                let now = Instant::now();
                 this.update(cx, |this, cx| {
+                    this.prefetched.retain(|_, state| state.skip(now));
+                    this.prefetched.insert(key, PrefetchState::completed(now, remaining));
                     this.prefetching = this.prefetching.saturating_sub(1);
                     this.pump_prefetch(cx);
                 })
@@ -850,6 +851,21 @@ mod tests {
 
     fn buffering() -> player::State {
         player::State { path: "stream".into(), paused_for_cache: true, duration: 60., ..Default::default() }
+    }
+
+    #[test]
+    fn prefetch_backoff_is_independent_of_pending_and_cache_lifetime() {
+        let now = Instant::now();
+        let later = |seconds| now + Duration::from_secs(seconds);
+        assert!(PrefetchState::Pending.skip(later(600)));
+        let failed = PrefetchState::completed(now, None);
+        assert!(failed.skip(later(29)));
+        assert!(!failed.skip(later(30)));
+        let cached = PrefetchState::completed(now, Some(prefetch::TTL));
+        assert!(cached.skip(later(599)));
+        assert!(!cached.skip(later(600)));
+        let expiring = PrefetchState::completed(now, Some(Duration::from_secs(3)));
+        assert!(!expiring.skip(later(3)));
     }
 
     #[test]

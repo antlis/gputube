@@ -62,6 +62,29 @@ pub(crate) enum Load<T> {
     Failed(String),
 }
 
+pub(crate) enum PrefetchState {
+    Pending,
+    CachedUntil(Instant),
+    RetryAfter(Instant),
+}
+
+impl PrefetchState {
+    pub(crate) fn completed(now: Instant, remaining: Option<Duration>) -> Self {
+        match remaining {
+            Some(left) => Self::CachedUntil(now + left.min(prefetch::TTL / 2)),
+            // Only retry on renewed interest. Foreground playback ignores this backoff.
+            None => Self::RetryAfter(now + Duration::from_secs(30)),
+        }
+    }
+
+    pub(crate) fn skip(&self, now: Instant) -> bool {
+        match self {
+            Self::Pending => true,
+            Self::CachedUntil(until) | Self::RetryAfter(until) => now < *until,
+        }
+    }
+}
+
 /// A video waiting for a prefetch worker; lower priority numbers run first.
 #[derive(Clone, Debug)]
 pub(crate) struct PrefetchJob {
