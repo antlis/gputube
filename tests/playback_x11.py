@@ -131,7 +131,15 @@ def exercise_chapters(env, cli, visible):
         wait(lambda: not visible())
         click(1247, 45)
         wait(visible)
-    print("Chapter previews, wrapping, filtering, seeking and both picker close buttons passed")
+    # Narrow the player until the Chapters action must wrap. Click the label
+    # on the last row and verify that it still opens a working picker.
+    send("mousemove", "642", "500", "sleep", "0.1", "mousedown", "1",
+         "sleep", "0.1", "mousemove", "890", "500", "sleep", "0.2", "mouseup", "1")
+    click(960, 575)
+    send("type", "mid")
+    send("key", "Return")
+    wait(lambda: "position: 0:30" in cli("status"))
+    print("Chapter previews, narrow layout, wrapping, filtering, seeking and both picker close buttons passed")
 
 
 def exercise(root, stack):

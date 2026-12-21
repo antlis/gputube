@@ -18,8 +18,7 @@ impl GpuTube {
             }
             (None, None) => (resume, video.duration.unwrap_or(0.), true, false),
         };
-        let has_chapters = self.settings.chapters && self.casting.is_none()
-            && self.state.as_ref().is_some_and(|s| !s.chapters.is_empty());
+        let has_chapters = self.state.as_ref().is_some_and(|s| !s.chapters.is_empty());
         let (play_icon, play_tip) = match (active, paused) {
             (true, true) => ("play", "Play (Space)".to_string()),
             (true, false) => ("pause", "Pause (Space)".to_string()),
@@ -170,10 +169,13 @@ impl GpuTube {
                     )
                     .when(self.settings.volume_control, |d| d.child(self.volume_bar(cx)))
             ))
-            // Second row: what you can do with this video.
+            // Keep trailing actions reachable when the player column is narrow.
             .child(
                 div()
                     .flex()
+                    .flex_none()
+                    .flex_wrap()
+                    .gap_y_1()
                     .items_center()
                     .child({
                         let ready = self.casting.is_none() && self.state.is_some();
@@ -258,12 +260,22 @@ impl GpuTube {
                                         .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.copy_link_at_time(cx)),
                                 )
                             })
-                            .when(has_chapters, |d| {
+                            .when(self.settings.chapters && self.casting.is_none(), |d| {
+                                let tip = if has_chapters { "Show chapters" }
+                                    else if self.loading { "Loading video…" }
+                                    else { "No chapters available" };
                                 d.child(
-                                    icon_button("chapters-button", "chapters", "Chapters", true)
-                                        .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
+                                    icon_button("chapters-button", "chapters", tip, has_chapters)
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .text_xs()
+                                        .text_color(themed(if has_chapters { TEXT } else { MUTED }))
+                                        .child("Chapters")
+                                        .when(has_chapters, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
                                             this.open_picker(Picker::Chapters, window, cx);
-                                        }),
+                                        })),
                                 )
                             })
                             .when(self.settings.browser_button, |d| {
