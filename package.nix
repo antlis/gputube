@@ -19,35 +19,21 @@
 , openssl
 , zstd
 , alsa-lib
-, webkitgtk_4_1
-, gtk3
-, gst_all_1
 , mpv
 , yt-dlp
 , deno
 , mpvScripts
-, withShaka ? false
   # crane's library (the flake passes it): it builds the dependencies as a derivation of their own,
   # so a new version of this app recompiles only this crate. Without it (default.nix) everything
   # is built in one go.
 , craneLib ? null
 }:
 let
-  # gstreamer's default output is its -bin output (no plugins); the plugins and libraries are in
-  # its out output. Without coreelements from out, WebKitWebProcess segfaults creating the video sink.
-  gstInputs = with gst_all_1; [
-    gstreamer.out gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav
-  ];
-
   buildInputs = [
     fontconfig freetype libxkbcommon wayland vulkan-loader libglvnd
     libxcb libx11 libxcursor libxi libxrandr
     openssl zstd alsa-lib
-  ] ++ lib.optionals withShaka ([ webkitgtk_4_1 gtk3 ] ++ gstInputs);
-
-  gstPluginPath = lib.makeSearchPath "lib/gstreamer-1.0" gstInputs;
-  # rustPlatform.buildRustPackage reads cargoBuildFlags; crane reads cargoBuildExtraArgs.
-  shakaBuildFlags = lib.optionalString withShaka "--features shaka";
+  ];
 
   common = {
     pname = "gputube";
@@ -60,7 +46,6 @@ let
 
     # There are no automated tests; running them would also compile the whole test profile.
     doCheck = false;
-    cargoBuildFlags = lib.optionals withShaka [ "--features" "shaka" ];
 
     nativeBuildInputs = [ pkg-config cmake clang makeWrapper ];
     inherit buildInputs;
@@ -88,15 +73,8 @@ let
       wrapProgram $out/bin/gputube \
         --prefix PATH : ${lib.makeBinPath [ mpv yt-dlp deno ]} \
         --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath buildInputs} \
-        ${lib.optionalString withShaka "--prefix GST_PLUGIN_SYSTEM_PATH_1_0 : ${gstPluginPath}"} \
         --set-default GPUTUBE_LIBMPV ${mpv}/lib/libmpv.so.2 \
         --set-default GPUTUBE_SPONSORBLOCK ${mpvScripts.sponsorblock-minimal}/share/mpv/scripts/sponsorblock_minimal.lua
-      ${lib.optionalString withShaka ''
-        if grep -aqF 'Shaka/SABR is not enabled in this build' $out/bin/.gputube-wrapped; then
-          echo "gputube-shaka was built without the shaka Cargo feature" >&2
-          exit 1
-        fi
-      ''}
       # Old command names, so key bindings and scripts keep working.
       ln -s gputube $out/bin/ubt
       ln -s gputube $out/bin/unbloatedtube
@@ -116,11 +94,9 @@ if craneLib == null then
   rustPlatform.buildRustPackage (common // rest // { cargoLock.lockFile = ./Cargo.lock; })
 else
   craneLib.buildPackage (common // rest // {
-    cargoBuildExtraArgs = shakaBuildFlags;
     # Compiled from depsSrc (see above), so it is reused from release to release.
     cargoArtifacts = craneLib.buildDepsOnly (common // {
       src = depsSrc;
       version = "0.0.0";
-      cargoBuildExtraArgs = shakaBuildFlags;
     });
   })

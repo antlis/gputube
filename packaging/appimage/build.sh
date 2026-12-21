@@ -3,24 +3,18 @@
 # on Ubuntu 22.04, glibc 2.35), with the libraries of the machine this runs on (the CI job also
 # builds a minimal libmpv there and passes it in GPUTUBE_APPIMAGE_LIBMPV):
 #
-#   packaging/appimage/build.sh gputube-X.Y.Z-x86_64-linux.tar.gz [mpv|shaka]
+#   packaging/appimage/build.sh gputube-X.Y.Z-x86_64-linux.tar.gz
 #
-# mpv builds the mpv-only AppImage. shaka uses the Shaka-enabled binary and relies on the system's
-# WebKitGTK 4.1, GTK 3 and GStreamer libraries (they are excluded from bundling).
-# Writes gputube[-shaka]-X.Y.Z-x86_64.AppImage and its .sha256 into the current directory.
+# Writes gputube-X.Y.Z-x86_64.AppImage, its checksum and zsync file.
 # Needs curl, file, patchelf and libfuse2 (or FUSE-less: the tools run extracted), and the libraries
 # the binary links against, installed, because linuxdeploy copies them from here. libmpv is taken
 # from GPUTUBE_APPIMAGE_LIBMPV when set (the CI job builds a minimal one), else from ldconfig.
 # yt-dlp and deno are not bundled: the app finds them on PATH (or they are installed separately).
 set -euo pipefail
 
-archive=$(readlink -f "${1:?usage: build.sh RELEASE_ARCHIVE.tar.gz [mpv|shaka]}")
-mode=${2:-mpv}
-case "$mode" in
-  mpv) prefix=gputube; zsync_pattern='gputube-[0-9]*-x86_64.AppImage.zsync' ;;
-  shaka) prefix=gputube-shaka; zsync_pattern='gputube-shaka-*-x86_64.AppImage.zsync' ;;
-  *) echo "unknown AppImage variant: $mode (expected mpv or shaka)" >&2; exit 2 ;;
-esac
+archive=$(readlink -f "${1:?usage: build.sh RELEASE_ARCHIVE.tar.gz}")
+[[ $# == 1 ]] || { echo "usage: build.sh RELEASE_ARCHIVE.tar.gz" >&2; exit 2; }
+zsync_pattern='gputube-[0-9]*-x86_64.AppImage.zsync'
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(pwd)
 work=$(mktemp -d)
@@ -54,10 +48,6 @@ if [ -z "$libmpv" ]; then
 fi
 [ -n "$libmpv" ] || { echo "libmpv is not installed here (apt install libmpv2 or set GPUTUBE_APPIMAGE_LIBMPV)" >&2; exit 1; }
 excludes=(libxkbcommon* libgtk-3* libgdk-3* libwebkit2gtk* libjavascriptcoregtk* libsoup-3* libgst*)
-if [ "$mode" = shaka ]; then
-  excludes+=(libglib-2* libgobject-2* libgio-2* libgmodule-2* libgdk_pixbuf* libatk* libpango* \
-    libcairo* libepoxy* libjson-glib* libharfbuzz* libfribidi*)
-fi
 deploy_args=()
 for pat in "${excludes[@]}"; do deploy_args+=(--exclude-library "$pat"); done
 ./linuxdeploy --appimage-extract-and-run "${deploy_args[@]}" \
@@ -81,15 +71,8 @@ extra() {
   patchelf --set-rpath '$ORIGIN' "AppDir/usr/lib/$name"
   ldd "$path" | awk '/=> \//{ print $1 }' | while read -r dep; do extra "$dep"; done
 }
-if [ "$mode" = mpv ]; then
-  for name in libharfbuzz.so.0 libfribidi.so.0 libxkbcommon-x11.so.0 libxkbcommon.so.0; do extra "$name"; done
-else
-  # System WebKitGTK/GTK bring these on a machine that can run the Shaka AppImage; keep only
-  # the extras the app and libmpv need.
-  for name in libxkbcommon-x11.so.0 libxkbcommon.so.0; do extra "$name"; done
-fi
+for name in libharfbuzz.so.0 libfribidi.so.0 libxkbcommon-x11.so.0 libxkbcommon.so.0; do extra "$name"; done
 
-# Shaka/WebKitGTK is never bundled: the shaka variant uses the system libraries.
 cp "$dir/LICENSE" AppDir/usr/share/doc-LICENSE 2>/dev/null || true
 
 # SponsorBlock's mpv script (third-party, GPL-3.0: sponsorblock_minimal.LICENSE); AppRun points
@@ -97,7 +80,7 @@ cp "$dir/LICENSE" AppDir/usr/share/doc-LICENSE 2>/dev/null || true
 install -Dm644 "$here/../sponsorblock_minimal.lua" AppDir/usr/share/gputube/sponsorblock_minimal.lua
 install -Dm644 "$here/../sponsorblock_minimal.LICENSE" AppDir/usr/share/gputube/sponsorblock_minimal.LICENSE
 
-name="$prefix-$version-x86_64.AppImage"
+name="gputube-$version-x86_64.AppImage"
 update_info="gh-releases-zsync|antlis|gputube|latest|$zsync_pattern"
 ARCH=x86_64 ./appimagetool --appimage-extract-and-run --no-appstream -u "$update_info" AppDir "$name"
 cp "$name" "$name.zsync" "$out/"

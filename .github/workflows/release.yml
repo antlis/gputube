@@ -16,7 +16,6 @@ jobs:
     runs-on: ubuntu-22.04
     outputs:
       archive: ${{ steps.pkg.outputs.archive }}
-      appimage_archive: ${{ steps.pkg_appimage.outputs.archive }}
     steps:
       - uses: actions/checkout@v4
 
@@ -26,13 +25,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             pkg-config cmake clang libasound2-dev libfontconfig-dev libfreetype-dev \
             libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libssl-dev libzstd-dev libvulkan-dev libgtk-3-dev libwebkit2gtk-4.1-dev
+            libssl-dev libzstd-dev libvulkan-dev
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
       - name: Build
-        run: cargo build --release --locked --features shaka
+        run: cargo build --release --locked
 
       - name: Package
         id: pkg
@@ -53,30 +52,6 @@ jobs:
           path: |
             ${{ steps.pkg.outputs.archive }}
             ${{ steps.pkg.outputs.archive }}.sha256
-
-      - name: Build AppImage binary (mpv only)
-        run: cargo build --release --locked --no-default-features
-
-      - name: Package AppImage binary
-        id: pkg_appimage
-        run: |
-          version=${{ steps.pkg.outputs.version }}
-          name="gputube-${version}-x86_64-linux"
-          rm -rf "$name"
-          mkdir "$name"
-          strip -o "$name/gputube" target/release/gputube
-          cp LICENSE README.md CHANGELOG.md packaging/gputube.desktop packaging/gputube.svg packaging/gputube.png "$name/"
-          archive="gputube-${version}-x86_64-linux-appimage.tar.gz"
-          tar czf "$archive" "$name"
-          sha256sum "$archive" > "$archive.sha256"
-          echo "archive=$archive" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.pkg_appimage.outputs.archive }}
-          path: |
-            ${{ steps.pkg_appimage.outputs.archive }}
-            ${{ steps.pkg_appimage.outputs.archive }}.sha256
 
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -106,26 +81,17 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: ${{ needs.linux-x86_64.outputs.appimage_archive }}
-          path: dl
-
-      - uses: actions/download-artifact@v4
-        with:
           name: ${{ needs.linux-x86_64.outputs.archive }}
           path: dl
 
       # linuxdeploy copies the libraries from this machine, so they have to be installed here.
-      # The Shaka binary uses system WebKitGTK/GTK/GStreamer; those are excluded from the
-      # AppImage but must be present for linuxdeploy to inspect its dependencies.
       - name: Libraries and tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libfuse2 file patchelf desktop-file-utils zsync \
             libasound2 libfontconfig1 libfreetype6 libwayland-client0 libxkbcommon0 \
-            libxkbcommon-x11-0 libx11-xcb1 libxcb1 libssl1.1 libzstd1 \
-            libgtk-3-0 libwebkit2gtk-4.1-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-            gstreamer1.0-plugins-bad gstreamer1.0-libav
+            libxkbcommon-x11-0 libx11-xcb1 libxcb1 libssl1.1 libzstd1
 
       # Build a small libmpv/FFmpeg instead of bundling the distro's much larger dependency
       # closure (the distro package pulls in ICU, lapack, rsvg, speech voices, etc.).
@@ -210,55 +176,45 @@ jobs:
           ls -l /usr/local/lib/libmpv.so.2
           echo "GPUTUBE_APPIMAGE_LIBMPV=/usr/local/lib/libmpv.so.2" >> "$GITHUB_ENV"
 
-      - name: Build mpv AppImage
-        run: packaging/appimage/build.sh "dl/${{ needs.linux-x86_64.outputs.appimage_archive }}" mpv
+      - name: Build AppImage
+        run: packaging/appimage/build.sh "dl/${{ needs.linux-x86_64.outputs.archive }}"
 
-      - name: Build Shaka/SABR AppImage
-        run: packaging/appimage/build.sh "dl/${{ needs.linux-x86_64.outputs.archive }}" shaka
-
-      # The build host has every library installed, so ldd there proves nothing: look in a clean one.
-      - name: Check clean machines have every library
+      - name: Check AppImage on a clean machine
         run: |
-          mpv_app=$(ls gputube-[0-9]*-x86_64.AppImage)
-          shaka_app=$(ls gputube-shaka-*-x86_64.AppImage)
+          appimage=$(ls gputube-[0-9]*-x86_64.AppImage)
           docker run --rm -v "$PWD:/in:ro" -v "$PWD/packaging/appimage/check-clean.sh:/check.sh:ro" \
-            ubuntu:22.04 /check.sh "$(basename "$mpv_app")"
-          docker run --rm -v "$PWD:/in:ro" -v "$PWD/packaging/appimage/check-clean.sh:/check.sh:ro" \
-            ubuntu:22.04 /check.sh "$(basename "$shaka_app")" --with-shaka
+            ubuntu:22.04 /check.sh "$appimage"
 
-      - name: Check both AppImages
-        # No library may be missing (RPATH and the system's), and no helper tools are bundled.
+      - name: Check AppImage contents
         run: |
-          mpv_app=$(ls gputube-[0-9]*-x86_64.AppImage)
-          shaka_app=$(ls gputube-shaka-*-x86_64.AppImage)
-          for appimage in "$mpv_app" "$shaka_app"; do
-            chmod +x "$appimage"
-            "./$appimage" --appimage-extract >/dev/null
-            ldd squashfs-root/usr/bin/gputube | grep -i "not found" && exit 1 || true
-            ldd squashfs-root/usr/lib/libmpv.so.* | grep -i "not found" && exit 1 || true
-            test ! -e squashfs-root/usr/helpers
-            test -f squashfs-root/usr/share/gputube/sponsorblock_minimal.lua
-            grep -q GPUTUBE_SPONSORBLOCK squashfs-root/AppRun
-            test -f "$appimage.zsync"
-            if compgen -G "squashfs-root/usr/lib/libwebkit2gtk*" >/dev/null; then
-              echo "$appimage unexpectedly bundles WebKitGTK"; exit 1
-            fi
-            rm -rf squashfs-root
-          done
+          appimage=$(ls gputube-[0-9]*-x86_64.AppImage)
+          chmod +x "$appimage"
+          "./$appimage" --appimage-extract >/dev/null
+          ldd squashfs-root/usr/bin/gputube | grep -i "not found" && exit 1 || true
+          ldd squashfs-root/usr/lib/libmpv.so.* | grep -i "not found" && exit 1 || true
+          test ! -e squashfs-root/usr/helpers
+          test -f squashfs-root/usr/share/gputube/sponsorblock_minimal.lua
+          grep -q GPUTUBE_SPONSORBLOCK squashfs-root/AppRun
+          test -f "$appimage.zsync"
+          sha256sum -c "$appimage.sha256"
+          if compgen -G "squashfs-root/usr/lib/libwebkit2gtk*" >/dev/null; then
+            echo "$appimage unexpectedly bundles WebKitGTK"; exit 1
+          fi
+          rm -rf squashfs-root
 
       - uses: actions/upload-artifact@v4
         with:
           name: appimage
           path: |
-            gputube-*-x86_64.AppImage
-            gputube-*-x86_64.AppImage.sha256
-            gputube-*-x86_64.AppImage.zsync
+            gputube-[0-9]*-x86_64.AppImage
+            gputube-[0-9]*-x86_64.AppImage.sha256
+            gputube-[0-9]*-x86_64.AppImage.zsync
 
       - name: Attach to the release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" gputube-*-x86_64.AppImage gputube-*-x86_64.AppImage.sha256 gputube-*-x86_64.AppImage.zsync
+        run: gh release upload "$GITHUB_REF_NAME" gputube-[0-9]*-x86_64.AppImage gputube-[0-9]*-x86_64.AppImage.sha256 gputube-[0-9]*-x86_64.AppImage.zsync
 
   aur:
     # Publishes the release to the AUR (gputube-bin) and moves unbloatedtube-bin over to it.
@@ -315,7 +271,7 @@ jobs:
           echo "GPUI_FXC_PATH=$(cygpath -w "$fxc")" >> "$GITHUB_ENV"
 
       - name: Build
-        run: cargo build --release --locked --features shaka --target x86_64-pc-windows-msvc
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
 
       - name: Packaging tools
         shell: bash
@@ -372,7 +328,7 @@ jobs:
 
       - name: Build
         if: env.CACHIX_AUTH_TOKEN != '' && env.CACHIX_CACHE != ''
-        run: nix build .#default .#gputube-shaka -L
+        run: nix build .#default -L
 
       - name: Not configured
         if: env.CACHIX_AUTH_TOKEN == '' || env.CACHIX_CACHE == ''

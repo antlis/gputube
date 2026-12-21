@@ -13,26 +13,23 @@
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
-      build = pkgs: withShaka: pkgs.callPackage ./package.nix {
-        inherit withShaka;
+      build = pkgs: pkgs.callPackage ./package.nix {
         mpv = pkgs.mpv-unwrapped;
         craneLib = crane.mkLib pkgs;
       };
     in
     {
       packages = forAllSystems (pkgs: rec {
-        gputube = build pkgs false;
-        gputube-shaka = build pkgs true;
+        gputube = build pkgs;
         default = gputube;
         # Old names, so existing configs keep building.
         unbloatedtube = gputube;
         unbloated-youtube = gputube;
       });
 
-      # For a NixOS / home-manager config that has its own nixpkgs: pkgs.gputube / pkgs.gputube-shaka.
+      # For a NixOS / home-manager config that has its own nixpkgs: pkgs.gputube.
       overlays.default = final: _prev: rec {
-        gputube = build final false;
-        gputube-shaka = build final true;
+        gputube = build final;
         unbloatedtube = gputube;
         unbloated-youtube = gputube;
       };
