@@ -84,16 +84,26 @@ pub fn parse_upstream(url: &str) -> Result<Upstream, String> {
 /// Pick the route; the listener starts the first time one other than Direct is picked. The
 /// app's HTTP client follows right away; yt-dlp and mpv with their next start (`url`).
 pub fn set_route(route: Route) {
-    super::media_preload::cancel();
     if route != Route::Direct {
         PORT.get_or_init(start);
     }
     // Kept stream links are tied to the address they were looked up from.
-    crate::backend::prefetch::network_changed(&format!("{route:?}"));
+    let changed = crate::backend::prefetch::network_changed(&format!("{route:?}"));
+    // Settings also reapplies the route for unrelated preferences. Keep active
+    // downloads and the connection pool unless the route or account changed.
+    if !changed && *ROUTE.read().unwrap() == route {
+        return;
+    }
+    super::media_preload::cancel();
+    let label = match &route {
+        Route::Direct => "direct",
+        Route::Bypass(_) => "split",
+        Route::Upstream(_) => "proxy",
+    };
     *ROUTE.write().unwrap() = route;
     crate::backend::http::rebuild(url().as_deref());
     if let Some(url) = url().filter(|_| crate::backend::yt::timing_on()) {
-        eprintln!("gputube: network: {:?} through {url}", ROUTE.read().unwrap());
+        eprintln!("gputube: network: {label} through {url}");
     }
 }
 

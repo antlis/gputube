@@ -260,13 +260,13 @@ fn cache_lifetime(json: &[u8], now: u64) -> Option<Duration> {
 
 /// A shared marker lets the app and mpv's resolver subprocesses agree on
 /// the current cache namespace. Never persist the route's proxy credentials.
-pub fn network_changed(route: &str) {
+pub fn network_changed(route: &str) -> bool {
     let cfg = Config::load();
     let identity = format!("{route}\0{:?}\0{:?}", cfg.auth, super::oauth::account().map(|a| (a.name, a.handle)));
     let scope = format!("{:x}", Sha256::digest(identity.as_bytes()));
     let mark = dir().join("network");
     if !LOGIN_CHANGED.swap(false, Ordering::AcqRel) && std::fs::read_to_string(&mark).ok().is_some_and(|s| s.starts_with(&format!("{scope}:"))) {
-        return;
+        return false;
     }
     let version = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
     let value = format!("{scope}:{version}");
@@ -279,6 +279,7 @@ pub fn network_changed(route: &str) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
+    true
 }
 
 pub(crate) fn login_changed() {
