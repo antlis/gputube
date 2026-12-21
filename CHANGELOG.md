@@ -6,34 +6,28 @@ may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
 ## Unreleased
 
-### Changed
-- The Settings search box now shows a clear (×) button when it has text.
-- The player's **gear menu** is now a settings panel like Stream Tube's: Quality, Playback speed (a full list instead of only cycling), Audio track, an Audio only switch, Loop and Sleep timer, each with an icon and current value; it has no top title, Subtitles, Open in browser or Save to playlist. **Right-clicking the playing video** opens a separate context menu (Loop, **Stats**, Copy link at current time, Cast, Play in separate window, Copy link, Up next, downloaded-file and Watch later actions) instead of the gear menu. Right-clicking a video in a list keeps Save to playlist (with a filter field for the playlist list) and the video actions. The gear menu also opens in fullscreen, and Escape closes the menu before leaving fullscreen.
-- The hover bar no longer has a playback speed button; playback speed stays in the gear menu. An under-video player-settings button opens the gear menu when the hover bar is unavailable (hover controls off, audio only, PiP or casting).
-- **Faster first playback**: the Shaka webview and its JavaScript/Innertube session now start at app launch (and the last video is preloaded paused), while hovering a video or queueing Up next prefetches its YouTube player response. mpv's JavaScript challenge solver, runtime and player script are also warmed at launch, on top of its existing kept-answer and restored-video preload.
-- **Menus no longer cover the video with the thumbnail**: on X11 the gear menu and right-click player menu open over the still-playing video (the video window is shape-cut under the menu); the gear menu anchors to the video's bottom-right like Stream Tube and the context menu opens at the pointer, both snapping inside the window. Menus stay open until an outside click or Escape. mpv's hover-bar gear is now a proper cog.
-- **Settings text can be copied**: labels, descriptions, status lines, keyboard shortcuts and the version in Settings (and the welcome/login screens) can be dragged over and copied with Ctrl+C; toggle and account rows ignore a click that was a drag-selection.
-- `./run` regenerates its saved Nix environment when `shell.nix` changes or when a saved store path has been garbage-collected, and the dev shell now exports `GPUTUBE_LIBMPV` and a valid SponsorBlock script path so switching the player backend to mpv no longer reports a missing libmpv or SponsorBlock script.
-- The player's menu has an **Audio track** list when a video offers more than one language track (e.g. an original plus dubs): Shaka switches live without stalling, mpv reloads at the same spot with the picked track, remembered per video. The menu also keeps its position while playlists load instead of jumping when its height changes.
-- Subtitles are off by default, and the CC button/V toggle now saves that choice for later videos (turning them off keeps them off). The subtitle language picker was removed from the player menu; Settings → Subtitles still has the enable switch, languages, auto-generated captions and size.
-- **Stats for nerds** is now called **Stats** in the player's right-click menu.
-- Video thumbnails are fetched at 720p instead of 320×180, with the old thumbnail cache cleared once so existing entries refresh; older videos without a 720p still fall back to the 320×180 16:9 image. The click-to-play overlay is a plain play icon rather than the app logo in a circle.
-- Local history records when each video was watched and shows it in the row ("Watched Today, 14:32", "Watched Dec 20, 14:32"); entries saved before this show no date until played again.
+## 0.54.0 - 2026-12-21
 
-### Fixed
-- Closing the gear or right-click player menu brings the hover controls back immediately, including in fullscreen, instead of leaving them hidden until the pointer crosses into the video again.
-- **Unplayable/blank sponsored recommendations**: sponsored tiles in the TV home feed carry a 16-character ad id, so the app built a broken link and thumbnail for them. It now takes the real video id from the tile's watch command, drops malformed cached recommendations and history entries, and those cards play with thumbnails.
-- **Live streams stay smooth**: Shaka now plays live streams from YouTube's DVR DASH manifest starting behind the live edge, periodically refreshes the manifest/segment URLs before YouTube's short-lived signatures expire, and buffers ahead instead of sitting on the live edge; mpv reads ahead in the live HLS buffer and probes the top live HLS variant's segment speed when no explicit quality was picked so live resolution fits the connection instead of always trying 1080p60. An explicit per-video live quality pick is honored, and the gear menu's quality label now matches the checked quality (`Auto (720p)` under Auto).
-- **Long-running live streams in mpv**: some live streams no longer resolve with yt-dlp's default clients even though YouTube plays them; a failed single-video lookup is now retried with YouTube's Android client, whose HLS formats still resolve them.
-- **Live streams reopen at the live edge**: history no longer saves or resumes a live stream's HLS timeline position; reopening a live stream used to seek to an old timestamp and leave it black or stuck.
-- **Live streams in Shaka**: signed-in TV responses have no live manifest URL; the page now fetches YouTube's live DVR manifest anonymously (Android DASH, with VisionOS HLS as fallback), proxies the manifest and segments through the local server so refreshing manifest URLs and expired segment signatures keep live playback running past the initial window, and shows **LIVE** instead of a huge timestamp in the hover controls. Switching between normal videos and live streams no longer leaves a stale network handler behind.
-- **Shaka quality and audio switching**: picking a quality now switches immediately (clearing the buffered old quality instead of waiting for it to play out); switching audio tracks clears the old track's buffer, so seeking back into an already-watched part plays the new track instead of the old one.
-- **Long videos** no longer fail to start: the 10 MB HTTP range requests mpv used are rejected with HTTP 403 by some video servers, so requests are now 1 MB; this fixes playback of e.g. 1h53m videos.
-- **Shaka playback signed in**: the page now signs in with the active Google TV account and uses the TV client, so YouTube's anonymous "confirm you're not a bot" check no longer blocks playback; mpv's yt-dlp fallback also passes a configured browser/cookies.txt login when needed.
-- **Live tab** loads much faster: subscribed channels' Live tabs are checked 32 at a time instead of 8, results fill in as each channel answers, and the last live list is shown instantly while it refreshes.
-- Video loading no longer flashes a black rectangle between thumbnails. The thumbnail stays on screen with a centered loading spinner over the video area until playback really starts, and a transient idle while switching videos no longer ends loading early.
-- Seeking and buffering now show the loading spinner over the video (mpv's hover-bar script and Shaka's player) instead of "Seeking…"/"Buffering…" text.
-- Switching accounts from Settings immediately starts loading the new account's subscriptions, feed, playlists and history instead of waiting until those tabs are opened.
+### Upgrading
+- GPUTube now uses mpv for all playback. The Shaka WebView, backend selector and separate Shaka AppImage have been removed. Existing settings work without migration.
+- AppImage users should download `gputube-0.54.0-x86_64.AppImage`. Nix users who selected `gputube-shaka` should switch to `gputube` or `default`.
+
+### Playback
+- Opening a link reuses resolved streams. Playback can join a pending prefetch and start while chapters are still loading.
+- Stream caches account for login, network, audio selection and signed URL expiry. When media links fail, playback can retry with yt-dlp and an alternative audio format.
+- Embedded X11 playback uses hardware copy-back to prevent black frames on affected drivers. mpv now receives replacement commands in order so a delayed stop cannot cancel the next video.
+- Live streams reopen at the live edge. Long videos use smaller range requests to avoid rejected downloads. Seeking and buffering show a spinner.
+- Detailed embedded mpv logs are opt-in with `GPUTUBE_MPV_LOG=1`. Logs can include signed URLs.
+- Source builds can try native SABR with the `native-sabr` feature and a separate helper. Public video support remains experimental and failed sessions fall back to Direct. Release packages use Direct playback.
+
+### Player controls and browsing
+- The gear panel groups quality, playback speed, audio track, audio-only mode, looping and the sleep timer. Right-click the video for actions such as Stats, casting and copying a timestamped link.
+- On X11, playback stays visible while player menus are open. Closing a menu restores hover controls, including in fullscreen.
+- Subtitles default to off and the CC toggle remembers your preference. Changing audio language reloads the video at the same position.
+- Settings search has a clear button. You can select and copy text in Settings and on the welcome and login screens.
+- Local history shows when you watched each video. Thumbnails use higher resolution when available.
+- The Live tab displays cached results while refreshing. Switching accounts refreshes feeds, subscriptions, playlists and history immediately.
+- Fixed blank sponsored recommendation tiles and improved the development launcher's Nix environment refresh.
 
 ## 0.53.41 - 2026-12-20
 
