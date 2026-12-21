@@ -3,10 +3,43 @@ use crate::Index;
 use innertube::{SegmentPiece, SegmentVod};
 use std::io::{self, Read, Write};
 use std::ops::Range;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+
+// One mpv demuxer reads each track sequentially. A new range on the same
+// track replaces its old reader, which may be blocked inside next_piece even
+// after mpv closes the TCP socket. Audio and video have independent readers.
+#[derive(Default)]
+struct Reader {
+    generation: u64,
+    interrupt: Weak<AtomicBool>,
+}
+
+impl Reader {
+    fn replace(&mut self) -> u64 {
+        if let Some(interrupt) = self.interrupt.upgrade() {
+            interrupt.store(true, Ordering::Relaxed);
+        }
+        self.interrupt = Weak::new();
+        self.generation = self.generation.wrapping_add(1);
+        self.generation
+    }
+
+    fn register(&mut self, generation: u64, interrupt: &Arc<AtomicBool>) -> io::Result<()> {
+        self.check(generation)?;
+        self.interrupt = Arc::downgrade(interrupt);
+        Ok(())
+    }
+
+    fn check(&self, generation: u64) -> io::Result<()> {
+        if generation != self.generation {
+            return Err(io::Error::from(io::ErrorKind::ConnectionAborted));
+        }
+        Ok(())
+    }
+}
 
 pub struct Track {
     index: Index,
@@ -15,6 +48,7 @@ pub struct Track {
     video: bool,
     vod: Option<Arc<SegmentVod>>,
     failed: AtomicBool,
+    reader: Mutex<Reader>,
 }
 
 impl Track {
@@ -34,6 +68,7 @@ impl Track {
             video,
             vod: Some(vod),
             failed: AtomicBool::new(false),
+            reader: Mutex::default(),
         })
     }
 
@@ -50,10 +85,11 @@ impl Track {
             video,
             vod: None,
             failed: AtomicBool::new(false),
+            reader: Mutex::default(),
         })
     }
 
-    fn fetch(&self, n: usize) -> io::Result<Vec<u8>> {
+    fn fetch(&self, n: usize, generation: u64) -> io::Result<Vec<u8>> {
         let expected = self.index.range(n);
         let Some(vod) = &self.vod else {
             return Ok(self.first[expected.start as usize..expected.end as usize].to_vec());
@@ -62,9 +98,13 @@ impl Track {
         // representation into the byte offsets advertised by the original.
         let time = self.index.entries[n].1;
         let mut cursor = vod.track(self.video, time as i64 + 1);
-        let piece = cursor
-            .next_piece()
-            .ok_or_else(|| io::Error::other("missing piece"))?;
+        self.reader
+            .lock()
+            .unwrap()
+            .register(generation, &cursor.interrupt_handle())?;
+        let piece = cursor.next_piece();
+        self.reader.lock().unwrap().check(generation)?;
+        let piece = piece.ok_or_else(|| io::Error::other("missing piece"))?;
         let init = self.index.entries[0].0 as usize;
         if piece.itag != self.itag
             || piece.start_ms.abs_diff(time as i64) > 2
@@ -78,6 +118,7 @@ impl Track {
 }
 
 struct Body {
+    generation: u64,
     track: Arc<Track>,
     remaining: Range<u64>,
     offset: u64,
@@ -97,10 +138,11 @@ impl Read for Body {
             if start >= self.offset + self.data.len() as u64 {
                 let n = idx.entries.partition_point(|entry| entry.0 <= start) - 1;
                 self.offset = idx.entries[n].0;
-                self.data = self
-                    .track
-                    .fetch(n)
-                    .inspect_err(|_| self.track.failed.store(true, Ordering::Relaxed))?;
+                self.data = self.track.fetch(n, self.generation).inspect_err(|err| {
+                    if err.kind() != io::ErrorKind::ConnectionAborted {
+                        self.track.failed.store(true, Ordering::Relaxed);
+                    }
+                })?;
             }
             (self.offset, &self.data)
         };
@@ -134,7 +176,7 @@ fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name, value).expect("ASCII response header")
 }
 
-fn respond(req: Request, track: Arc<Track>) -> io::Result<()> {
+fn respond(req: Request, track: Arc<Track>, generation: u64) -> io::Result<()> {
     let size = track.index.size;
     let kind = match (track.video, track.index.webm) {
         (true, true) => "video/webm",
@@ -166,6 +208,7 @@ fn respond(req: Request, track: Arc<Track>) -> io::Result<()> {
     let len =
         usize::try_from(remaining.end - remaining.start).map_err(|_| io::Error::other("length"))?;
     let body = Body {
+        generation,
         track,
         remaining,
         data: Vec::new(),
@@ -233,9 +276,23 @@ pub fn serve(video: Track, audio: Track) -> Result<(), String> {
             let _ = req.respond(Response::empty(503));
             continue;
         }
+        // Register in accept order, before threads can be scheduled out of order.
+        // Metadata probes and invalid requests must leave playback alone.
+        let generation = if track.vod.is_some()
+            && req.method() == &Method::Get
+            && req
+                .headers()
+                .iter()
+                .find(|h| h.field.equiv("Range"))
+                .is_none_or(|h| range(h.value.as_str(), track.index.size).is_some())
+        {
+            track.reader.lock().unwrap().replace()
+        } else {
+            0
+        };
         let track = track.clone();
         std::thread::spawn(move || {
-            let _ = respond(req, track);
+            let _ = respond(req, track, generation);
         });
     }
     Ok(())
@@ -244,6 +301,26 @@ pub fn serve(video: Track, audio: Track) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn replacement_interrupts_an_old_cursor_without_cancelling_the_new_one() {
+        let mut reader = Reader::default();
+        let old = reader.replace();
+        let first = Arc::new(AtomicBool::new(false));
+        reader.register(old, &first).unwrap();
+        let current = reader.replace();
+        assert!(first.load(Ordering::Relaxed));
+        let next = Arc::new(AtomicBool::new(false));
+        reader.register(current, &next).unwrap();
+        assert_eq!(
+            reader.register(old, &first).unwrap_err().kind(),
+            io::ErrorKind::ConnectionAborted
+        );
+        assert!(reader.check(current).is_ok());
+        assert!(!next.load(Ordering::Relaxed));
+        reader.replace();
+        assert!(next.load(Ordering::Relaxed));
+    }
+
     #[test]
     fn one_range_only() {
         assert_eq!(range("bytes=1-3", 5), Some(1..4));
