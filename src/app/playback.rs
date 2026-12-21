@@ -826,6 +826,11 @@ impl GpuTube {
             self.player.toggle_pause();
             if let Some(st) = self.state.as_mut() {
                 st.paused = !st.paused;
+                // The helper may exit before the next mpv poll confirms this command.
+                #[cfg(feature = "native-sabr")]
+                if let Some(session) = self.player.native.as_mut() {
+                    session.paused = st.paused;
+                }
             }
         }
     }
