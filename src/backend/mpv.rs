@@ -455,7 +455,12 @@ fn window_options(_cfg: &Config, s: &Settings, own_window: bool, corner: bool) -
         out.push(format!("--ytdl-raw-options={}", raw.join(",")));
     }
     if s.hwdec {
-        out.push("--hwdec=auto-safe".into());
+        // Zero-copy VAAPI/EGL interop can report successful playback while
+        // presenting black frames in X11 child windows. Keep hardware decoding
+        // but upload a CPU-readable frame. Explicit mpv_args still come last.
+        let x11 = cfg!(target_os = "linux") && !own_window
+            && std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty());
+        out.push(if x11 { "--hwdec=auto-copy" } else { "--hwdec=auto-safe" }.into());
     }
     // Embedded in the app, mpv's own controls and keys are off: the app has its own (the PiP
     // window has nothing else, so it keeps them). `mpv_args` below can still override these.
