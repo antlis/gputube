@@ -145,11 +145,11 @@ impl GpuTube {
     }
 
     /// One of TEXT_FIELDS: click to focus, type, Enter/Esc to finish. Saved on every change.
-    pub(crate) fn text_field(&self, i: usize, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+    pub(crate) fn text_field(&mut self, i: usize, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let (label, hint, field) = TEXT_FIELDS[i];
         let focus = self.field_focus[i].clone();
         let focused = focus.is_focused(window);
-        let value = field(&mut self.settings.clone()).clone();
+        let value = field(&mut self.settings).clone();
         div()
             .px_4()
             .py_3()
@@ -962,8 +962,10 @@ impl GpuTube {
         let matches = |label: &str, hint: &str| {
             query.is_empty() || label.to_lowercase().contains(&query) || hint.to_lowercase().contains(&query)
         };
-        let toggle_row = |i: usize, &(label, hint, field): &Toggle, cx: &mut Context<Self>| {
-            let on = *field(&mut self.settings.clone());
+        let local = self.local_data();
+        let show_account = self.cfg.has_auth() || local;
+        let mut toggle_row = |i: usize, &(label, hint, field): &Toggle, cx: &mut Context<Self>| {
+            let on = *field(&mut self.settings);
             let switch = div()
                 .w(px(34.))
                 .h(px(18.))
@@ -1019,8 +1021,8 @@ impl GpuTube {
                 .enumerate()
                 .filter(|(_, t)| {
                     matches(t.0, t.1)
-                        && (self.cfg.has_auth() || self.local_data() || !ACCOUNT_ONLY.contains(&t.0))
-                        && !(self.local_data() && matches!(t.0, "Like" | "Dislike"))
+                        && (show_account || !ACCOUNT_ONLY.contains(&t.0))
+                        && !(local && matches!(t.0, "Like" | "Dislike"))
                 })
                 .map(|(i, t)| toggle_row(offset + i, t, cx))
                 .collect();
