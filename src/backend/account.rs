@@ -427,23 +427,8 @@ impl Account {
         self.history_pages(resp, limit)
     }
 
-    fn history_pages(&self, mut resp: Value, limit: usize) -> Result<HistoryPage, String> {
-        let mut out: Vec<Video> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        let mut day = String::new();
-        // 200 pages is a guard, not a limit: `limit` stops after the page that reaches it. The
-        // whole page is kept, since the next token skips past every entry on it.
-        let mut next = continuation_token(&resp);
-        for _ in 0..200 {
-            collect_history(&resp, &mut day, &mut out);
-            out.retain(|v| seen.insert(v.id.clone()));
-            next = continuation_token(&resp);
-            if out.len() >= limit || next.is_none() {
-                return Ok(HistoryPage { videos: out, next });
-            }
-            resp = self.account_post("browse", json!({ "continuation": next.as_deref() }))?;
-        }
-        Ok(HistoryPage { videos: out, next })
+    fn history_pages(&self, resp: Value, limit: usize) -> Result<HistoryPage, String> {
+        read_history_pages(resp, limit, |token| self.account_post("browse", json!({ "continuation": token })))
     }
 
     /// Your playlists (the "Playlists" page of the library), without Watch later and Liked videos,
@@ -836,6 +821,27 @@ fn text(v: &Option<Value>, path: &[&str]) -> Option<String> {
 /// Text of a renderer node whose wording is either a SimpleText or runs.
 fn renderer_text(v: &Value) -> Option<String> {
     v.get("simpleText").and_then(Value::as_str).map(String::from).or_else(|| v["runs"][0]["text"].as_str().map(String::from))
+}
+
+/// Keep complete pages in newest-first order. The continuation skips the entire
+/// last page, even when it takes us past the requested number of unique videos.
+fn read_history_pages(mut response: Value, limit: usize, mut fetch: impl FnMut(&str) -> Result<Value, String>) -> Result<HistoryPage, String> {
+    let mut videos = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut tokens = std::collections::HashSet::new();
+    let mut day = String::new();
+    loop {
+        // Only deduplicate incoming entries. Earlier pages are already in `seen`.
+        let mut page = Vec::new();
+        collect_history(&response, &mut day, &mut page);
+        videos.extend(page.into_iter().filter(|v| seen.insert(v.id.clone())));
+        let next = continuation_token(&response).filter(|token| !token.is_empty() && tokens.insert(token.clone()));
+        let Some(token) = next.as_deref() else { return Ok(HistoryPage { videos, next: None }) };
+        if videos.len() >= limit || tokens.len() >= 200 {
+            return Ok(HistoryPage { videos, next });
+        }
+        response = fetch(token)?;
+    }
 }
 
 /// The videos of a history page in order, each tagged with its section's actual date. A page
@@ -1690,6 +1696,48 @@ mod tests {
         assert_eq!(channels[0].thumb.as_deref(), Some("https://example/thumb"));
         assert_eq!(channels[0].subscribers, Some(1200));
         assert_eq!(channels[1].id, "UCLIST00000000000000000");
+    }
+
+    fn history_fixture(start: usize, count: usize, next: &str) -> Value {
+        let items: Vec<_> = (start..start + count).map(|i| json!({
+            "tileRenderer": {
+                "contentType": "TILE_CONTENT_TYPE_VIDEO",
+                "contentId": format!("{i:011}"),
+                "metadata": { "tileMetadataRenderer": { "title": { "simpleText": format!("Video {i}") } } }
+            }
+        })).collect();
+        json!({ "items": items, "continuationCommand": { "token": next } })
+    }
+
+    #[test]
+    fn history_accumulates_fifteen_item_pages_and_resumes_after_the_last_full_page() {
+        let mut requests = Vec::new();
+        let result = read_history_pages(history_fixture(0, 15, "15"), 150, |token| {
+            let start: usize = token.parse().unwrap();
+            requests.push(start);
+            Ok(history_fixture(start, 15, &(start + 15).to_string()))
+        }).unwrap();
+        assert_eq!(requests, (15..150).step_by(15).collect::<Vec<_>>());
+        assert_eq!(result.next.as_deref(), Some("150"));
+        assert_eq!(result.videos.len(), 150);
+        for (i, video) in result.videos.iter().enumerate() {
+            assert_eq!(video.id, format!("{i:011}"));
+        }
+    }
+
+    #[test]
+    fn history_removes_only_overlapping_entries_and_stops_on_repeated_tokens() {
+        let result = read_history_pages(history_fixture(0, 15, "a"), 16, |token| {
+            assert_eq!(token, "a");
+            Ok(history_fixture(14, 15, "b"))
+        }).unwrap();
+        assert_eq!(result.videos.len(), 29);
+        assert_eq!(result.videos[0].title, "Video 0");
+        assert_eq!(result.videos[28].title, "Video 28");
+        assert_eq!(result.next.as_deref(), Some("b"));
+        let end = read_history_pages(history_fixture(0, 15, "a"), 150, |_| Ok(history_fixture(0, 15, "a"))).unwrap();
+        assert_eq!(end.videos.len(), 15);
+        assert!(end.next.is_none());
     }
 
     #[test]
