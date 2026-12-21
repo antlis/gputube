@@ -1,5 +1,10 @@
 use super::*;
 
+enum Listing<T, R> {
+    Row(T),
+    Finished(Result<R, String>),
+}
+
 enum Refresh<T> {
     Replace,
     Append,
@@ -88,21 +93,31 @@ impl GpuTube {
         };
         *slot(self) = Load::Loading(old);
 
-        let inbox: Inbox<T, R> = Default::default();
-        let (cfg, sink) = (self.cfg.clone(), inbox.clone());
+        let cfg = self.cfg.clone();
+        let (tx, rx) = async_channel::unbounded();
         blocking::unblock(move || {
-                let res = f(&cfg, &mut |item| sink.lock().unwrap().0.push(item));
-                sink.lock().unwrap().1 = Some(res);
-            })
-            .detach();
+            let result = f(&cfg, &mut |item| { let _ = tx.try_send(Listing::Row(item)); });
+            let _ = tx.try_send(Listing::Finished(result));
+        }).detach();
         cx.spawn(async move |this, cx| {
             let mut fresh = Vec::new();
-            loop {
-                cx.background_executor().timer(Duration::from_millis(150)).await;
-                let (new, finished) = {
-                    let mut inbox = inbox.lock().unwrap();
-                    (std::mem::take(&mut inbox.0), inbox.1.take())
-                };
+            // The first result wakes GPUI immediately. Coalesce bursts after that
+            // without waking the UI at all while a network request is outstanding.
+            let mut next_batch = Instant::now();
+            while let Ok(first) = rx.recv().await {
+                let delay = next_batch.saturating_duration_since(Instant::now());
+                if !delay.is_zero() && matches!(first, Listing::Row(_)) {
+                    cx.background_executor().timer(delay).await;
+                }
+                let mut new = Vec::new();
+                let mut finished = None;
+                for message in std::iter::once(first).chain(std::iter::from_fn(|| rx.try_recv().ok())) {
+                    match message {
+                        Listing::Row(item) => new.push(item),
+                        Listing::Finished(result) => finished = Some(result),
+                    }
+                }
+                next_batch = Instant::now() + Duration::from_millis(75);
                 let is_finished = finished.is_some();
                 let current = this.update(cx, |this, cx| {
                     if this.generations.get(key) != Some(&generation) {
@@ -756,7 +771,7 @@ impl GpuTube {
             return;
         }
         let subs = self.subs.groups.items();
-        if !subs.iter().any(|g| g.id != FEED_ID) && !matches!(self.subs.groups, Load::Ready(_)) {
+        if !matches!(self.subs.groups, Load::Ready(_)) {
             // Subscriptions are still on their way; `after_load("subs")` calls back.
             return;
         }

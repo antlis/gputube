@@ -144,10 +144,6 @@ impl Browser {
     }
 }
 
-/// Entries streamed by a background yt-dlp run, plus its result once finished (`R` is extra
-/// data the fetch wants back, like a continuation token; `()` when there is none).
-pub(crate) type Inbox<T, R = ()> = Arc<Mutex<(Vec<T>, Option<Result<R, String>>)>>;
-
 /// The video is playing on a receiver that speaks the remote API: the app's controls drive it.
 pub(crate) struct Casting {
     pub(crate) name: String,
