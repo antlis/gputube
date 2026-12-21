@@ -45,6 +45,9 @@ pub const RELAY_ENV: &str = "GPUTUBE_YTDL_RELAY";
 pub const TTL: Duration = Duration::from_secs(1200);
 
 const HELPER: &str = include_str!("../ytdl_helper.py");
+#[cfg(unix)]
+const DIRECT_TRIED: &str = "GPUTUBE_DIRECT_TRIED";
+const JOIN_BUDGET: Duration = Duration::from_millis(150);
 
 fn dir() -> PathBuf {
     store::cache_dir().join("ytdl")
@@ -124,14 +127,25 @@ pub fn fetch(cfg: &Config, id: &str, format: &str) -> Result<(), String> {
     if fresh(&path) {
         return Ok(());
     }
+    // A speculative worker never queues behind a foreground lookup.
+    let Some(turn) = wait_turn(&path, Duration::ZERO) else {
+        return Err("prefetch lock unavailable".into());
+    };
+    if fresh(&path) {
+        return Ok(());
+    }
     // Ordinary videos come from YouTube's own player API without starting yt-dlp; anything
     // unusual falls through to the shim/yt-dlp below.
     if let Some(json) = crate::backend::stream::resolve(id, format) {
         keep(&path, &json);
         return Ok(());
     }
-    // The shim keeps the answer itself when it is one worth keeping.
+    // On Unix the child shim takes the same lock. Release it before spawning
+    // and avoid repeating the same failed direct lookup in the child.
+    drop(turn);
     let mut cmd = ytdlp();
+    #[cfg(unix)]
+    cmd.env(DIRECT_TRIED, "1");
     cmd.args(["--no-update", "--no-warnings", "-J", "--flat-playlist", "--sub-format", "ass/srt/best", "--format", format]);
     cmd.args(cfg.cookie_args());
     let out = cmd
@@ -528,9 +542,7 @@ pub fn run_shim() -> ! {
         }
         std::process::exit(code)
     };
-    // One lookup of a video at a time: a click while it is being looked up ahead waits for that
-    // answer instead of starting a second lookup that takes as long again.
-    let _turn = ask.as_ref().and_then(|(id, format)| wait_turn(&file(id, format)));
+    let _turn = ask.as_ref().and_then(|(id, format)| wait_turn(&file(id, format), JOIN_BUDGET));
     let mut json = ask.as_ref().map(|(id, format)| file(id, format)).filter(|p| fresh(p)).and_then(|p| std::fs::read(p).ok());
     if json.is_some() {
         if args.iter().any(|a| a == "--mark-watched") {
@@ -546,7 +558,7 @@ pub fn run_shim() -> ! {
         }
         log("kept answer");
     } else if let Some((id, format)) = &ask {
-        if std::env::var_os(RELAY_ENV).is_none() {
+        if std::env::var_os(RELAY_ENV).is_none() && std::env::var_os(DIRECT_TRIED).is_none() {
             if let Some(fast) = crate::backend::stream::resolve(id, format) {
                 keep(&file(id, format), &fast);
                 log("fast lookup");
@@ -633,6 +645,7 @@ pub fn run_shim() -> ! {
     use std::io::Write as _;
     let args = with_app_cookies(std::env::args().skip(1).collect());
     let ask = request(&args);
+    let _turn = ask.as_ref().and_then(|(id, format)| wait_turn(&file(id, format), JOIN_BUDGET));
     let mut json = ask.as_ref().map(|(id, format)| file(id, format)).filter(|p| fresh(p)).and_then(|p| std::fs::read(p).ok());
     if json.is_none() && std::env::var_os(RELAY_ENV).is_none() {
         if let Some((id, format)) = &ask {
@@ -694,17 +707,18 @@ fn with_app_cookies(args: Vec<String>) -> Vec<String> {
     out
 }
 
-/// Wait (up to 15 s) until no other lookup of the video whose answer goes to `answer` runs, and
-/// hold off others until the returned lock file is closed (this process ends).
-fn wait_turn(answer: &Path) -> Option<File> {
-    std::fs::create_dir_all(dir()).ok()?;
+/// Give a matching in-flight lookup a bounded head start. A published answer
+/// is atomic, so a reader can use it even while the producer still owns the lock.
+fn wait_turn(answer: &Path, budget: Duration) -> Option<File> {
+    std::fs::create_dir_all(answer.parent()?).ok()?;
     let lock = File::options().create(true).truncate(false).write(true).open(answer.with_extension("lock")).ok()?;
     let start = std::time::Instant::now();
     while !platform::fs::try_lock_exclusive(&lock) {
-        if start.elapsed() > Duration::from_secs(15) {
+        let remaining = budget.saturating_sub(start.elapsed());
+        if remaining.is_zero() || fresh(answer) {
             return None;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(remaining.min(Duration::from_millis(10)));
     }
     Some(lock)
 }
@@ -734,6 +748,29 @@ fn kept_cookies(args: &[String]) -> (Vec<String>, Option<PathBuf>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn click_can_join_prefetch_or_proceed_after_timeout() {
+        let dir = std::env::temp_dir().join(format!("gputube-join-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let answer = dir.join("video.json");
+        let producer = wait_turn(&answer, Duration::ZERO).unwrap();
+        assert!(wait_turn(&answer, Duration::ZERO).is_none());
+        assert!(wait_turn(&answer, Duration::from_millis(1)).is_none());
+        std::thread::scope(|scope| {
+            let path = &answer;
+            scope.spawn(move || {
+                let tmp = path.with_extension("tmp");
+                std::fs::write(&tmp, b"ready").unwrap();
+                std::fs::rename(tmp, path).unwrap();
+                drop(producer);
+            });
+            let _reader = wait_turn(&answer, Duration::from_secs(2));
+            assert_eq!(std::fs::read(&answer).unwrap(), b"ready");
+        });
+        assert!(wait_turn(&answer, Duration::ZERO).is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|a| a.to_string()).collect()
