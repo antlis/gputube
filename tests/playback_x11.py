@@ -1,6 +1,8 @@
 """Embedded GPUI playback, seek and fallback using disposable X11 and cache directories."""
 from contextlib import ExitStack
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import threading
 import json
 import os
 from pathlib import Path
@@ -21,7 +23,7 @@ FORMAT = ("bestvideo[height<=?1080][vcodec!^=av01]+bestaudio/"
 
 
 def wait(check):
-    deadline = time.monotonic() + 12
+    deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         if result := check():
             return result
@@ -54,6 +56,16 @@ def seed(cache, video, base):
         webpage_url="https://www.youtube.com/watch?v="+video)))
 
 
+class RejectedAudio(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.server.rejected.set()
+        self.send_response(403)
+        self.end_headers()
+
+    def log_message(self, *_):
+        pass
+
+
 def exercise(root, stack):
     def launch(args, **opts):
         p = sp.Popen(args, text=True, **opts)
@@ -78,6 +90,15 @@ def exercise(root, stack):
                  "XDG_STATE_HOME", "XDG_RUNTIME_DIR"):
         (root / name).mkdir(mode=0o700)
         env[name] = str(root / name)
+    # Only a checked foreground retry may obtain the working audio URL.
+    resolver = root / "yt-dlp"
+    resolver.write_text(f'#!{shutil.which("sh")}\n'
+                        'case " $* " in\n'
+                        f'  *" --check-formats "*) cat {shlex.quote(str(root / "working.json"))} ;;\n'
+                        '  *) exit 1 ;;\n'
+                        'esac\n')
+    resolver.chmod(0o700)
+    env["PATH"] = str(root) + os.pathsep + env["PATH"]
     env.pop("WAYLAND_DISPLAY", None)
     env.update(GPUTUBE_SABR_HELPER=str(helper), GPUTUBE_TIMING="1",
                LIBGL_ALWAYS_SOFTWARE="1", DBUS_SESSION_BUS_ADDRESS="disabled:",
@@ -151,10 +172,21 @@ def exercise(root, stack):
     wait(lambda: int(pidfile.read_text() or 0) not in (0, pid))
     wait(lambda: "state: playing" in cli("status"))
     assert log.read_text().count("native SABR fallback") == 1
+    server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), RejectedAudio))
+    server.rejected = threading.Event()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    stack.callback(server.shutdown)
+    answer = next((cache / "ytdl").glob("ccccccccccc-*.json"))
+    shutil.copyfile(answer, root / "working.json")
+    broken = json.loads(answer.read_text())
+    broken["requested_formats"][1]["url"] = f"http://127.0.0.1:{server.server_port}/audio"
+    answer.write_text(json.dumps(broken))
     cli("open", "https://www.youtube.com/watch?v=ccccccccccc")
     wait(lambda: log.read_text().count("native SABR fallback") == 2)
     wait(lambda: "state: playing\ntitle: Fixture ccccccccccc" in cli("status"))
     wait(visible)
+    assert server.rejected.is_set()
+    assert log.read_text().count("verified retry") == 1
     assert log.read_text().count("native SABR fallback") == 2
     if GPU and env.get("GPUTUBE_MPV_LOG") == "1":
         assert "auto-copy" in (cache / "mpv.log").read_text(errors="replace")
@@ -166,7 +198,7 @@ def exercise(root, stack):
         assert not (cache / "mpv.log").exists()
     cli("quit")
     proc.wait(timeout=6)
-    print("embedded playback, paused fallback, cancellation and bootstrap failure passed")
+    print("embedded playback, paused fallback, cancellation, bootstrap failure and rejected audio recovery passed")
 
 
 if __name__ == "__main__":

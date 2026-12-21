@@ -292,9 +292,39 @@ pub(crate) fn login_changed() {
 /// to the active account, route, language and quality.
 pub(crate) fn reject_media(id: &str, format: &str) {
     if super::proxy::is_direct() {
-        super::stream::reject_direct_answer(&file(id, format));
+        let path = file(id, format);
+        super::stream::reject_direct_answer(&path);
+        // Keep the user's dub selection on the direct path. Otherwise let
+        // the next foreground shim verify both tracks before retrying mpv.
+        if super::stream::audio_track_choice(id).is_none() {
+            let _ = std::fs::write(path.with_extension("retry"), []);
+        }
     }
     forget(id);
+}
+
+fn checked_retry(path: &Path, args: &[String]) -> Option<Vec<String>> {
+    if !args.iter().any(|a| a == "--mark-watched") {
+        return None;
+    }
+    let marker = path.with_extension("retry");
+    let age = marker.metadata().ok()?.modified().ok()?.elapsed().ok()?;
+    std::fs::remove_file(marker).ok()?;
+    if age > Duration::from_secs(30) {
+        return None;
+    }
+    let mut checked = vec!["--check-formats".to_owned(), "--socket-timeout".into(), "5".into(), "--retries".into(), "1".into()];
+    checked.extend_from_slice(args);
+    // A small yt-dlp probe can succeed even when mpv's first range for
+    // Opus fails. Prefer a different audio representation on recovery,
+    // preserving the requested video constraints and original fallback.
+    if let Some(i) = checked.iter().position(|a| a == "--format")
+        && let Some(format) = checked.get_mut(i + 1)
+        && format.contains("bestaudio")
+    {
+        *format = format!("{}/{}", format.replace("bestaudio", "bestaudio[ext=m4a]"), format);
+    }
+    Some(checked)
 }
 
 /// Drop the kept answers for a video (every format): the app found their streams unplayable.
@@ -643,6 +673,16 @@ pub fn run_shim() -> ! {
     // Capture once, before the lookup. Never publish a late result in a new namespace.
     let answer_path = ask.as_ref().map(|(id,format)| file(id,format));
     let _turn = answer_path.as_ref().and_then(|path| wait_turn(path, JOIN_BUDGET));
+    if let Some(path) = &answer_path
+        && let Some(checked) = checked_retry(path, &fast)
+        && let Some((0, data)) = captured(&checked, &stderr)
+        && !data.is_empty()
+    {
+        log("verified retry");
+        let data = tune_live(data);
+        keep(path, &data);
+        done(if (&stdout).write_all(&for_mpv(data)).is_ok() { 0 } else { 1 });
+    }
     let mut json = answer_path.as_ref().filter(|p| fresh(p)).and_then(|p| std::fs::read(p).ok());
     if json.is_some() {
         if args.iter().any(|a| a == "--mark-watched") {
@@ -748,6 +788,16 @@ pub fn run_shim() -> ! {
     // Capture once, before the lookup. Never publish a late result in a new namespace.
     let answer_path = ask.as_ref().map(|(id,format)| file(id,format));
     let _turn = answer_path.as_ref().and_then(|path| wait_turn(path, JOIN_BUDGET));
+    if let Some(path) = &answer_path
+        && let Some(checked) = checked_retry(path, &args)
+        && let Ok(out) = tools::ytdlp().args(checked).output()
+        && out.status.success() && !out.stdout.is_empty()
+    {
+        let data = tune_live(out.stdout);
+        keep(path, &data);
+        let ok = std::io::stdout().write_all(&for_mpv(data)).is_ok();
+        std::process::exit(if ok { 0 } else { 1 });
+    }
     let mut json = answer_path.as_ref().filter(|p| fresh(p)).and_then(|p| std::fs::read(p).ok());
     if json.is_none() && std::env::var_os(RELAY_ENV).is_none() {
         if let Some((id, format)) = &ask {
@@ -877,6 +927,24 @@ mod tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn only_a_foreground_retry_checks_formats_and_only_once() {
+        let path = std::env::temp_dir().join(format!("gputube-retry-{}.json", std::process::id()));
+        let marker = path.with_extension("retry");
+        std::fs::write(&marker, []).unwrap();
+        assert!(checked_retry(&path, &args(&["--format", "best"])).is_none());
+        let play = args(&["--mark-watched", "--format", "bestvideo[height<=?720]+bestaudio/best", "--", "url"]);
+        let checked = checked_retry(&path, &play).unwrap();
+        assert!(checked.ends_with(&args(&["--", "url"])));
+        assert!(checked.contains(&"bestvideo[height<=?720]+bestaudio[ext=m4a]/best/bestvideo[height<=?720]+bestaudio/best".to_string()));
+        assert_eq!(checked[0], "--check-formats");
+        assert!(checked_retry(&path, &play).is_none());
+        let file = std::fs::File::create(marker).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        drop(file);
+        assert!(checked_retry(&path, &play).is_none());
     }
 
     #[test]
