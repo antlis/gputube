@@ -99,6 +99,7 @@ impl Mpv {
     pub fn play(
         &mut self,
         options: &[String],
+        format: &str,
         url: &str,
         start: f64,
         speed: f32,
@@ -161,16 +162,22 @@ impl Mpv {
             self.bound = false;
             return Ok(());
         }
-        // A replaced file stops playing only once the new one opens, and looking the new links up
-        // can take a while: stop the old one now so its sound doesn't play over the wait.
-        let _ = self.command(json!(["stop"]));
-        self.command(json!(["set_property", "start", start.to_string()]))?;
-        // mpv keeps "subtitles off" across files, so a CC click would silently hide the
-        // captions of every later video: each new video starts with them on again.
-        let _ = self.command(json!(["set_property", "sub-visibility", true]));
-        self.command(json!(["set_property", "pause", paused]))?;
+        // mpv dispatches different IPC clients independently. A late stop on
+        // another socket can cancel the replacement after loadfile succeeds.
+        let mut socket = self.connect()?;
+        socket.write_all(&replacement_commands(format, url, start, paused)).map_err(|e| e.to_string())?;
         self.live = live;
-        self.command(json!(["loadfile", url, "replace"]))
+        // Keep the connection open for mpv's replies without blocking GPUI.
+        std::thread::spawn(move || {
+            for line in BufReader::new(socket).lines().map_while(Result::ok) {
+                if let Ok(reply) = serde_json::from_str::<Value>(&line)
+                    && reply["request_id"] == LOAD_REQUEST_ID
+                {
+                    break;
+                }
+            }
+        });
+        Ok(())
     }
 
     /// Start mpv inside this process, drawing through `host` (see `embed_wayland.rs`), with the
@@ -256,11 +263,6 @@ impl Mpv {
             }
         }
         pairs
-    }
-
-    /// The yt-dlp format mpv uses for the files it loads from now on (the quality picker).
-    pub fn set_format(&self, format: &str) {
-        let _ = self.command(json!(["set_property", "ytdl-format", format]));
     }
 
     /// Stop playback and exit mpv (logout, or the connect screen coming up).
@@ -558,6 +560,23 @@ static STATE_REQUEST: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(||
     batch
 });
 
+const LOAD_REQUEST_ID: u64 = 1;
+
+fn replacement_commands(format: &str, url: &str, start: f64, paused: bool) -> Vec<u8> {
+    let mut batch = Vec::new();
+    for cmd in [
+        json!(["stop"]),
+        json!(["set_property", "ytdl-format", format]),
+        json!(["set_property", "start", start.to_string()]),
+        json!(["set_property", "sub-visibility", true]),
+        json!(["set_property", "pause", paused]),
+    ] {
+        writeln!(batch, "{}", json!({"command": cmd})).unwrap();
+    }
+    writeln!(batch, "{}", json!({"command": ["loadfile", url, "replace"], "request_id": LOAD_REQUEST_ID})).unwrap();
+    batch
+}
+
 fn state_reply(reader: impl BufRead) -> Option<[Value; PROPERTIES.len()]> {
     let mut replies = std::array::from_fn(|_| Value::Null);
     let mut received = [false; PROPERTIES.len()];
@@ -638,6 +657,23 @@ fn mpv_log() -> Stdio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacement_orders_stop_and_settings_before_one_load() {
+        let url = "test\nfile.mp4";
+        let batch = replacement_commands("best", url, 70.5, true);
+        let commands: Vec<Value> = batch.lines().map(|line| {
+            serde_json::from_str::<Value>(&line.unwrap()).unwrap()["command"].take()
+        }).collect();
+        assert_eq!(commands, vec![
+            json!(["stop"]),
+            json!(["set_property", "ytdl-format", "best"]),
+            json!(["set_property", "start", "70.5"]),
+            json!(["set_property", "sub-visibility", true]),
+            json!(["set_property", "pause", true]),
+            json!(["loadfile", url, "replace"]),
+        ]);
+    }
 
     #[test]
     fn each_poll_requires_one_reply_per_property_in_any_order() {

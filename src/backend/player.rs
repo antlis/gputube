@@ -145,10 +145,8 @@ impl Player {
     pub fn play(&mut self, req: PlayRequest) -> Result<(), String> {
         let m = self.active.get_or_insert_with(|| Mpv::new(self.volume));
         let options = mpv::options_for(req.cfg, req.settings, req.pip, req.live);
-        if m.alive() && m.options() == options.as_slice() {
-            m.set_format(&mpv::format_at(req.settings, req.quality));
-        }
-        m.play(&options, req.url, req.start, req.speed, req.wid, req.host, req.paused, req.live)
+        let format = mpv::format_at(req.settings, req.quality);
+        m.play(&options, &format, req.url, req.start, req.speed, req.wid, req.host, req.paused, req.live)
     }
 
     pub fn stop(&mut self) {
