@@ -422,11 +422,13 @@ impl GpuTube {
                 let (position, paused) = (session.position, session.paused);
                 if matches!(action, Action::Fallback) {
                     self.player.native = None;
-                    self.notice = Some("Native SABR failed. Retrying with direct mpv playback.".into());
                     if yt::timing_on() { yt::timing("native SABR fallback", self.load_requested); }
                 }
                 self.link_start = Some(position);
                 self.dispatch(video.clone(), paused);
+                if matches!(action, Action::Fallback) && self.notice.is_none() {
+                    self.notice = Some("Native SABR unavailable. Trying Direct playback.".into());
+                }
                 true
             }
         }

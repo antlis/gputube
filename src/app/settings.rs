@@ -123,11 +123,21 @@ impl GpuTube {
         self.player.set_ui_settings(&self.settings);
         let reload_source = source_changed && self.casting.is_none() && want == BackendKind::Mpv;
         if (switched || changed || reload_source) && self.current.is_some() {
-            if reload_source && let Some(s) = &self.state {
-                self.link_start = Some(s.position);
-            }
+            let paused = if reload_source {
+                // A manual source change is a fresh attempt. A failed player
+                // has no state and must not restart paused at zero.
+                self.stall_retried = None;
+                self.end_retried = None;
+                let active = self.state.as_ref().filter(|s| s.playing && !s.idle && !s.ended);
+                if let Some(s) = active {
+                    self.link_start = Some(s.position);
+                }
+                active.is_some_and(|s| s.paused)
+            } else {
+                paused
+            };
             let video = self.current.clone().unwrap();
-            self.start(video, paused && !(reload_source && self.loading));
+            self.start(video, paused);
         }
         self.sync_embed();
         cx.notify();
