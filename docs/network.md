@@ -146,6 +146,12 @@ Start the app from a terminal with the timing log on to see what the network doe
 GPUTUBE_TIMING=1 gputube
 ```
 
+- Each `playback attempt` number identifies one load within this app instance.
+  `dispatch` includes window setup and the call into the player. The result uses
+  the same start time and includes the wait for a player state poll. Compare
+  `playing` separately from `paused`, `replaced` and `incomplete`. These numbers
+  cannot tell when a frame reached the screen. Other log lines can include
+  video IDs or URLs, so review logs before sharing.
 - `gputube: network: Bypass(Tls) through http://127.0.0.1:41234`: the route in use and the
   address of the app's proxy (the port changes on every start).
 - `gputube: proxy: can't reach rr3---sn-….googlevideo.com:443: …`: a connection that failed,

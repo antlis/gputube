@@ -8,6 +8,16 @@ const STALL: Duration = Duration::from_secs(10);
 /// after this does an idle state mean the load failed.
 pub(super) const LOAD_GRACE: Duration = Duration::from_secs(3);
 
+/// A state poll can confirm the requested path, but cannot measure frame presentation.
+pub(super) fn load_result(state: Option<&player::State>, url: Option<&str>) -> &'static str {
+    match state {
+        Some(s) if s.playing && !s.idle && Some(s.path.as_str()) == url && s.error.is_none() => {
+            if s.paused { "paused" } else if s.paused_for_cache { "incomplete" } else { "playing" }
+        }
+        _ => "incomplete",
+    }
+}
+
 /// Whether the load of the video at `url` is over: it is playing (or paused after opening) with
 /// a frame, or the player went idle after the load grace (the load failed). A transient idle
 /// while the old file stops before the new one opens is not the end of the load.
@@ -273,6 +283,11 @@ impl GpuTube {
 
     /// Load `video` into the selected playback backend at its resume position.
     pub(crate) fn start(&mut self, video: Video, paused: bool) {
+        if self.loading && yt::timing_on() {
+            yt::timing(&format!("playback attempt={} result=replaced", self.load_attempt), self.load_requested);
+        }
+        self.load_attempt += 1;
+        self.load_requested = Instant::now();
         if self.embed.is_none() {
             self.embed = Embed::new().map(|e| Rc::new(RefCell::new(e)));
             if self.embed.is_none() {
@@ -341,7 +356,13 @@ impl GpuTube {
             host,
             pip: self.pip,
         };
-        if let Err(e) = self.player.play(req) {
+        let result = self.player.play(req);
+        if yt::timing_on() {
+            let backend = self.player.kind();
+            let accepted = result.is_ok();
+            yt::timing(&format!("playback attempt={} backend={backend:?} restart={restarts} accepted={accepted} dispatch", self.load_attempt), self.load_requested);
+        }
+        if let Err(e) = result {
             self.notice = Some(format!("Couldn't start the player: {e}"));
         }
         self.current = Some(video);
@@ -786,6 +807,19 @@ mod tests {
 
     fn buffering() -> player::State {
         player::State { path: "stream".into(), paused_for_cache: true, duration: 60., ..Default::default() }
+    }
+
+    #[test]
+    fn timing_excludes_stale_failed_and_buffering_polls() {
+        let result = |s: player::State| load_result(Some(&s), Some("stream"));
+        let playing = player::State { playing: true, paused_for_cache: false, ..buffering() };
+        assert_eq!(result(playing.clone()), "playing");
+        assert_eq!(result(player::State { paused: true, ..playing.clone() }), "paused");
+        assert_eq!(result(player::State { idle: true, ..playing.clone() }), "incomplete");
+        assert_eq!(result(player::State { error: Some("failed".into()), ..playing.clone() }), "incomplete");
+        assert_eq!(result(player::State { path: "old".into(), ..playing }), "incomplete");
+        assert_eq!(result(buffering()), "incomplete");
+        assert_eq!(load_result(None, None), "incomplete");
     }
 
     #[test]

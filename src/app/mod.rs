@@ -302,6 +302,8 @@ pub(crate) struct GpuTube {
     pub(crate) loading: bool,
     /// When the current video was handed to mpv (for `GPUTUBE_TIMING`).
     pub(crate) load_started: Instant,
+    pub(crate) load_attempt: u64,
+    pub(crate) load_requested: Instant,
     /// Since when the playing video hasn't moved, and from where (see `watch_stall`).
     pub(crate) stall: Option<(Instant, f64)>,
     /// The video reloaded for not moving, and whether that was said to have failed too.
@@ -588,6 +590,8 @@ impl GpuTube {
             fullscreen: false,
             loading: false,
             load_started: Instant::now(),
+            load_attempt: 0,
+            load_requested: Instant::now(),
             stall: None,
             stall_retried: None,
             end_retried: None,
@@ -835,7 +839,10 @@ impl GpuTube {
             cx.notify();
         }
         if was_loading && !self.loading {
-            yt::timing("video start", self.load_started);
+            if yt::timing_on() {
+                let result = playback::load_result(state.as_ref(), url.as_deref());
+                yt::timing(&format!("playback attempt={} result={result}", self.load_attempt), self.load_requested);
+            }
             // mpv kept its old frame while the new video loaded; now show the new one.
             self.hide_while_loading = false;
         }
