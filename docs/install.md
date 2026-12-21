@@ -5,26 +5,15 @@ Ways to get the app, what each one needs, and where it keeps its files.
 Built for Linux, on X11 and on Wayland (see *Wayland* below), and for Windows x86_64 (see *Windows*
 below); macOS is not supported (see [TODO](roadmap.md)). The Windows installer and portable zip
 carry everything they need; the AppImage carries libmpv and expects `yt-dlp`/`deno` on `PATH` when
-you need the features that use them; the plain Linux release archive expects `mpv`, `yt-dlp` and
-`deno` on `PATH`, plus GTK 3 and WebKitGTK 4.1 libraries (`libgtk-3-0`, `libwebkit2gtk-4.1-0` on
-Debian/Ubuntu), because the release archive is built with the optional Shaka/SABR feature. Linux
-builds without that feature (plain `cargo build`, Nix's default package and the AppImage) do not
-link GTK or WebKitGTK. The app solves YouTube's stream JavaScript challenges with its built-in
+you need the features that use them; the plain Linux release archive expects `mpv` and `yt-dlp`
+on your `PATH`. The app solves YouTube's stream JavaScript challenges with its built-in
 QuickJS engine (Deno or Node is used automatically when installed, for speed); `deno` is also
 yt-dlp's JavaScript runtime. At startup the app checks for these programs and shows a banner if one
 is missing (`deno` is optional).
 
-The experimental Shaka/SABR backend (Settings → Player → Player backend) is an optional Cargo
-feature called `shaka`; it is not compiled into plain `cargo build`/`cargo run` or the AppImage.
-Build both backends with `cargo build --release --features shaka` (or `cargo build --features shaka`
-for debug; Nix: `nix build .#gputube-shaka`). The Linux release archive and Windows release builds
-already include it. On Linux a Shaka-enabled build additionally needs the GStreamer codecs
-(`gstreamer1.0-plugins-base`, `-good`, `-bad`, `gstreamer1.0-libav` on Debian/Ubuntu; the Nix
-`gputube-shaka` package and dev shell include them) and embeds on X11, so under a Wayland session
-the app starts on X11/XWayland when that backend is selected. On Windows it uses WebView2 (the
-WebView2 Runtime, already present on Windows 11 and current Edge installations). mpv remains the
-default. When a build lacks the feature, Settings → Player shows the available backends and the
-command to rebuild with it.
+All builds use mpv. The optional [native SABR source](../tools/sabr-probe/README.md)
+requires a separate helper and a build with `--features native-sabr`.
+The standard packages use Direct playback.
 
 ## Wayland
 
@@ -57,13 +46,10 @@ newer: Ubuntu 22.04+, Debian 12+, Fedora, Arch). Unpack it and run `gputube`; th
 - the tools above: `mpv`, `yt-dlp`, and optionally `deno` (the app has built-in QuickJS for its
   stream challenges; `deno` is yt-dlp's runtime)
 - libraries the binary links against, which most desktops already have: xkbcommon (and its X11
-  part, `libxkbcommon-x11`) and xcb, GTK 3 (`libgtk-3-0`) and WebKitGTK 4.1
-  (`libwebkit2gtk-4.1-0`); it also loads the Vulkan loader and Wayland client library
+  part, `libxkbcommon-x11`) and xcb. It also loads the Vulkan loader and Wayland client library
   at run time, so install those and a Vulkan driver for your GPU (Mesa's, or
   `mesa-vulkan-drivers`); under Wayland also EGL (`libglvnd` / `libegl1`) and `libmpv` (the
   `mpv` package has it, or `libmpv2` on Debian)
-- for the experimental Shaka/SABR backend only: the GStreamer plugins listed above (and X11 or
-  XWayland; the release archive includes Shaka, while a plain source build needs `--features shaka`)
 
 Check the download with the `.sha256` file next to it (`sha256sum -c`).
 
@@ -90,49 +76,34 @@ changes and “Play in separate window” should all still work.
 
 ## AppImage
 
-Releases have two AppImages (each with a `.sha256` and `.zsync`), one file each that runs on most
-Linux distros, with no unpacking. Make the one you want executable and run it:
+Download `gputube-X.Y.Z-x86_64.AppImage` from the release along with its
+`.sha256` checksum. A `.zsync` file is available for updates. Replace X.Y.Z
+with the release version.
 
 ```sh
-chmod +x gputube-*-x86_64.AppImage
-./gputube-X.Y.Z-x86_64.AppImage        # mpv only
-./gputube-shaka-X.Y.Z-x86_64.AppImage  # mpv or Shaka/SABR
+sha256sum -c gputube-X.Y.Z-x86_64.AppImage.sha256
+chmod +x gputube-X.Y.Z-x86_64.AppImage
+./gputube-X.Y.Z-x86_64.AppImage
 ```
 
-- `gputube-X.Y.Z-x86_64.AppImage` is built without the `shaka` feature: it does not bundle GTK,
-  WebKitGTK or GStreamer and cannot switch to the Shaka/SABR backend. Settings → Player explains
-  this and gives the `cargo build --release --features shaka` rebuild command.
-- `gputube-shaka-X.Y.Z-x86_64.AppImage` is built with the `shaka` feature and can select either
-  backend. It does not bundle WebKitGTK/GTK/GStreamer: on Linux it needs the system's WebKitGTK
-  4.1, GTK 3 and GStreamer codecs (`libgtk-3-0`, `libwebkit2gtk-4.1-0`, `gstreamer1.0-plugins-base`,
-  `-good`, `-bad`, `gstreamer1.0-libav` on Debian/Ubuntu) and X11/XWayland, just like a
-  Shaka-enabled source build. On a host without those packages it will not start.
+The AppImage bundles a minimal libmpv, FFmpeg libraries and the SponsorBlock
+script with its GPL-3.0 license. SponsorBlock uses `curl` from your PATH.
+Install `yt-dlp` for fallback playback, captions, comments, downloads and
+account sign-in. Deno is optional.
 
-Both carry a minimal `libmpv` built from source (with its FFmpeg libraries) as the player, so
-nothing else has to be installed for mpv playback. Both also bundle SponsorBlock's
-`sponsorblock_minimal.lua` mpv script (GPL-3.0; the license is installed beside it), which calls
-`curl` from your `PATH` to reach the SponsorBlock API. They do **not** bundle `yt-dlp` or `deno`;
-ordinary videos still play through the app's direct InnerTube lookup (its stream JavaScript
-challenges are solved by built-in QuickJS), and captions, comments, downloads, account sign-in and
-fallback lookups use `yt-dlp` (and optionally `deno`, which yt-dlp uses as its JavaScript runtime)
-from your `PATH` when they are installed. What neither carries: `libxkbcommon` and
-`libxkbcommon-x11` (any desktop with X11 has them), EGL/OpenGL (`libegl1`, `libgl1`), the Vulkan
-loader and a GPU driver, and glibc, so they need glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+,
-Fedora, current Arch). This keeps them
-small; install `yt-dlp` (and `deno`) to enable the features that need them. On distros without
-FUSE 2, run them with `--appimage-extract-and-run`. Not on NixOS: use the flake.
+You need glibc 2.35 or later, libxkbcommon and its X11 library, EGL/OpenGL,
+the Vulkan loader and a GPU driver. Without FUSE 2, run the AppImage with
+`--appimage-extract-and-run`. On NixOS use the flake.
 
 ## NixOS
 
 To install it with Nix, the repository is a flake. Its package (`package.nix`) puts mpv, yt-dlp
 and deno on the app's `PATH` and installs the desktop entry and icon; they come from a pinned
-nixpkgs-unstable. The default `gputube` package is mpv-only; `gputube-shaka` enables the optional
-Shaka/SABR backend and includes the WebKitGTK/GStreamer dependencies:
+nixpkgs-unstable.
 
 ```sh
-nix profile install github:antlis/gputube                              # into your profile (mpv only)
-nix profile install github:antlis/gputube#gputube-shaka               # with Shaka/SABR
-nix run github:antlis/gputube#gputube-shaka                           # or just try it
+nix profile install github:antlis/gputube
+nix run github:antlis/gputube
 ```
 
 In a flake-based NixOS / home-manager config, add it as an input and the package to
@@ -141,7 +112,7 @@ In a flake-based NixOS / home-manager config, add it as an input and the package
 ```nix
 inputs.gputube.url = "github:antlis/gputube";
 # …
-home.packages = [ inputs.gputube.packages.${pkgs.system}.gputube-shaka ]; # or .default for mpv only
+home.packages = [ inputs.gputube.packages.${pkgs.system}.default ];
 ```
 
 Without flakes, `nix-build` (or `nix-env -f . -i`) builds the same package through `default.nix`.
@@ -190,8 +161,7 @@ What to know:
 For development, `shell.nix` provides the same tools:
 
 ```sh
-nix-shell --run 'cargo build --release'                  # mpv only
-nix-shell --run 'cargo build --release --features shaka' # both backends
+nix-shell --run 'cargo build --release'
 ./run          # launcher: caches the nix-shell environment, so starts take <1 s
 ```
 

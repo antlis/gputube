@@ -27,11 +27,12 @@ Wayland host and media keys, so the rest of the app is shared.
 | `backend/yt.rs` | Lists: the subscriptions feed, playlists, recommendations, search, channel tabs and the subscribed-channels list come from `account.rs` (InnerTube) page by page, with `yt-dlp --flat-playlist -j` as the fallback, streamed line by line. Also downloads. History comes from `account.rs`, with `:ythistory` as the fallback. |
 | `backend/account.rs` | Account actions and the watch history (with Shorts and each entry's day, which yt-dlp's `:ythistory` lacks) through YouTube's internal InnerTube API, authenticated like the web app: browser cookies plus a `SAPISIDHASH` header. Cookies stay in memory. |
 | `backend/auth.rs` | The login source (`auth.json`): browser or cookies file. Browser login exports the cookies with yt-dlp and remembers the keyring suffix that worked (e.g. `brave+gnomekeyring`). |
-| `backend/player.rs` | The playback backend facade the app talks to (`State`, backend choice, poller). `backend/mpv.rs` is one long-lived mpv process, controlled over its JSON IPC socket; builds mpv options from settings and restarts mpv only when options change. `backend/shaka.rs` is the experimental Shaka/SABR backend: a local HTTP server for the webview page, a same-origin proxy for YouTube/googlevideo requests (routed through Settings → Network) and local media, and the webview IPC bridge. |
+| `backend/player.rs` | mpv playback state, controls and polling. `backend/mpv.rs` handles libmpv, external mpv and JSON IPC. |
+| `backend/native_sabr.rs` | Optional per-load helper session, local track URLs and fallback to direct mpv playback. |
 | `backend/store.rs` | `config.toml`, `settings.json`, watch history with resume positions, seen videos, groups, cached lists. |
 | `backend/import.rs` | Imports FreeTube `.db`, YouTube Takeout CSV/JSON/OPML and NewPipe JSON into the local subscriptions, playlists and history; previews and merges without replacing existing data or duplicating entries. |
 | `backend/thumbs.rs` | Downloads and caches thumbnails and avatars (and the storyboard sheets). |
-| `backend/storyboard.rs` | The seek bar's preview pictures: reads YouTube's storyboards (sheets of small frames) from the lookup the yt-dlp shim kept, says which frame shows a moment, and turns downloaded sheets into raw pixels (`cache/sb-raw/`). mpv's own controls (`controls.lua`, via `overlay-add` and the `user-data/gputube/storyboard` property) and the Shaka page's hover bar draw them above the seek bar; the bar under the video draws them in GPUI instead. |
+| `backend/storyboard.rs` | The seek bar's preview pictures: reads YouTube's storyboards (sheets of small frames) from the lookup the yt-dlp shim kept, says which frame shows a moment, and turns downloaded sheets into raw pixels (`cache/sb-raw/`). mpv's own controls (`controls.lua`, via `overlay-add` and the `user-data/gputube/storyboard` property) draw them above the seek bar; the bar under the video draws them in GPUI instead. |
 | `backend/proxy.rs` | The local proxy behind Settings → Network: Bypass (the TLS ClientHello split into two records and/or two TCP segments, inside the server name) or an upstream SOCKS5/HTTP proxy; local addresses direct. mpv's stream links come to it as http:// and it makes the TLS connection (OpenSSL). |
 | `backend/prefetch.rs` | Looks videos up before they are played and keeps the answers; mpv's (and the app's own) yt-dlp calls go through this program, which answers from them or runs yt-dlp, by a Python helper that stays running when it can. Unix by design (file descriptors, locks). |
 | `backend/stream.rs` | Direct playback lookup through YouTube's InnerTube player API (visionOS client): turns an ordinary video's adaptive formats, storyboards and chapters into a yt-dlp-shaped answer for mpv's ytdl_hook, avoiding yt-dlp startup. Anything unusual falls back to yt-dlp. |
@@ -69,20 +70,17 @@ the hint keys then run the same handlers. The tables of toggles and shortcuts ar
 ## Playing a video
 
 1. `play` / `start` (`app/playback.rs`) hand the URL, quality and settings to the facade in
-   `backend/player.rs`. With the default mpv backend (`backend/mpv.rs`) it keeps one long-lived
-   mpv, restarts it only when its options change, and controls it over mpv's JSON IPC socket.
-   With Settings → Player → Player backend set to Shaka/SABR (`backend/shaka.rs`), it loads the
-   page built from `src/backend/shaka/web/` in a webview (`platform/webview.rs`) and drives
-   Shaka Player over the page's IPC bridge; both fill the same `player::State` the UI reads.
+   `backend/player.rs`. The app reuses mpv when its options allow it. With the optional
+   native SABR source, a separate helper supplies two local tracks to mpv.
+   Both sources use the same JSON IPC socket and `player::State`.
 2. mpv draws into an X11 child window (`platform/embed.rs`) that the app keeps over the player area.
    Under Wayland there is no such window: the app runs mpv as a library inside its own process
    (`platform/libmpv.rs`) and draws into a subsurface of its window (`platform/embed_wayland.rs`, see
    *Video under Wayland*).
-3. mpv finds the streams by running yt-dlp. It is pointed at this program instead (see below).
+3. For Direct playback mpv finds the streams by running yt-dlp. It is pointed at this program instead (see below).
 4. The app polls the backend for position, pause, chapters and so on. The hover bar over the video
-   is a Lua script (`controls.lua`) inside mpv or the Shaka page's DOM controls; both send the
-   same app actions (previous/next, speed, subtitles, PiP, fullscreen, right-click menu) through
-   their backend's action field, and the app's own buttons under the video are the fallback when
+   is a Lua script (`controls.lua`) inside mpv. It sends app actions (previous/next, speed, subtitles, PiP, fullscreen, right-click menu) through
+   mpv's action field, and the app's own buttons under the video are the fallback when
    hover controls are off.
 
 ### The yt-dlp shim
@@ -133,7 +131,6 @@ Everything operating-system-specific is in `platform/`:
 | Module | What it does | Linux / Windows |
 | --- | --- | --- |
 | `embed.rs` | the surface mpv draws into | X11 child window / Wayland subsurface; on Windows mpv has its own window |
-| `webview.rs` | the Shaka backend's webview | WebKitGTK through `wry` on a dedicated GTK thread, bound to the X11 video window / WebView2 through `wry` in the player popup (Windows) |
 | `embed_wayland.rs`, `libmpv.rs` | the video under Wayland: a `wl_subsurface`, EGL, and mpv as a library | Linux only |
 | `mpris.rs` | media keys, the desktop's player widget | D-Bus; stubbed on Windows |
 | `ipc.rs` | mpv's control, stale-socket cleanup, passing file descriptors | Unix sockets / a named pipe |

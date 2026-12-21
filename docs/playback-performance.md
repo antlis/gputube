@@ -5,8 +5,7 @@ Optimize click-to-visible-frame and seek-to-visible-frame at the requested quali
 Also measure sustained playback. A lower resolution, extra stalls or a silent fallback
 can make a startup number look better while making the experience worse.
 
-Keep GPUI, the existing mpv default, Shaka as an optional comparison and yt-dlp as
-the safety net. Add native SABR as an optional mpv **source**. Keep the existing
+Keep GPUI and mpv with yt-dlp as the safety net. Native SABR is an optional mpv **source**. Keep the existing
 renderer, player controls and state machine. See the [feasibility study](research/native-sabr.md)
 for the synthetic DASH test and the pinned Rust candidate.
 
@@ -26,8 +25,7 @@ for the synthetic DASH test and the pinned Rust candidate.
 - [Native SABR](../tools/sabr-probe/README.md) uses a separate process to isolate
   QuickJS. mpv opens a two-track EDL over loopback. Indexed test media passes
   forward and backward seeks. The X11 app tests cover visible frames, paused
-  fallback, load replacement and early failure. The default, Shaka, native and
-  combined test builds pass on Linux.
+  fallback, load replacement and early failure. The default and native SABR test builds pass on Linux.
 - Public YouTube probes failed during bootstrap. The real-video X11 check
   succeeded through Direct, including after native timeout. Adaptive quality,
   real SABR seeks and sustained playback remain blocked on reliable media
@@ -167,7 +165,7 @@ This work can begin after stage 0 independently of direct-path tuning.
   drops and recovery, codec changes, repeated initialization, timestamp overlap,
   manual caps and dubbed audio. Keep live and DVR on existing paths until separately
   verified. Evaluate session warming and segment prefetch under stage 2 budgets.
-- [ ] Run default, Shaka-only, native-only and combined feature builds. Test Linux
+- [ ] Run default and native SABR builds. Test Linux
   X11 and Wayland, Windows external mpv, proxy changes, signed-in and anonymous
   playback, local files, playlists, PiP and packaging. Mark untested platforms
   explicitly. Compare all sources under stage 0 conditions. Leave native SABR

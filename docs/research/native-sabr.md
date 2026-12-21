@@ -97,6 +97,6 @@ once at the current position. Keep live, DVR and automatic format switching out
 of the initial experiment.
 
 Before changing defaults, compare the same videos, codecs, resolution and hardware
-decode settings across direct mpv, native SABR and Shaka. Measure first frame,
+decode settings across direct mpv and native SABR. Measure first frame,
 uncached seek latency, dropped frames, CPU, total process-tree memory and bytes
 transferred. There is no performance conclusion from the headless test.
