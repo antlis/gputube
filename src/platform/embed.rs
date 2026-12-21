@@ -35,16 +35,19 @@ use windows_sys::Win32::{
 pub struct X11Video {
     conn: RustConnection,
     child: u32,
+    /// Mapped once and kept mapped: hiding clips the window to nothing, so a freshly started
+    /// player still sees a mapped window to draw into.
     mapped: bool,
     /// What `set_visible` last asked for; the window is shown only if it also has room.
     wanted: bool,
     /// The video area is too small to show anything (the player pane was dragged away).
     collapsed: bool,
     rect: (i32, i32, u32, u32),
+    /// A rectangle (child pixels) cut out of the video's bounding shape so the app's
+    /// menu can be drawn over the playing video.
+    hole: Option<(u32, u32, u32, u32)>,
     /// Pointer and keys pass through to the app; the Shaka page is driven by the app's pointer layer.
     input_transparent: bool,
-    /// An input shape has been set (and has to follow resizes).
-    shaped: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -75,7 +78,7 @@ impl X11Video {
         .map_err(|e| eprintln!("gputube: creating video window failed: {e}"))
         .ok()?;
         // collapsed=true: the real size arrives with the first place(); don't show a 16x9 stub.
-        Some(Self { conn, child, mapped: false, wanted: false, collapsed: true, rect: (0, 0, 16, 9), input_transparent: false, shaped: false })
+        Some(Self { conn, child, mapped: false, wanted: false, collapsed: true, rect: (0, 0, 16, 9), hole: None, input_transparent: false })
     }
 
     fn id(&self) -> u32 {
@@ -85,39 +88,44 @@ impl X11Video {
     /// Position in device pixels relative to gputube's window.
     fn place(&mut self, x: i32, y: i32, w: u32, h: u32) {
         let collapsed = w < 40 || h < 40;
+        let mut changed = false;
         // Size and position first, so the window is never shown at its 16x9 stub.
         if !collapsed && self.rect != (x, y, w, h) {
             self.rect = (x, y, w, h);
             let aux = ConfigureWindowAux::new().x(x).y(y).width(w).height(h);
             let _ = self.conn.configure_window(self.child, &aux);
             let _ = self.conn.flush();
+            changed = true;
         }
         if collapsed != self.collapsed {
             self.collapsed = collapsed;
-            self.apply();
+            changed = true;
         }
-        if self.shaped {
-            self.apply_input_shape();
+        if changed {
+            self.apply();
         }
     }
 
     fn set_input_transparent(&mut self, on: bool) {
         self.input_transparent = on;
-        self.shaped = true;
         self.apply_input_shape();
     }
 
-    fn apply_input_shape(&mut self) {
-        let rects = if self.input_transparent {
-            Vec::new()
-        } else {
+    fn input_rects(&self) -> Vec<Rectangle> {
+        if !self.input_transparent && self.wanted && !self.collapsed {
             vec![Rectangle {
                 x: 0,
                 y: 0,
                 width: self.rect.2.min(u16::MAX as u32) as u16,
                 height: self.rect.3.min(u16::MAX as u32) as u16,
             }]
-        };
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn apply_input_shape(&mut self) {
+        let rects = self.input_rects();
         let _ = self.conn.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, self.child, 0, 0, &rects);
         let _ = self.conn.flush();
     }
@@ -127,18 +135,72 @@ impl X11Video {
         (self.rect.0, self.rect.1)
     }
 
+    fn can_overlay(&self) -> bool {
+        true
+    }
+
+    fn bounds(&self) -> (i32, i32, u32, u32) {
+        self.rect
+    }
+
     fn set_visible(&mut self, visible: bool) {
         self.wanted = visible;
         self.apply();
     }
 
+    fn set_hole(&mut self, hole: Option<(i32, i32, u32, u32)>) {
+        let local = hole.and_then(|(x, y, w, h)| {
+            let x0 = (x - self.rect.0).clamp(0, self.rect.2 as i32);
+            let y0 = (y - self.rect.1).clamp(0, self.rect.3 as i32);
+            let x1 = (x + w as i32 - self.rect.0).clamp(0, self.rect.2 as i32);
+            let y1 = (y + h as i32 - self.rect.1).clamp(0, self.rect.3 as i32);
+            (x1 > x0 && y1 > y0).then_some((x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32))
+        });
+        if self.hole != local {
+            self.hole = local;
+            self.apply();
+        }
+    }
+
     fn apply(&mut self) {
         let show = self.wanted && !self.collapsed;
-        if self.mapped == show {
-            return;
+        // Hide by clipping the bounding shape to nothing instead of unmapping: mpv keeps drawing
+        // into a mapped window, so the first frame is there when the window is shown again.
+        let full = Rectangle {
+            x: 0,
+            y: 0,
+            width: self.rect.2.min(u16::MAX as u32) as u16,
+            height: self.rect.3.min(u16::MAX as u32) as u16,
+        };
+        let rects = if !show {
+            Vec::new()
+        } else if let Some((x, y, w, h)) = self.hole {
+            let (x1, y1) = (x.min(self.rect.2) as u16, y.min(self.rect.3) as u16);
+            let (x2, y2) = ((x + w).min(self.rect.2) as u16, (y + h).min(self.rect.3) as u16);
+            let mut out = Vec::new();
+            if y1 > 0 {
+                out.push(Rectangle { x: 0, y: 0, width: full.width, height: y1 });
+            }
+            if y2 < full.height {
+                out.push(Rectangle { x: 0, y: y2 as i16, width: full.width, height: full.height - y2 });
+            }
+            if x1 > 0 {
+                out.push(Rectangle { x: 0, y: y1 as i16, width: x1, height: y2 - y1 });
+            }
+            if x2 < full.width {
+                out.push(Rectangle { x: x2 as i16, y: y1 as i16, width: full.width - x2, height: y2 - y1 });
+            }
+            out
+        } else {
+            vec![full]
+        };
+        let _ = self.conn.shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::UNSORTED, self.child, 0, 0, &rects);
+        let input = self.input_rects();
+        let _ = self.conn.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, self.child, 0, 0, &input);
+        if !self.mapped {
+            self.mapped = true;
+            let _ = self.conn.map_window(self.child);
         }
-        self.mapped = show;
-        let _ = if show { self.conn.map_window(self.child) } else { self.conn.unmap_window(self.child) };
         let _ = self.conn.flush();
     }
 }
@@ -479,6 +541,10 @@ impl Win32Video {
     fn origin(&self) -> (i32, i32) {
         (self.rect.0, self.rect.1)
     }
+
+    fn bounds(&self) -> (i32, i32, u32, u32) {
+        self.rect
+    }
 }
 
 #[cfg(windows)]
@@ -642,6 +708,48 @@ impl Embed {
         }
     }
 
+    /// Cut `hole` (window device pixels) out of the video window so menus can draw over it.
+    pub fn set_hole(&mut self, hole: Option<(i32, i32, u32, u32)>) {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::X11(v) => v.set_hole(hole),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(_) => {}
+            #[cfg(windows)]
+            Self::Win32(_) => {}
+            #[cfg(not(any(target_os = "linux", windows)))]
+            Self::OwnWindow => {}
+        }
+    }
+
+    /// Whether the video window sits above the app's surface and needs a shape hole for menus.
+    pub fn can_overlay(&self) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::X11(v) => v.can_overlay(),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(_) => false,
+            #[cfg(windows)]
+            Self::Win32(_) => false,
+            #[cfg(not(any(target_os = "linux", windows)))]
+            Self::OwnWindow => false,
+        }
+    }
+
+    /// The video window's bounds in window device pixels.
+    pub fn bounds(&self) -> (i32, i32, u32, u32) {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::X11(v) => v.bounds(),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(v) => v.bounds(),
+            #[cfg(windows)]
+            Self::Win32(v) => v.bounds(),
+            #[cfg(not(any(target_os = "linux", windows)))]
+            Self::OwnWindow => (0, 0, 0, 0),
+        }
+    }
+
     pub fn set_visible(&mut self, visible: bool) {
         match self {
             #[cfg(target_os = "linux")]
@@ -652,6 +760,18 @@ impl Embed {
             Self::Win32(v) => v.set_visible(visible),
             #[cfg(not(any(target_os = "linux", windows)))]
             Self::OwnWindow => {}
+        }
+    }
+
+    /// Whether hiding keeps the window mapped so a freshly started player can draw into it.
+    pub fn hides_mapped(&self) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::X11(_) | Self::Wayland(_) => true,
+            #[cfg(windows)]
+            Self::Win32(_) => false,
+            #[cfg(not(any(target_os = "linux", windows)))]
+            Self::OwnWindow => false,
         }
     }
 

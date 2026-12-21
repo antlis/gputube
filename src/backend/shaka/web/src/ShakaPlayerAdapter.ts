@@ -1,7 +1,6 @@
 import shaka from 'shaka-player';
 
 import { createSegmentCacheKeyFromMetadata, getUniqueFormatId, type CacheManager, type RequestMetadataManager } from 'googlevideo/utils';
-
 import type { SabrFormat } from 'googlevideo/shared-types';
 
 import {
@@ -14,6 +13,11 @@ import {
 } from 'googlevideo/sabr-streaming-adapter';
 
 import { asMap, checkExtension, createRecoverableError, getInjectedProxyFunction, headersToGenericObject, makeResponse, viaProxy } from './helpers.js';
+
+function debug(...args: unknown[]) {
+  const f = (globalThis as any).__gtLog;
+  if (f) f(...args);
+}
 
 interface ShakaResponseArgs {
   uri: string;
@@ -193,6 +197,7 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
         const protection = requestMetadata.streamInfo?.streamProtectionStatus?.status;
         const detail = sabrError ? `SABR error ${sabrError.type ?? '?'}/${sabrError.code ?? '?'}`
           : protection ? `stream protection status ${protection}` : 'server error';
+        debug('sabr stream error', detail, JSON.stringify({ itag: requestMetadata.format?.itag, xtags: requestMetadata.format?.xtags, isInit: requestMetadata.isInit, error: requestMetadata.error, streamInfoKeys: requestMetadata.streamInfo ? Object.keys(requestMetadata.streamInfo) : [] }));
         throw createRecoverableError(`Server streaming error (${detail})`, requestMetadata);
       }
     };
@@ -222,6 +227,7 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
         }
 
         if (shouldReturnEmptyResponse()) {
+          debug('sabr empty response', JSON.stringify({ itag: requestMetadata.format?.itag, xtags: requestMetadata.format?.xtags, isInit: requestMetadata.isInit, streamInfo: requestMetadata.streamInfo }));
           return this.createShakaResponse({ uri, request, requestType, response, arrayBuffer: undefined });
         }
 
@@ -400,15 +406,32 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
   } {
     this.checkPlayerStatus();
 
-    const activeVariant = this.player.getVariantTracks().find((track) =>
-      getUniqueFormatId(activeFormat) === (activeFormat.width ? track.originalVideoId : track.originalAudioId)
+    // youtubei.js names audio representations `<itag>-<audio track>-drc-vb`; googlevideo's
+    // getUniqueFormatId omits `vb`, so Voice Boost collided with the normal track and audio
+    // switches sent the wrong xtags (sabr.malformed_config).
+    const uid = (f: SabrFormat): string => {
+      if (f.width) return String(f.itag);
+      const parts = [ String(f.itag) ];
+      if (f.audioTrackId) parts.push(f.audioTrackId);
+      if (f.isDrc) parts.push('drc');
+      if (f.isVb) parts.push('vb');
+      return parts.join('-');
+    };
+
+    const formatMap = new Map(sabrFormats.map((format) => [ uid(format), format ]));
+    const variants = this.player.getVariantTracks();
+    // Video formats match every audio variant, so prefer Shaka's active variant or an audio
+    // switch would keep sending the previously selected audio format to the SABR server.
+    const activeVariant = variants.find((track) => track.active) ?? variants.find((track) =>
+      uid(activeFormat) === (activeFormat.width ? track.originalVideoId : track.originalAudioId)
     );
 
     if (!activeVariant) {
-      return { videoFormat: undefined, audioFormat: undefined };
+      const fallback = formatMap.get(uid(activeFormat)) ?? activeFormat;
+      return activeFormat.width
+        ? { videoFormat: fallback, audioFormat: sabrFormats.find((format) => !format.width) }
+        : { videoFormat: sabrFormats.find((format) => !!format.width), audioFormat: fallback };
     }
-
-    const formatMap = new Map(sabrFormats.map((format) => [ getUniqueFormatId(format), format ]));
 
     return {
       videoFormat: activeVariant.originalVideoId ? formatMap.get(activeVariant.originalVideoId) : undefined,
@@ -512,6 +535,12 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
         networkingEngine.unregisterRequestFilter(this.requestFilter);
         networkingEngine.unregisterResponseFilter(this.responseFilter);
       }
+
+      // Live playback loads YouTube's manifest without the SABR adapter; give the networking
+      // engine back Shaka's default HTTP handler instead of leaving our disposed one.
+      const priority = shaka.net.NetworkingEngine.PluginPriority.PREFERRED;
+      shaka.net.NetworkingEngine.registerScheme('http', shaka.net.HttpFetchPlugin.parse, priority, true);
+      shaka.net.NetworkingEngine.registerScheme('https', shaka.net.HttpFetchPlugin.parse, priority, true);
 
       this.player = null;
     }

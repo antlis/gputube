@@ -232,6 +232,23 @@ impl GpuTube {
                         icon_button("video-refresh", "refresh", "Reload the video at the same position", ready)
                             .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.refresh_video(cx)))
                     })
+                            .when(
+                                !self.hover_controls()
+                                    || self.settings.audio_only
+                                    || self.picked_quality() == Some(0)
+                                    || self.pip
+                                    || self.casting.is_some(),
+                                |d| {
+                                    d.child(
+                                        icon_button("player-settings", "settings", "Player settings", true).on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
+                                                this.open_player_menu_at(ev.position, window, cx);
+                                            }),
+                                        ),
+                                    )
+                                },
+                            )
                             .when(self.settings.history_buttons, |d| {
                                 let (back, next) = self.nav_targets();
                                 let idle = self.casting.is_none();

@@ -1,6 +1,11 @@
 use super::*;
 
 impl GpuTube {
+    /// Static text that can be dragged over and copied with Ctrl+C.
+    fn selectable(&self, key: impl Into<String>, text: impl Into<String>, cx: &mut Context<Self>) -> gpui::Div {
+        textsel::text(key.into(), text.into(), Vec::new(), Vec::new(), self.text_sel.as_ref(), |_, _| {}, cx).cursor_text()
+    }
+
     /// Which SponsorBlock categories to skip (multi-select).
     pub(crate) fn segment_chips(&self, cx: &mut Context<Self>) -> gpui::Div {
         div()
@@ -9,7 +14,7 @@ impl GpuTube {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_xs().text_color(themed(MUTED)).child("Skip these segments:"))
+            .child(div().text_xs().text_color(themed(MUTED)).child(self.selectable("settings-segments", "Skip these segments:", cx)))
             .child(div().flex().flex_wrap().gap_1().children(SEGMENTS.iter().enumerate().map(|(i, &(label, name))| {
                 let on = self.settings.skip_segments.iter().any(|s| s == name);
                 div()
@@ -50,7 +55,7 @@ impl GpuTube {
             .py_3()
             .flex()
             .items_center()
-            .child(div().flex_1().text_sm().text_color(themed(TEXT)).child(label))
+            .child(div().flex_1().text_sm().text_color(themed(TEXT)).child(self.selectable(format!("settings-choice-{label}"), label, cx)))
             .children(options.into_iter().enumerate().map(|(i, (text, on))| {
                 div()
                     .id((label, i))
@@ -85,11 +90,20 @@ impl GpuTube {
             self.choice_row("Connection", CONNECTIONS.iter().map(|(l, v)| (l.to_string(), *v == conn)).collect(), |s, i| s.connection = CONNECTIONS[i].1.into(), cx)
                 .into_any_element(),
         );
-        let hint = |text: &'static str| div().px_4().pb_2().text_xs().text_color(themed(MUTED)).child(text).into_any_element();
+        let hint = |text: &'static str, cx: &mut Context<Self>| {
+            div()
+                .px_4()
+                .pb_2()
+                .text_xs()
+                .text_color(themed(MUTED))
+                .child(self.selectable(format!("settings-network-hint-{:x}", text.len()), text, cx))
+                .into_any_element()
+        };
         match conn.as_str() {
             "bypass" => {
                 rows.push(hint(
                     "For where YouTube is slowed down or filtered (Russia, for one): the first packet of each connection goes out split, so the filter doesn't see it's YouTube. Nothing to install; no other server involved. Doesn't help where YouTube's addresses are blocked outright: use a proxy then. If videos stay slow, try another method.",
+                    cx,
                 ));
                 let method = self.settings.bypass_method.clone();
                 rows.push(
@@ -100,6 +114,7 @@ impl GpuTube {
             "proxy" => {
                 rows.push(hint(
                     "Everything goes through a proxy running on your computer or elsewhere: Tor, ByeDPI, a V2Ray/Xray/sing-box or VPN client's local port, a server of your own. The program itself has to be running.",
+                    cx,
                 ));
                 let current = self.settings.proxy.trim().to_string();
                 rows.push(
@@ -121,7 +136,7 @@ impl GpuTube {
                     .items_center()
                     .gap_3()
                     .child(self.chip("net-test", "Test connection", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.test_connection(cx)))
-                    .when_some(result, |d, r| d.child(div().text_xs().text_color(themed(MUTED)).child(r)))
+                    .when_some(result, |d, r| d.child(div().text_xs().text_color(themed(MUTED)).child(self.selectable(format!("settings-net-test-{}", r.len()), r, cx))))
                     .into_any_element(),
             );
         }
@@ -140,7 +155,7 @@ impl GpuTube {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().text_sm().text_color(themed(TEXT)).child(label))
+            .child(div().text_sm().text_color(themed(TEXT)).child(self.selectable(format!("settings-field-{label}"), label, cx)))
             .child(
                 div()
                     .id(("field", i))
@@ -181,11 +196,13 @@ impl GpuTube {
                     })),
             )
             .when(label == "Cast command", |d| {
-                d.child(div().text_xs().text_color(themed(MUTED)).child(
+                d.child(div().text_xs().text_color(themed(MUTED)).child(self.selectable(
+                    "settings-cast-command-hint",
                     "Casts the video with this command (T or the Cast button) and replaces the [cast] targets in config.toml; empty uses those. \
                      {url} is the video's link; {start} (seconds), {id} and {title} work too. Quote arguments that contain spaces. \
                      It is not run through a shell, and it only sends the video: control of the receiver needs a target in config.toml.",
-                ))
+                    cx,
+                )))
             })
     }
 
@@ -239,7 +256,7 @@ impl GpuTube {
                 .truncate()
                 .text_xs()
                 .text_color(if active { themed(ACCENT) } else { themed(MUTED) })
-                .child(name.clone()),
+                .child(self.selectable(format!("settings-account-name-{index}"), name.clone(), cx)),
         );
         let mut chip = div()
             .id(("switch-account", index))
@@ -254,6 +271,9 @@ impl GpuTube {
             .tooltip(tip(if active { "Active account".to_string() } else { format!("Switch to {name}") }));
         if !active {
             chip = chip.cursor_pointer().hover(|d| d.opacity(0.85)).on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                if this.text_sel.as_ref().is_some_and(|s| !s.range().is_empty()) {
+                    return;
+                }
                 this.switch_account(index, cx);
             });
         }
@@ -415,16 +435,18 @@ impl GpuTube {
                         }
                     }),
             )
-            .child(div().text_xs().text_color(themed(MUTED)).child(
+            .child(div().text_xs().text_color(themed(MUTED)).child(self.selectable(
+                "data-import-formats",
                 "FreeTube .db, YouTube Takeout subscriptions.csv / watch-history.json / OPML, or NewPipe JSON. ~/ works.",
-            ));
+                cx,
+            )));
         match &self.data_import {
             DataImportState::Idle => {}
             DataImportState::Loading => {
-                d = d.child(div().text_sm().text_color(themed(MUTED)).child("Reading the file…"));
+                d = d.child(div().text_sm().text_color(themed(MUTED)).child(self.selectable("data-import-reading", "Reading the file…", cx)));
             }
             DataImportState::Failed(error) => {
-                d = d.child(div().text_sm().text_color(themed(ACCENT)).child(format!("✕ {error}")));
+                d = d.child(div().text_sm().text_color(themed(ACCENT)).child(self.selectable("data-import-error", format!("✕ {error}"), cx)));
             }
             DataImportState::Preview { parsed, summary } => {
                 let skipped = if summary.skipped > 0 {
@@ -433,50 +455,55 @@ impl GpuTube {
                     String::new()
                 };
                 d = d
-                    .child(div().text_sm().text_color(themed(TEXT)).child(format!("Detected: {}", parsed.source)))
-                    .child(div().text_xs().text_color(themed(MUTED)).child(format!("New: {}{skipped}", summary.describe_new())));
+                    .child(div().text_sm().text_color(themed(TEXT)).child(self.selectable("data-import-detected", format!("Detected: {}", parsed.source), cx)))
+                    .child(div().text_xs().text_color(themed(MUTED)).child(self.selectable("data-import-new", format!("New: {}{skipped}", summary.describe_new()), cx)));
                 if summary.total_new() > 0 {
                     d = d.child(
                         self.cta((scope, 2usize), "Import into local data", true)
                             .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.confirm_data_import(cx)),
                     );
                 } else {
-                    d = d.child(div().text_sm().text_color(themed(MUTED)).child(
+                    d = d.child(div().text_sm().text_color(themed(MUTED)).child(self.selectable(
+                        "data-import-nothing-new",
                         "Nothing new to import — everything in this file is already in your local data.",
-                    ));
+                        cx,
+                    )));
                 }
             }
             DataImportState::Done(summary) => {
-                d = d.child(div().text_sm().text_color(themed(MUTED)).child(format!("✓ Imported {}", summary.describe_new())));
+                d = d.child(div().text_sm().text_color(themed(MUTED)).child(self.selectable("data-import-done", format!("✓ Imported {}", summary.describe_new()), cx)));
             }
         }
         d
     }
 
     fn welcome_choices(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let text = |title: &'static str, desc: &'static str| {
+        let text = |title: &'static str, desc: &'static str, cx: &mut Context<Self>| {
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(div().text_sm().text_color(themed(TEXT)).child(title))
-                .child(div().text_xs().text_color(themed(MUTED)).child(desc))
+                .child(div().text_sm().text_color(themed(TEXT)).child(self.selectable(format!("welcome-{title}-title"), title, cx)))
+                .child(div().text_xs().text_color(themed(MUTED)).child(self.selectable(format!("welcome-{title}-desc"), desc, cx)))
         };
         let card = || div().p_4().rounded_lg().border_1().border_color(themed(BORDER)).bg(themed(HOVER)).flex().items_center().gap_3();
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(div().text_sm().text_color(themed(MUTED)).child(
+            .child(div().text_sm().text_color(themed(MUTED)).child(self.selectable(
+                "welcome-intro",
                 "Choose how to bring your YouTube subscriptions, playlists and history into GPUTube. No password is ever asked.",
-            ))
+                cx,
+            )))
             .child(
                 card()
                     .child(text(
                         "Sign in with Google (InnerTube)",
                         "TV device-code sign-in: approve a short code at youtube.com/activate in any browser, no password asked.",
+                        cx,
                     ))
                     .child(
                         self.cta("welcome-google", "Sign in with Google", true)
@@ -488,6 +515,7 @@ impl GpuTube {
                     .child(text(
                         "Use browser cookies",
                         "Read a signed-in browser's YouTube session, or import a Netscape cookies.txt.",
+                        cx,
                     ))
                     .child(self.cta("welcome-cookies", "Browser cookies", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
                         this.welcome_panel = WelcomePanel::Cookies;
@@ -499,6 +527,7 @@ impl GpuTube {
                     .child(text(
                         "Import data",
                         "Bring subscriptions, playlists and history from FreeTube, YouTube Takeout or NewPipe. No account needed.",
+                        cx,
                     ))
                     .child(self.cta("welcome-import", "Import data", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
                         this.welcome_panel = WelcomePanel::Import;
@@ -515,7 +544,7 @@ impl GpuTube {
                         self.cta("welcome-skip", "Continue without account", false)
                             .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.finish_welcome(cx)),
                     )
-                    .child(div().text_xs().text_color(themed(MUTED)).child("Esc continues without an account.")),
+                    .child(div().text_xs().text_color(themed(MUTED)).child(self.selectable("welcome-esc", "Esc continues without an account.", cx))),
             )
     }
 
@@ -530,7 +559,7 @@ impl GpuTube {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().text_lg().text_color(themed(TEXT)).child("Use browser cookies"))
+                    .child(div().text_lg().text_color(themed(TEXT)).child(self.selectable("welcome-cookies-title", "Use browser cookies", cx)))
                     .child(div().flex_1())
                     .child(
                         self.cta("welcome-cookies-back", "Back", false)
@@ -540,9 +569,11 @@ impl GpuTube {
                             }),
                     ),
             )
-            .child(div().text_sm().text_color(themed(MUTED)).child(
+            .child(div().text_sm().text_color(themed(MUTED)).child(self.selectable(
+                "welcome-cookies-intro",
                 "Reads youtube.com's session from a browser you are signed in to. No password is ever asked. You can also import a cookies.txt below.",
-            ))
+                cx,
+            )))
             .child(div().pt_2().flex().flex_wrap().gap_1().children(BROWSERS.iter().enumerate().map(|(i, (name, spec, _))| {
                 self.chip(("welcome-browser", i), *name, self.connect_browser == *spec)
                     .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
@@ -550,11 +581,15 @@ impl GpuTube {
                         cx.notify();
                     })
             })))
-            .child(div().text_xs().text_color(themed(MUTED)).child(if detected.is_empty() {
-                "No supported browser found in PATH — importing a cookies.txt below still works.".to_string()
-            } else {
-                format!("Detected: {}", detected.join(", "))
-            }))
+            .child(div().text_xs().text_color(themed(MUTED)).child(self.selectable(
+                "welcome-browsers-detected",
+                if detected.is_empty() {
+                    "No supported browser found in PATH — importing a cookies.txt below still works.".to_string()
+                } else {
+                    format!("Detected: {}", detected.join(", "))
+                },
+                cx,
+            )))
             .child(
                 div()
                     .pt_1()
@@ -565,19 +600,21 @@ impl GpuTube {
                         self.cta("welcome-connect-browser", "Connect browser", true)
                             .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.start_connect(cx)),
                     )
-                    .child(div().text_xs().text_color(themed(MUTED)).child("Keeps a private copy of the session and refreshes it.")),
+                    .child(div().text_xs().text_color(themed(MUTED)).child(self.selectable("welcome-cookies-hint", "Keeps a private copy of the session and refreshes it.", cx))),
             )
-            .child(div().pt_3().text_xs().text_color(themed(MUTED)).child("OR IMPORT COOKIES.TXT"))
+            .child(div().pt_3().text_xs().text_color(themed(MUTED)).child(self.selectable("welcome-or-import", "OR IMPORT COOKIES.TXT", cx)))
             .child(self.cookies_file_row(window, cx, "welcome-import-field", "welcome-import-go"))
-            .child(div().text_xs().text_color(themed(MUTED)).child(
+            .child(div().text_xs().text_color(themed(MUTED)).child(self.selectable(
+                "welcome-cookies-private",
                 "A Netscape cookies.txt exported from a browser. It contains your YouTube session, so keep it private.",
-            ));
+                cx,
+            )));
         if let Some((ok, msg)) = &self.import_msg {
             d = d.child(
                 div()
                     .text_xs()
                     .text_color(if *ok { themed(MUTED) } else { themed(ACCENT) })
-                    .child(format!("{} {msg}", if *ok { "✓" } else { "✕" })),
+                    .child(self.selectable("welcome-import-status", format!("{} {msg}", if *ok { "✓" } else { "✕" }), cx)),
             );
         }
         d
@@ -593,7 +630,7 @@ impl GpuTube {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().text_lg().text_color(themed(TEXT)).child("Import data"))
+                    .child(div().text_lg().text_color(themed(TEXT)).child(self.selectable("welcome-import-title", "Import data", cx)))
                     .child(div().flex_1())
                     .child(
                         self.cta("welcome-import-back", "Back", false)
@@ -603,9 +640,11 @@ impl GpuTube {
                             }),
                     ),
             )
-            .child(div().text_sm().text_color(themed(MUTED)).child(
+            .child(div().text_sm().text_color(themed(MUTED)).child(self.selectable(
+                "welcome-import-intro",
                 "Bring subscriptions, playlists and history from FreeTube, YouTube Takeout or NewPipe. Files stay on this device and no account is needed; importing turns Local only on.",
-            ))
+                cx,
+            )))
             .child(self.data_import_panel(window, cx, "welcome-data-import"))
     }
 
@@ -618,7 +657,8 @@ impl GpuTube {
         let config_toml = store::config_dir().join("config.toml");
         let connect = self.connect.clone();
         let detected: Vec<&str> = BROWSERS.iter().filter(|(_, spec, _)| Auth::installed(spec)).map(|(name, ..)| *name).collect();
-        let dot_line = |glyph: &'static str, text: String, color: u32| {
+        let dot_line = |glyph: &'static str, text: String, color: u32, cx: &mut Context<Self>| {
+            let key = format!("settings-dot-{glyph}-{}", text.len());
             div()
                 .px_4()
                 .pb_2()
@@ -627,19 +667,21 @@ impl GpuTube {
                 .gap_2()
                 .text_sm()
                 .child(div().text_color(themed(ACCENT)).child(glyph))
-                .child(div().text_color(themed(color)).child(text))
+                .child(div().text_color(themed(color)).child(self.selectable(key, text, cx)))
         };
-        let mut d = div().flex().flex_col().child(div().px_4().pt_4().pb_2().text_xs().text_color(themed(MUTED)).child("ACCOUNT"));
+        let mut d = div().flex().flex_col().child(div().px_4().pt_4().pb_2().text_xs().text_color(themed(MUTED)).child(self.selectable("settings-account-header", "ACCOUNT", cx)));
         if self.device_login_active() {
             let device = self.device_login.clone();
             d = d
-                .child(div().px_4().text_sm().text_color(themed(TEXT)).child("Sign in with Google"))
-                .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child(
+                .child(div().px_4().text_sm().text_color(themed(TEXT)).child(self.selectable("settings-device-sign-in", "Sign in with Google", cx)))
+                .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child(self.selectable(
+                    "settings-device-sign-in-hint",
                     "No password is asked. The app shows a code; open youtube.com/activate in any browser, choose your account and approve it.",
-                ));
+                    cx,
+                )));
             if device.starting {
                 d = d
-                    .child(div().px_4().pt_3().text_sm().text_color(themed(MUTED)).child("Requesting a sign-in code…"))
+                    .child(div().px_4().pt_3().text_sm().text_color(themed(MUTED)).child(self.selectable("settings-requesting-code", "Requesting a sign-in code…", cx)))
                     .child(div().px_4().pt_2().child(self.cta("device-cancel", "Cancel", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
                         this.cancel_device_login(cx);
                     })));
@@ -647,8 +689,8 @@ impl GpuTube {
                 let code_text = code.user_code.clone();
                 let code_url = code.sign_in_url();
                 d = d
-                    .child(div().px_4().pt_3().text_sm().text_color(themed(TEXT)).child("Go to youtube.com/activate and enter this code:"))
-                    .child(div().px_4().py_2().text_2xl().text_color(themed(TEXT)).child(code_text.clone()))
+                    .child(div().px_4().pt_3().text_sm().text_color(themed(TEXT)).child(self.selectable("settings-activate-hint", "Go to youtube.com/activate and enter this code:", cx)))
+                    .child(div().px_4().py_2().text_2xl().text_color(themed(TEXT)).child(self.selectable("settings-device-code", code_text.clone(), cx)))
                     .child(
                         div().px_4().py_1().flex().flex_wrap().gap_2()
                             .child(self.cta("device-copy", "Copy code", false).on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
@@ -663,13 +705,13 @@ impl GpuTube {
                                 this.cancel_device_login(cx);
                             })),
                     )
-                    .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child("Waiting for you to approve the code…"));
+                    .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child(self.selectable("settings-waiting-code", "Waiting for you to approve the code…", cx)));
                 if let Some(err) = &device.error {
-                    d = d.child(div().px_4().pt_1().text_xs().text_color(themed(ACCENT)).child(err.clone()));
+                    d = d.child(div().px_4().pt_1().text_xs().text_color(themed(ACCENT)).child(self.selectable("settings-device-error", err.clone(), cx)));
                 }
             } else if let Some(err) = &device.error {
                 d = d
-                    .child(div().px_4().pt_3().text_sm().text_color(themed(ACCENT)).child(format!("✕ {err}")))
+                    .child(div().px_4().pt_3().text_sm().text_color(themed(ACCENT)).child(self.selectable("settings-sign-in-error", format!("✕ {err}"), cx)))
                     .child(
                         div().px_4().pt_2().flex().gap_2()
                             .child(self.cta("device-retry", "Try again", true).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
@@ -685,18 +727,22 @@ impl GpuTube {
         match &connect {
             Connect::Idle if !self.cfg.has_auth() => {
                 d = d
-                    .child(div().px_4().text_sm().text_color(themed(TEXT)).child("Sign in with Google"))
-                    .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child(
+                    .child(div().px_4().text_sm().text_color(themed(TEXT)).child(self.selectable("settings-sign-in-google", "Sign in with Google", cx)))
+                    .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child(self.selectable(
+                        "settings-google-hint",
                         "See your subscriptions, playlists and history. No password is asked: approve a short code at youtube.com/activate in any browser.",
-                    ))
+                        cx,
+                    )))
                     .child(div().px_4().pt_3().child(self.cta("device-go", "Sign in with Google", true).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
                         this.start_device_login(cx);
                     })))
-                    .child(div().px_4().pt_4().pb_1().text_xs().text_color(themed(MUTED)).child("OR USE BROWSER COOKIES"))
-                    .child(div().px_4().text_sm().text_color(themed(TEXT)).child("Use browser cookies instead"))
-                    .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child(
+                    .child(div().px_4().pt_4().pb_1().text_xs().text_color(themed(MUTED)).child(self.selectable("settings-or-cookies", "OR USE BROWSER COOKIES", cx)))
+                    .child(div().px_4().text_sm().text_color(themed(TEXT)).child(self.selectable("settings-cookies-instead", "Use browser cookies instead", cx)))
+                    .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child(self.selectable(
+                        "settings-cookies-hint",
                         "Reads youtube.com's session from a browser you are signed in to. No password is ever asked.",
-                    ))
+                        cx,
+                    )))
                     .child(
                         div().px_4().py_3().flex().flex_wrap().gap_1().children(BROWSERS.iter().enumerate().map(|(i, (name, spec, _))| {
                             self.chip(("browser", i), *name, self.connect_browser == *spec)
@@ -706,28 +752,34 @@ impl GpuTube {
                                 })
                         })),
                     )
-                    .child(div().px_4().text_xs().text_color(themed(MUTED)).child(if detected.is_empty() {
-                        "No supported browser found in PATH — importing a cookies.txt below still works.".to_string()
-                    } else {
-                        format!("Detected: {}", detected.join(", "))
-                    }))
+                    .child(div().px_4().text_xs().text_color(themed(MUTED)).child(self.selectable(
+                        "settings-browsers-detected",
+                        if detected.is_empty() {
+                            "No supported browser found in PATH — importing a cookies.txt below still works.".to_string()
+                        } else {
+                            format!("Detected: {}", detected.join(", "))
+                        },
+                        cx,
+                    )))
                     .child(div().px_4().pt_3().child(self.cta("connect-go", "Connect browser", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
                         this.start_connect(cx);
                     })))
-                    .child(div().px_4().pt_4().pb_1().text_xs().text_color(themed(MUTED)).child("ADVANCED"));
+                    .child(div().px_4().pt_4().pb_1().text_xs().text_color(themed(MUTED)).child(self.selectable("settings-advanced", "ADVANCED", cx)));
                 d = d
                     .child(self.cookies_file_row(window, cx, "import-field", "import-go"))
-                    .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child(
+                    .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child(self.selectable(
+                        "settings-cookies-private",
                         "A Netscape cookies.txt exported from a browser. It contains your YouTube session, so keep it private.",
-                    ));
+                        cx,
+                    )));
             }
             Connect::Idle if is_device => {
                 let info = oauth::account().unwrap_or_default();
-                d = d.child(dot_line("●", format!("Signed in with Google as {}", info.name), TEXT));
+                d = d.child(dot_line("●", format!("Signed in with Google as {}", info.name), TEXT, cx));
                 let avatar = info.avatar.clone().map(|url| self.thumb_el("connect-avatar", Some(url), 20., 20., px(10.), cx));
                 if info.handle.is_some() || avatar.is_some() {
                     let word = info.handle.as_ref().map(|h| format!("Connected as {h}")).unwrap_or_default();
-                    d = d.child(div().px_4().pb_1().flex().items_center().gap_2().text_sm().text_color(themed(MUTED)).children(avatar).child(word));
+                    d = d.child(div().px_4().pb_1().flex().items_center().gap_2().text_sm().text_color(themed(MUTED)).children(avatar).child(self.selectable("settings-connected-as", word, cx)));
                 }
                 d = d.child(
                     div().px_4().py_2().flex().flex_wrap().gap_2()
@@ -743,12 +795,12 @@ impl GpuTube {
                         })),
                 );
                 if let Some(switcher) = self.account_switcher(cx) {
-                    d = d.child(div().px_4().pt_2().pb_1().text_xs().text_color(themed(MUTED)).child("SWITCH ACCOUNT"));
+                    d = d.child(div().px_4().pt_2().pb_1().text_xs().text_color(themed(MUTED)).child(self.selectable("settings-switch-account-1", "SWITCH ACCOUNT", cx)));
                     d = d.child(switcher);
                 }
             }
             Connect::Idle => {
-                d = d.child(dot_line("●", format!("Connected via {source}"), TEXT));
+                d = d.child(dot_line("●", format!("Connected via {source}"), TEXT, cx));
                 d = d.child(
                     div().px_4().py_2().flex().flex_wrap().gap_2()
                         .child(self.cta("connect-test", "Test connection", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
@@ -765,15 +817,15 @@ impl GpuTube {
             }
             Connect::Running(_) => {
                 d = d
-                    .child(dot_line("●", "Checking your connection…".into(), TEXT))
+                    .child(dot_line("●", "Checking your connection…".into(), TEXT, cx))
                     .children(connect.steps(is_device))
-                    .child(div().px_4().pt_2().text_xs().text_color(themed(MUTED)).child("This can take up to half a minute."));
+                    .child(div().px_4().pt_2().text_xs().text_color(themed(MUTED)).child(self.selectable("settings-switch-note", "This can take up to half a minute.", cx)));
             }
             Connect::Failed { error, .. } => {
                 d = d
-                    .child(dot_line("✕", "Connection problem".into(), ACCENT))
+                    .child(dot_line("✕", "Connection problem".into(), ACCENT, cx))
                     .children(connect.steps(is_device))
-                    .child(div().px_4().pt_2().text_sm().text_color(themed(MUTED)).child(error.clone()))
+                    .child(div().px_4().pt_2().text_sm().text_color(themed(MUTED)).child(self.selectable("settings-connect-error", error.clone(), cx)))
                     .child(
                         div().px_4().py_2().flex().gap_2()
                             .child(self.cta("connect-retry", "Try again", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
@@ -805,9 +857,11 @@ impl GpuTube {
                     )
                     .when(!is_device, |d| {
                         d.child(
-                            div().px_4().pb_2().text_xs().text_color(themed(MUTED)).child(
+                            div().px_4().pb_2().text_xs().text_color(themed(MUTED)).child(self.selectable(
+                                "settings-sign-in-trouble",
                                 "Signing in keeps failing, or the browser says you are signed out? Close the browser fully and open it again, then press Try again: a browser left running can keep its newest cookies in memory only. If that doesn't help, clear the cookies of youtube.com and google.com in the browser (its Settings → Privacy → Cookies and site data), then sign in again. The app can't clear a browser's cookies for you.",
-                            ),
+                                cx,
+                            )),
                         )
                     });
             }
@@ -817,7 +871,7 @@ impl GpuTube {
                 } else {
                     format!("Connected via {source}")
                 };
-                d = d.child(dot_line("●", connected, TEXT));
+                d = d.child(dot_line("●", connected, TEXT, cx));
                 let avatar = me.avatar.clone().map(|url| self.thumb_el("connect-avatar", Some(url), 20., 20., px(10.), cx));
                 let word = match (&me.name, &me.handle) {
                     (Some(name), Some(handle)) if !name.is_empty() => format!("{name} · {handle}"),
@@ -825,7 +879,7 @@ impl GpuTube {
                     (_, Some(handle)) => format!("Signed in as {handle}"),
                     _ => "Everything checks out.".to_string(),
                 };
-                d = d.child(div().px_4().pb_1().flex().items_center().gap_2().text_sm().text_color(themed(MUTED)).children(avatar).child(word));
+                d = d.child(div().px_4().pb_1().flex().items_center().gap_2().text_sm().text_color(themed(MUTED)).children(avatar).child(self.selectable("settings-connected-who", word, cx)));
                 d = d.children(connect.steps(is_device));
                 d = d.child(
                     div().px_4().py_2().flex().flex_wrap().gap_2()
@@ -842,14 +896,14 @@ impl GpuTube {
                 );
                 if is_device {
                     if let Some(switcher) = self.account_switcher(cx) {
-                        d = d.child(div().px_4().pt_2().pb_1().text_xs().text_color(themed(MUTED)).child("SWITCH ACCOUNT"));
+                        d = d.child(div().px_4().pt_2().pb_1().text_xs().text_color(themed(MUTED)).child(self.selectable("settings-switch-account-2", "SWITCH ACCOUNT", cx)));
                         d = d.child(switcher);
                     }
                 }
             }
         }
         if from_toml {
-            d = d.child(div().px_4().pb_2().text_xs().text_color(themed(MUTED)).child(format!("Edit {} to change", config_toml.display())));
+            d = d.child(div().px_4().pb_2().text_xs().text_color(themed(MUTED)).child(self.selectable("settings-config-path", format!("Edit {} to change", config_toml.display()), cx)));
         }
         if let Some((ok, msg)) = &self.import_msg {
             d = d.child(
@@ -858,7 +912,7 @@ impl GpuTube {
                     .pb_2()
                     .text_xs()
                     .text_color(if *ok { themed(MUTED) } else { themed(ACCENT) })
-                    .child(format!("{} {msg}", if *ok { "✓" } else { "✕" })),
+                    .child(self.selectable("settings-import-status", format!("{} {msg}", if *ok { "✓" } else { "✕" }), cx)),
             );
         }
         d
@@ -897,7 +951,7 @@ impl GpuTube {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(div().text_2xl().text_color(themed(TEXT)).child("GPUTube"))
+                    .child(div().text_2xl().text_color(themed(TEXT)).child(self.selectable("welcome-title", "GPUTube", cx)))
                     .child(body),
             )
     }
@@ -937,11 +991,16 @@ impl GpuTube {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(div().text_sm().text_color(themed(TEXT)).child(label))
-                        .child(div().text_xs().text_color(themed(MUTED)).child(hint)),
+                        .child(div().text_sm().text_color(themed(TEXT)).child(self.selectable(format!("settings-toggle-label-{i}"), label, cx)))
+                        .child(div().text_xs().text_color(themed(MUTED)).child(self.selectable(format!("settings-toggle-hint-{i}"), hint, cx))),
                 )
                 .child(switch.flex_none().ml_3())
-                .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.toggle(field, cx))
+                .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                    if this.text_sel.as_ref().is_some_and(|s| !s.range().is_empty()) {
+                        return;
+                    }
+                    this.toggle(field, cx)
+                })
                 .into_any_element()
         };
         // Each section: header and its matching rows (hidden when none match).
@@ -992,7 +1051,7 @@ impl GpuTube {
                     .pb_3()
                     .text_xs()
                     .text_color(themed(MUTED))
-                    .child(backend_hint)
+                    .child(self.selectable("settings-backend-hint", backend_hint, cx))
                     .into_any_element(),
             );
         }
@@ -1082,10 +1141,37 @@ impl GpuTube {
             .border_color(if focused { themed(MUTED) } else { themed(BORDER) })
             .text_sm()
             .cursor_text()
-            .map(|d| match (self.settings_filter.is_empty(), focused) {
-                (true, false) => d.text_color(themed(MUTED)).child("Search settings"),
-                (_, true) => d.text_color(themed(TEXT)).child(self.caret_text("settings", &self.settings_filter, "Search settings")),
-                _ => d.text_color(themed(TEXT)).child(self.settings_filter.clone()),
+            .flex()
+            .items_center()
+            .gap_2()
+            .map(|d| {
+                let text = match (self.settings_filter.is_empty(), focused) {
+                    (true, false) => div().text_color(themed(MUTED)).child("Search settings").into_any_element(),
+                    (_, true) => div().text_color(themed(TEXT)).child(self.caret_text("settings", &self.settings_filter, "Search settings")).into_any_element(),
+                    _ => div().text_color(themed(TEXT)).child(self.settings_filter.clone()).into_any_element(),
+                };
+                d.child(div().flex_1().min_w_0().truncate().child(text))
+            })
+            .when(!self.settings_filter.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("settings-search-clear")
+                        .size(px(18.))
+                        .flex_none()
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|d| d.bg(themed(BORDER)))
+                        .child(svg().path(icons::path("close")).size(px(12.)).text_color(themed(MUTED)))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.settings_filter.clear();
+                            window.focus(&this.settings_focus);
+                            cx.stop_propagation();
+                            cx.notify();
+                        })),
+                )
             })
             .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
                 window.focus(&this.settings_focus);
@@ -1122,11 +1208,13 @@ impl GpuTube {
                     div()
                         .flex()
                         .flex_col()
-                        .child(div().px_4().pt_4().pb_2().text_xs().text_color(themed(MUTED)).child("IMPORT DATA"))
-                        .child(div().px_4().text_sm().text_color(themed(TEXT)).child("Import subscriptions, playlists and history"))
-                        .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child(
+                        .child(div().px_4().pt_4().pb_2().text_xs().text_color(themed(MUTED)).child(self.selectable("settings-import-header", "IMPORT DATA", cx)))
+                        .child(div().px_4().text_sm().text_color(themed(TEXT)).child(self.selectable("settings-import-title", "Import subscriptions, playlists and history", cx)))
+                        .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child(self.selectable(
+                            "settings-import-hint",
                             "Read a FreeTube .db, YouTube Takeout subscriptions.csv / watch-history.json / OPML, or NewPipe JSON file into the local stores. After importing, Local only turns on.",
-                        ))
+                            cx,
+                        )))
                         .child(self.data_import_panel(window, cx, "settings-data-import")),
                 )
             })
@@ -1145,24 +1233,24 @@ impl GpuTube {
                         .pt_2()
                         .text_xs()
                         .text_color(themed(MUTED))
-                        .child("Changes apply right away (text fields: after Enter)."),
+                        .child(self.selectable("settings-apply-note", "Changes apply right away (text fields: after Enter).", cx)),
                 )
             })
             .when(!shaka && self.settings.sponsorblock && player::sponsorblock_script().is_none(), |d| {
                 d.child(div().px_4().pt_1().text_xs().text_color(themed(ACCENT)).child(
-                    "SponsorBlock script not found: set GPUTUBE_SPONSORBLOCK to sponsorblock_minimal.lua.",
+                    self.selectable("settings-sponsorblock-missing", "SponsorBlock script not found: set GPUTUBE_SPONSORBLOCK to sponsorblock_minimal.lua.", cx),
                 ))
             })
             .when(self.shortcuts().iter().any(|(k, what)| matches(k, what)) || matches("Keyboard shortcuts", "keys"), |d| {
-                d.child(div().px_4().pt_4().pb_2().text_xs().text_color(themed(MUTED)).child("KEYBOARD SHORTCUTS")).children(
-                    self.shortcuts().iter().filter(|(k, what)| matches(k, what) || matches("Keyboard shortcuts", "keys")).map(|(k, what)| {
+                d.child(div().px_4().pt_4().pb_2().text_xs().text_color(themed(MUTED)).child(self.selectable("settings-shortcuts-header", "KEYBOARD SHORTCUTS", cx))).children(
+                    self.shortcuts().iter().filter(|(k, what)| matches(k, what) || matches("Keyboard shortcuts", "keys")).enumerate().map(|(i, (k, what))| {
                         div()
                             .px_4()
                             .py_1()
                             .flex()
                             .text_sm()
-                            .child(div().w(px(190.)).flex_none().text_color(themed(TEXT)).child(*k))
-                            .child(div().text_color(themed(MUTED)).child(*what))
+                            .child(div().w(px(190.)).flex_none().text_color(themed(TEXT)).child(self.selectable(format!("settings-key-{i}"), *k, cx)))
+                            .child(div().text_color(themed(MUTED)).child(self.selectable(format!("settings-key-what-{i}"), *what, cx)))
                     }),
                 )
             })
@@ -1191,7 +1279,7 @@ impl GpuTube {
                             .child(div().text_sm().text_color(themed(TEXT)).child("GitHub"))
                             .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.open_url(REPO_URL, cx)),
                     )
-                    .child(div().text_xs().text_color(themed(MUTED)).child(format!("GPUTube {}", env!("CARGO_PKG_VERSION")))),
+                    .child(div().text_xs().text_color(themed(MUTED)).child(self.selectable("settings-version", format!("GPUTube {}", env!("CARGO_PKG_VERSION")), cx))),
             )
             .into_any_element()
     }

@@ -906,6 +906,42 @@ fn watched_day_at(label: &str, today: (i32, u32, u32)) -> String {
     label.to_string()
 }
 
+/// A local history timestamp as a local date and time ("Today, 14:32", "Dec 20, 14:32").
+pub(crate) fn watched_at_label(secs: u64) -> String {
+    if secs == 0 {
+        return String::new();
+    }
+    let (y, m, d, hh, mm) = local_parts(secs as i64);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
+    let (ty, tm, td, _, _) = local_parts(now);
+    let days = days_from_civil(y, m, d);
+    let today = days_from_civil(ty, tm, td);
+    let time = format!("{hh:02}:{mm:02}");
+    match today - days {
+        0 => format!("Today, {time}"),
+        1 => format!("Yesterday, {time}"),
+        _ if y == ty => format!("{}, {time}", fmt_day((y, m, d))),
+        _ => format!("{} {y}, {time}", fmt_day((y, m, d))),
+    }
+}
+
+#[cfg(unix)]
+fn local_parts(secs: i64) -> (i32, u32, u32, u32, u32) {
+    unsafe {
+        let t = secs as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        (tm.tm_year + 1900, (tm.tm_mon + 1) as u32, tm.tm_mday as u32, tm.tm_hour as u32, tm.tm_min as u32)
+    }
+}
+
+#[cfg(not(unix))]
+fn local_parts(secs: i64) -> (i32, u32, u32, u32, u32) {
+    let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
+    let rem = secs.rem_euclid(86_400) as u32;
+    (y, m, d, rem / 3600, (rem % 3600) / 60)
+}
+
 /// Sunday = 0, ... Saturday = 6; full names and their three-letter forms.
 fn weekday_index(label: &str) -> Option<i64> {
     const DAYS: [&str; 7] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
@@ -970,7 +1006,7 @@ fn history_video(v: &Value, day: &str) -> Option<Video> {
     if v["contentType"] != "LOCKUP_CONTENT_TYPE_VIDEO" {
         return None;
     }
-    let id = v["contentId"].as_str()?.to_string();
+    let id = v["contentId"].as_str().filter(|id| id.len() == 11)?.to_string();
     let meta = &v["metadata"]["lockupMetadataViewModel"];
     let parts = &meta["metadata"]["contentMetadataViewModel"]["metadataRows"][0]["metadataParts"];
     let (mut channel_id, mut duration) = (None, None);
@@ -1122,10 +1158,17 @@ fn tile_video(t: &Value, day: &str) -> Option<Video> {
     if !ctype.is_empty() && ctype != "TILE_CONTENT_TYPE_VIDEO" {
         return None;
     }
-    let id = t["contentId"]
-        .as_str()
-        .or_else(|| t.pointer("/onSelectCommand/watchEndpoint/videoId").and_then(Value::as_str))?
-        .to_string();
+    // Sponsored tiles use a 16-character ad content id; the playable video id is in the
+    // tile's click command instead.
+    let id = t["contentId"].as_str().filter(|id| id.len() == 11).map(String::from).or_else(|| {
+        let mut found = None;
+        walk(&t["onSelectCommand"], &mut |key, v| {
+            if found.is_none() && key == "watchEndpoint" {
+                found = v["videoId"].as_str().filter(|id| id.len() == 11).map(String::from);
+            }
+        });
+        found
+    })?;
     let meta = t.pointer("/metadata/tileMetadataRenderer")?;
     let title = meta.get("title").and_then(node_text).unwrap_or_else(|| id.clone());
     let (parts, mut channel_id) = tile_parts(meta);
@@ -1699,6 +1742,23 @@ mod tests {
         assert_eq!(v.views, Some(1200));
         assert_eq!(v.duration, Some(212.0));
         assert_eq!(v.watched.as_deref(), Some("Dec 5"));
+
+        // Sponsored tiles carry a 16-character ad content id; the actual video is in the click command.
+        let ad = json!({
+            "contentType": "TILE_CONTENT_TYPE_VIDEO",
+            "contentId": "ZpBvhM6OBnaE8YIm",
+            "onSelectCommand": { "commandExecutorCommand": { "commands": [
+                { "watchEndpoint": { "videoId": "t2_6KkREZ1E" } }
+            ] } },
+            "metadata": { "tileMetadataRenderer": { "title": { "simpleText": "Ad" }, "lines": [] } }
+        });
+        assert_eq!(tile_video(&ad, "").unwrap().id, "t2_6KkREZ1E");
+        let no_video = json!({
+            "contentType": "TILE_CONTENT_TYPE_VIDEO",
+            "contentId": "ZpBvhM6OBnaE8YIm",
+            "metadata": { "tileMetadataRenderer": { "title": { "simpleText": "Ad" }, "lines": [] } }
+        });
+        assert!(tile_video(&no_video, "").is_none());
 
         let playlist = json!({
             "contentType": "TILE_CONTENT_TYPE_PLAYLIST",

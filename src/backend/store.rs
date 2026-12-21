@@ -212,6 +212,9 @@ pub struct Watched {
     /// Watched to the end.
     #[serde(default)]
     pub finished: bool,
+    /// Unix time of the last play (local history timestamps; 0 when unknown).
+    #[serde(default)]
+    pub watched_at: u64,
 }
 
 /// Most recent first.
@@ -235,6 +238,8 @@ impl History {
         for watched in &mut history.items {
             watched.video.watched = None;
         }
+        // Sponsored feed tiles used to be saved with their 16-character ad id; those cannot play.
+        history.items.retain(|w| w.video.id.len() == 11);
         history
     }
 
@@ -249,7 +254,9 @@ impl History {
     }
 
     pub fn position(&self, id: &str) -> f64 {
-        self.items.iter().find(|w| w.video.id == id).map_or(0.0, |w| w.position)
+        // A live stream's position is the current HLS timeline (tens of thousands of seconds
+        // and moving); resuming it later would seek to an old, unavailable timestamp.
+        self.items.iter().find(|w| w.video.id == id && !w.video.live).map_or(0.0, |w| w.position)
     }
 
     /// Move `video` to the top, keeping a known resume position.
@@ -260,7 +267,8 @@ impl History {
         let mut video = video.clone();
         // A local entry is not a YouTube history row: its day would go stale ("Today").
         video.watched = None;
-        self.items.insert(0, Watched { video, position, finished });
+        let watched_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        self.items.insert(0, Watched { video, position, finished, watched_at });
         self.items.truncate(1000);
     }
 
@@ -274,8 +282,13 @@ impl History {
 
     pub fn set_position(&mut self, id: &str, position: f64, finished: bool) {
         if let Some(w) = self.items.iter_mut().find(|w| w.video.id == id) {
-            w.position = position;
-            w.finished = finished;
+            if w.video.live {
+                w.position = 0.0;
+                w.finished = false;
+            } else {
+                w.position = position;
+                w.finished = finished;
+            }
         }
     }
 
@@ -545,7 +558,7 @@ pub struct Settings {
     /// SponsorBlock segment categories to skip (its API names, e.g. "sponsor", "selfpromo").
     pub skip_segments: Vec<String>,
     pub audio_only: bool,
-    /// Show subtitles on videos (the CC button turns them on and off for one video).
+    /// Show subtitles on videos; the CC button or V toggles this for later videos too.
     pub subtitles: bool,
     /// Subtitle language code(s), e.g. "en" or "en,ru"; empty = the system language.
     pub sub_lang: String,
@@ -664,11 +677,6 @@ impl Settings {
         let bytes = std::fs::read(Self::path()).ok();
         let raw = bytes.as_deref().and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok());
         let mut s: Self = raw.as_ref().and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
-        // Before the on/off switch existed, a subtitle language meant subtitles on.
-        let has_switch = raw.as_ref().is_some_and(|v| v.get("subtitles").is_some());
-        if !has_switch && !s.sub_lang.trim().is_empty() {
-            s.subtitles = true;
-        }
         if let Some(raw) = raw {
             apply_legacy_settings(&mut s, &raw);
         }
@@ -758,6 +766,45 @@ mod tests {
             live: false,
         });
         assert_eq!(history.items[0].video.watched, None);
+    }
+
+    #[test]
+    fn live_position_is_not_kept_as_a_resume_point() {
+        let mut history = History::default();
+        let video = Video {
+            id: "live".into(),
+            title: "Live".into(),
+            channel: None,
+            channel_url: None,
+            duration: None,
+            short: false,
+            views: None,
+            watched: None,
+            live: true,
+        };
+        history.touch(&video);
+        history.set_position(&video.id, 797499.0, false);
+        assert_eq!(history.position(&video.id), 0.0);
+        assert_eq!(history.items[0].position, 0.0);
+    }
+
+    #[test]
+    fn local_history_records_when_a_video_was_watched() {
+        let mut history = History::default();
+        history.touch(&Video {
+            id: "id".into(),
+            title: "title".into(),
+            channel: None,
+            channel_url: None,
+            duration: None,
+            short: false,
+            views: None,
+            watched: None,
+            live: false,
+        });
+        assert!(history.items[0].watched_at > 0);
+        let old: History = serde_json::from_str(r#"{"items":[{"video":{"id":"x","title":"t"},"position":1.0}]}"#).unwrap();
+        assert_eq!(old.items[0].watched_at, 0);
     }
 
     #[test]

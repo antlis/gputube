@@ -48,6 +48,15 @@ fn handle_message(shared: &Arc<Mutex<Shared>>, msg: &str) {
             st.volume = v["volume"].as_f64().map(|x| x.clamp(0., 100.));
             st.muted = v["muted"].as_bool().unwrap_or(false);
             st.height = v["height"].as_u64().map(|h| h as u32);
+            st.audio_tracks = v["audio_tracks"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|t| Some((t["id"].as_str()?.to_string(), t["label"].as_str()?.to_string())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            st.audio_track = v["audio_track"].as_str().filter(|s| !s.is_empty()).map(str::to_string);
             st.sub_tracks = v["sub_tracks"].as_u64().unwrap_or(0) as u32;
             st.sub_on = v["sub_on"].as_bool().unwrap_or(false);
             st.sub_id = (st.sub_tracks > 0).then_some(1);
@@ -129,6 +138,37 @@ impl Shaka {
         self.loaded && self.engine_alive() && self.last_cfg != Some((s.max_quality, s.audio_only, s.prefer_hw_codecs))
     }
 
+    fn ensure_webview(&mut self, wid: u32) -> Result<(), String> {
+        if self.engine_alive() {
+            return Ok(());
+        }
+        let shared = self.shared.clone();
+        let on_message: Box<dyn Fn(String) + Send + 'static> = Box::new(move |msg| handle_message(&shared, &msg));
+        let wv = WebView::new(wid, &self.server.url(), USER_AGENT, on_message)?;
+        self.webview = Some(wv);
+        Ok(())
+    }
+
+    /// Create the webview and load the page ahead of the first video, warming its JavaScript
+    /// and YouTube session.
+    pub(crate) fn prepare(&mut self, wid: Option<u32>) -> Result<(), String> {
+        let Some(wid) = wid.filter(|_| !self.engine_alive()) else { return Ok(()) };
+        self.ensure_webview(wid)?;
+        self.eval_cmd(json!({ "cmd": "warm" }));
+        Ok(())
+    }
+
+    pub(crate) fn prefetch(&self, id: &str) {
+        if !self.engine_alive() {
+            return;
+        }
+        self.eval_cmd(json!({
+            "cmd": "prefetch",
+            "videoId": id,
+            "auth": crate::backend::oauth::web_credentials(),
+        }));
+    }
+
     pub(crate) fn play(&mut self, req: &PlayRequest, volume: f32) -> Result<(), String> {
         if req.pip {
             return Err("Shaka/SABR has no picture-in-picture; pick the mpv player for it".into());
@@ -145,12 +185,7 @@ impl Shaka {
             }
             ("file", String::new(), self.server.file_url(&path))
         };
-        if !self.engine_alive() {
-            let shared = self.shared.clone();
-            let on_message: Box<dyn Fn(String) + Send + 'static> = Box::new(move |msg| handle_message(&shared, &msg));
-            let wv = WebView::new(wid, &self.server.url(), USER_AGENT, on_message)?;
-            self.webview = Some(wv);
-        }
+        self.ensure_webview(wid)?;
         let (audio_only, max_height) = super::player::quality_plan(req.quality, req.settings);
         self.last_cfg = Some((req.settings.max_quality, req.settings.audio_only, req.settings.prefer_hw_codecs));
         {
@@ -176,6 +211,8 @@ impl Shaka {
                 sub_id: None,
                 sub_on: false,
                 height: None,
+                audio_tracks: Vec::new(),
+                audio_track: None,
                 error: None,
                 seeking: false,
                 paused_for_cache: true,
@@ -198,6 +235,7 @@ impl Shaka {
             "preferHwCodecs": req.settings.prefer_hw_codecs,
             "videoControls": req.settings.video_controls,
             "subtitlesButton": req.settings.subtitles_button,
+            "auth": crate::backend::oauth::web_credentials(),
         }));
         Ok(())
     }
@@ -224,6 +262,10 @@ impl Shaka {
         self.eval_cmd(json!({ "cmd": "setSpeed", "speed": speed }));
     }
 
+    pub(crate) fn select_audio_track(&self, id: &str) {
+        self.eval_cmd(json!({ "cmd": "selectAudioTrack", "id": id }));
+    }
+
     /// Switch video quality without reloading; audio-only still needs a fresh manifest.
     pub(crate) fn set_quality(&self, pick: Option<u32>, s: &Settings) -> bool {
         let (audio_only, max_height) = super::player::quality_plan(pick, s);
@@ -244,6 +286,10 @@ impl Shaka {
             "videoControls": s.video_controls,
             "subtitlesButton": s.subtitles_button,
         }));
+    }
+
+    pub(crate) fn show_controls(&self) {
+        self.eval_cmd(json!({ "cmd": "showControls" }));
     }
 
     pub(crate) fn pointer(&self, at: Option<(i32, i32)>, button: Option<u8>, double: bool) {
@@ -475,7 +521,8 @@ fn serve_http(mut stream: TcpStream, files: &Arc<Mutex<HashMap<String, PathBuf>>
                 return send_status(&mut stream, 400, "Bad Request", &[], b"");
             }
             let target = format!("https://{host}{path}");
-            proxy_request(&mut stream, &method, &target, &host, &headers, &body, agents)
+            let manifest = params.get("__manifest").map(String::as_str);
+            proxy_request(&mut stream, &method, &target, &host, &headers, &body, manifest, agents)
         }
         _ => send_status(&mut stream, 404, "Not Found", &[], b""),
     }
@@ -510,6 +557,7 @@ fn proxy_request(
     host: &str,
     headers: &[(String, String)],
     body: &[u8],
+    manifest: Option<&str>,
     agents: &Arc<Mutex<AgentState>>,
 ) -> std::io::Result<()> {
     let agent = {
@@ -521,27 +569,45 @@ fn proxy_request(
         }
         state.agent.clone()
     };
-    let mut req = agent.request(method, target);
-    for (k, v) in headers {
-        if forward_header(k) {
-            req = req.set(k, v);
+    let send = |target: &str, host: &str| {
+        let mut req = agent.request(method, target);
+        for (k, v) in headers {
+            if forward_header(k) {
+                req = req.set(k, v);
+            }
         }
-    }
-    req = req.set("Accept-Encoding", "identity");
-    let hostname = host.split(':').next().unwrap_or(host);
-    if hostname == "youtube.com" || hostname.ends_with(".youtube.com") {
-        req = req.set("Origin", "https://www.youtube.com").set("Referer", "https://www.youtube.com/");
-    }
-    req = req.set("User-Agent", USER_AGENT);
-    let result = match method {
-        "POST" | "PUT" | "PATCH" => req.send_bytes(body),
-        _ => req.call(),
+        req = req.set("Accept-Encoding", "identity");
+        let hostname = host.split(':').next().unwrap_or(host);
+        if hostname == "youtube.com" || hostname.ends_with(".youtube.com") {
+            req = req.set("Origin", "https://www.youtube.com").set("Referer", "https://www.youtube.com/");
+        }
+        req = req.set("User-Agent", USER_AGENT);
+        match method {
+            "POST" | "PUT" | "PATCH" => req.send_bytes(body),
+            _ => req.call(),
+        }
     };
-    let resp = match result {
+    let mut resp = match send(target, host) {
         Ok(r) => r,
         Err(ureq::Error::Status(_, r)) => r,
         Err(e) => return send_status(stream, 502, "Bad Gateway", &[], format!("upstream: {e}").as_bytes()),
     };
+    // YouTube's live segment signatures expire after a few seconds; if a queued retry sends a
+    // stale one, refresh it from the current manifest and try once more.
+    if resp.status() == 403 {
+        if let Some(manifest_url) = manifest {
+            if let Some((fresh, fresh_host)) = refresh_live_target(&agent, manifest_url, target) {
+                let fresh_resp = match send(&fresh, &fresh_host) {
+                    Ok(r) => r,
+                    Err(ureq::Error::Status(_, r)) => r,
+                    Err(e) => return send_status(stream, 502, "Bad Gateway", &[], format!("upstream: {e}").as_bytes()),
+                };
+                if fresh_resp.status() != 403 {
+                    resp = fresh_resp;
+                }
+            }
+        }
+    }
     let status = resp.status();
     let reason = resp.status_text().to_string();
     write!(stream, "HTTP/1.1 {status} {reason}\r\n")?;
@@ -588,6 +654,49 @@ fn forward_header(name: &str) -> bool {
         return true;
     }
     name.starts_with("x-")
+}
+
+fn refresh_live_target(agent: &ureq::Agent, manifest: &str, old_target: &str) -> Option<(String, String)> {
+    let rest = manifest.strip_prefix("https://")?;
+    let manifest_host = rest.split('/').next()?;
+    if !host_allowed(manifest_host) {
+        return None;
+    }
+    let itag_pos = old_target.rfind("/itag/")? + "/itag/".len();
+    let itag_end = old_target[itag_pos..].find('/')? + itag_pos;
+    let itag = &old_target[itag_pos..itag_end];
+    if itag.is_empty() || !itag.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let seq_pos = old_target.rfind("/sq/")? + "/sq/".len();
+    let seq_end = old_target[seq_pos..]
+        .find(|c: char| !c.is_ascii_digit())
+        .map_or(old_target.len(), |n| seq_pos + n);
+    let seq = &old_target[seq_pos..seq_end];
+    if seq.is_empty() {
+        return None;
+    }
+    let mut req = agent.get(manifest).set("Accept-Encoding", "identity").set("User-Agent", USER_AGENT);
+    if manifest_host.split(':').next().is_some_and(|h| h == "youtube.com" || h.ends_with(".youtube.com")) {
+        req = req.set("Origin", "https://www.youtube.com").set("Referer", "https://www.youtube.com/");
+    }
+    let xml = req.call().ok()?.into_string().ok()?;
+    let needle = format!("/itag/{itag}/");
+    let mut base: Option<&str> = None;
+    let mut pos = 0;
+    while let Some(offset) = xml[pos..].find("<BaseURL>") {
+        let start = pos + offset + "<BaseURL>".len();
+        let Some(end) = xml[start..].find("</BaseURL>").map(|n| start + n) else { break };
+        let candidate = &xml[start..end];
+        if candidate.contains(&needle) {
+            base = Some(candidate);
+        }
+        pos = end + "</BaseURL>".len();
+    }
+    let base = base?.replace("&amp;", "&");
+    let host = base.strip_prefix("https://")?.split('/').next()?.to_string();
+    let fresh = if base.ends_with('/') { format!("{base}sq/{seq}") } else { format!("{base}/sq/{seq}") };
+    Some((fresh, host))
 }
 
 fn host_allowed(host: &str) -> bool {

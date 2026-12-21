@@ -47,6 +47,51 @@ fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+fn audio_choice_path(id: &str) -> PathBuf {
+    crate::backend::store::cache_dir().join("audio").join(format!("{id}.txt"))
+}
+
+fn audio_track_choice(id: &str) -> Option<String> {
+    std::fs::read_to_string(audio_choice_path(id)).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Remember the audio track picked for `id` (None: the default/original track).
+pub(crate) fn set_audio_track_choice(id: &str, track: Option<&str>) -> Result<(), String> {
+    let path = audio_choice_path(id);
+    match track {
+        Some(track) => {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&path, track).map_err(|e| e.to_string())
+        }
+        None => {
+            let _ = std::fs::remove_file(&path);
+            Ok(())
+        }
+    }
+}
+
+/// The audio tracks and the selected one reported in the kept answer for `id` (mpv plays
+/// one chosen audio track; picking another reloads the video with it).
+pub(crate) fn audio_tracks_for(id: &str) -> (Vec<(String, String)>, Option<String>) {
+    let Some(bytes) = crate::backend::prefetch::kept_answer(id) else {
+        return (Vec::new(), None);
+    };
+    let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
+        return (Vec::new(), None);
+    };
+    let tracks = v["gputube_audio_tracks"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| Some((t["id"].as_str()?.to_string(), t["label"].as_str()?.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    (tracks, v["gputube_audio_track"].as_str().map(str::to_string))
+}
+
 fn visitor_file() -> PathBuf {
     crate::backend::store::cache_dir().join("visitor.json")
 }
@@ -108,11 +153,13 @@ fn visitor_data() -> Option<String> {
     Some(v)
 }
 
-/// Fetch the visitor id now, so the first playback request does not pay for it.
+/// Fetch the visitor id, runtime and player script now, so the first playback request does
+/// not pay for them.
 pub(crate) fn warm() {
     std::thread::spawn(|| {
         let _ = visitor_data();
     });
+    std::thread::spawn(crate::backend::jsc::warm);
 }
 
 fn post(endpoint: &str, body: Value, ua: &str, headers: &[(&str, &str)], timeout: Duration) -> Result<Value, String> {
@@ -306,6 +353,8 @@ struct Fmt {
     bitrate: u64,
     audio_default: bool,
     audio_original: bool,
+    track_id: Option<String>,
+    track_label: String,
 }
 
 fn num(v: &Value) -> Option<f64> {
@@ -333,6 +382,7 @@ fn formats(resp: &Value) -> Vec<Fmt> {
         let display = track["displayName"].as_str().unwrap_or("");
         let audio_default = track["audioIsDefault"].as_bool().unwrap_or(true);
         let audio_original = display.to_lowercase().contains("original") || audio_default;
+        let track_id = track["id"].as_str().filter(|s| !s.is_empty()).map(str::to_string);
         out.push(Fmt {
             itag: f["itag"].as_u64().unwrap_or(0),
             url: url.to_string(),
@@ -345,6 +395,8 @@ fn formats(resp: &Value) -> Vec<Fmt> {
             bitrate: uint(&f["bitrate"]) as u64,
             audio_default,
             audio_original,
+            track_id,
+            track_label: display.trim().to_string(),
         });
     }
     out
@@ -355,11 +407,30 @@ fn is_av1(f: &Fmt) -> bool {
     c.starts_with("av01") || c.contains("av1.")
 }
 
-fn pick<'a>(fmts: &'a [Fmt], c: Choice) -> Option<(&'a Fmt, Option<&'a Fmt>)> {
-    let audio = fmts
-        .iter()
-        .filter(|f| f.audio && !f.url.is_empty())
-        .max_by_key(|f| (f.audio_original, f.audio_default, f.bitrate));
+fn audio_track_list(fmts: &[Fmt]) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for f in fmts.iter().filter(|f| f.audio && f.track_id.is_some() && !f.url.is_empty()) {
+        let id = f.track_id.as_deref().unwrap_or_default().to_string();
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let label = if f.track_label.trim().is_empty() { id.clone() } else { f.track_label.trim().to_string() };
+        out.push(json!({ "id": id, "label": label, "original": f.audio_original }));
+    }
+    // The original track first, then the dubs in the order YouTube listed them.
+    out.sort_by_key(|v| !v["original"].as_bool().unwrap_or(false));
+    out
+}
+
+fn pick<'a>(fmts: &'a [Fmt], c: Choice, audio_pick: Option<&str>) -> Option<(&'a Fmt, Option<&'a Fmt>)> {
+    let audio_fmts: Vec<&Fmt> = fmts.iter().filter(|f| f.audio && !f.url.is_empty()).collect();
+    let wanted: Vec<&Fmt> = match audio_pick {
+        Some(id) => audio_fmts.iter().copied().filter(|f| f.track_id.as_deref() == Some(id)).collect(),
+        None => Vec::new(),
+    };
+    let pool = if wanted.is_empty() { &audio_fmts } else { &wanted };
+    let audio = pool.iter().copied().max_by_key(|f| (f.audio_original, f.audio_default, f.bitrate));
     if c.audio_only {
         return audio.map(|a| (a, None));
     }
@@ -542,7 +613,7 @@ fn storyboards(resp: &Value, duration: f64) -> Vec<Value> {
     out
 }
 
-fn build(video_id: &str, resp: &Value, next: Option<&Value>, c: Choice, ua: &str) -> Option<Vec<u8>> {
+fn build(video_id: &str, resp: &Value, next: Option<&Value>, c: Choice, ua: &str, audio_pick: Option<&str>) -> Option<Vec<u8>> {
     if !playable(resp) {
         return None;
     }
@@ -552,7 +623,7 @@ fn build(video_id: &str, resp: &Value, next: Option<&Value>, c: Choice, ua: &str
         return None;
     }
     let fmts = formats(resp);
-    let (video, audio) = pick(&fmts, c)?;
+    let (video, audio) = pick(&fmts, c, audio_pick)?;
     let headers = json!({ "User-Agent": ua, "Origin": ORIGIN, "Referer": format!("{ORIGIN}/") });
     let title = details["title"].as_str().unwrap_or(video_id).to_string();
     let mut out = json!({
@@ -566,6 +637,14 @@ fn build(video_id: &str, resp: &Value, next: Option<&Value>, c: Choice, ua: &str
         "chapters": chapters(next, duration),
         "webpage_url": format!("{ORIGIN}/watch?v={video_id}"),
     });
+    let tracks = audio_track_list(&fmts);
+    if !tracks.is_empty() {
+        out["gputube_audio_tracks"] = Value::Array(tracks);
+    }
+    let selected_audio = if c.audio_only { video.track_id.clone() } else { audio.and_then(|a| a.track_id.clone()) };
+    if let Some(id) = selected_audio {
+        out["gputube_audio_track"] = json!(id);
+    }
     if c.audio_only {
         let fmt = format_json(video, &headers);
         out["url"] = fmt["url"].clone();
@@ -595,9 +674,11 @@ fn build(video_id: &str, resp: &Value, next: Option<&Value>, c: Choice, ua: &str
 /// `backend::mpv::format_at` produces). A yt-dlp-shaped JSON answer on success.
 pub(crate) fn resolve(video_id: &str, format_selector: &str) -> Option<Vec<u8>> {
     let c = choice(format_selector)?;
+    let audio_pick = audio_track_choice(video_id);
+    let audio_pick = audio_pick.as_deref();
     let (player_res, next_res) = responses(video_id);
     if let Some(player_res) = player_res.as_ref() {
-        if let Some(out) = build(video_id, player_res, next_res.as_ref(), c, VISION_UA) {
+        if let Some(out) = build(video_id, player_res, next_res.as_ref(), c, VISION_UA, audio_pick) {
             return Some(out);
         }
     }
@@ -617,7 +698,7 @@ pub(crate) fn resolve(video_id: &str, format_selector: &str) -> Option<Vec<u8>> 
     }
     unlock_stream_urls(&mut tv, &player).ok()?;
     let next = next_rx.recv_timeout(Duration::from_millis(1200)).ok().and_then(Result::ok);
-    build(video_id, &tv, next.as_ref(), c, TV_UA)
+    build(video_id, &tv, next.as_ref(), c, TV_UA, audio_pick)
 }
 
 #[cfg(test)]
@@ -649,6 +730,8 @@ mod tests {
             bitrate,
             audio_default: default,
             audio_original: default,
+            track_id: None,
+            track_label: String::new(),
         };
         let fmts = vec![
             make(1, false, 1080, 1920, "av01.0.08M.08", 2000, true),
@@ -658,13 +741,45 @@ mod tests {
             make(5, true, 0, 0, "opus", 64, false),
         ];
         let c = Choice { audio_only: false, max_height: Some(1080), skip_av1: true };
-        let (v, a) = pick(&fmts, c).unwrap();
+        let (v, a) = pick(&fmts, c, None).unwrap();
         assert_eq!(v.itag, 2);
         assert_eq!(a.unwrap().itag, 4);
-        let (v, _) = pick(&fmts, Choice { max_height: Some(720), ..c }).unwrap();
+        let (v, _) = pick(&fmts, Choice { max_height: Some(720), ..c }, None).unwrap();
         assert_eq!(v.itag, 3);
-        let (a, _) = pick(&fmts, Choice { audio_only: true, ..c }).unwrap();
+        let (a, _) = pick(&fmts, Choice { audio_only: true, ..c }, None).unwrap();
         assert_eq!(a.itag, 4);
+    }
+
+    #[test]
+    fn audio_tracks_are_listed_and_selectable() {
+        let make = |itag: u64, h: u32, track: Option<(&str, &str, bool)>| Fmt {
+            itag,
+            url: format!("https://example/{itag}"),
+            mime: if h == 0 { "audio/webm; codecs=\"opus\"" } else { "video/mp4; codecs=\"vp9\"" }.into(),
+            codecs: "opus".into(),
+            audio: h == 0,
+            width: if h == 0 { 0 } else { 1920 },
+            height: h,
+            fps: 30.0,
+            bitrate: 1000,
+            audio_default: track.map_or(true, |(_, _, orig)| orig),
+            audio_original: track.map_or(true, |(_, _, orig)| orig),
+            track_id: track.map(|(id, _, _)| id.to_string()),
+            track_label: track.map(|(_, label, _)| label.to_string()).unwrap_or_default(),
+        };
+        let fmts = vec![
+            make(1, 1080, None),
+            make(2, 0, Some(("en.1", "English", false))),
+            make(3, 0, Some(("ru.4", "Russian original", true))),
+        ];
+        let c = Choice { audio_only: false, max_height: Some(1080), skip_av1: false };
+        let tracks = audio_track_list(&fmts);
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0]["label"], "Russian original");
+        let (_, a) = pick(&fmts, c, None).unwrap();
+        assert_eq!(a.unwrap().itag, 3);
+        let (_, a) = pick(&fmts, c, Some("en.1")).unwrap();
+        assert_eq!(a.unwrap().itag, 2);
     }
 
     #[test]

@@ -54,7 +54,7 @@ pub(crate) const ACCOUNT_ONLY: [&str; 8] = [
 ];
 
 pub(crate) const SUB_TOGGLES: [Toggle; 2] = [
-    ("Subtitles", "Show subtitles on videos (the CC button or V turns them off for one video)", |s| &mut s.subtitles),
+    ("Subtitles", "Show subtitles on videos; the CC button or V turns them on or off and keeps that choice for later videos", |s| &mut s.subtitles),
     ("Auto-generated captions", "Also use YouTube's automatic and translated captions when a video has none of its own", |s| &mut s.sub_auto),
 ];
 
@@ -109,7 +109,7 @@ pub(crate) const BUTTON_TOGGLES: [Toggle; 13] = [
     ("Watch later", "Add the video to Watch later in one click (W)", |s| &mut s.watch_later_button),
     ("Like", "Like the video, or remove your like", |s| &mut s.like_button),
     ("Dislike", "Dislike the video, or remove your dislike", |s| &mut s.dislike_button),
-    ("Volume", "Mute button and volume bar next to the speed button", |s| &mut s.volume_control),
+    ("Volume", "Mute button and volume bar on the player controls", |s| &mut s.volume_control),
     ("Subtitles", "CC button: subtitles on / off for the video (V); on the hover bar over the video, or under the player without it (hover controls off, picture-in-picture, casting); language and size are under Subtitles", |s| &mut s.subtitles_button),
     ("Cast", "Send the video to another device (T); the button shows once a Cast command (Settings) or a [cast] target (config.toml) exists", |s| &mut s.cast_button),
     ("Share", "Copy the video's link", |s| &mut s.share_button),

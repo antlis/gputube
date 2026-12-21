@@ -215,8 +215,13 @@ pub(crate) struct GpuTube {
     pub(crate) menu_queue: Option<Arc<[Video]>>,
     /// The playlists that menu offers for the video id, with whether it is in each; None while loading.
     pub(crate) menu_lists: Option<(String, Option<Vec<account::SaveOption>>)>,
-    /// That menu was opened by right-clicking the playing video, so it also has the player rows.
+    /// Filter typed into the right-click video menu's Save to playlist list, and its focus.
+    pub(crate) menu_filter: String,
+    pub(crate) menu_filter_focus: FocusHandle,
+    /// That menu was opened for the playing video.
     pub(crate) player_menu: bool,
+    /// The player menu is the gear settings panel (not the right-click context menu).
+    pub(crate) gear_menu: bool,
     /// A quality picked for one video (its id, and a height or 0 for audio only) instead of the
     /// settings' maximum; dropped when another video starts.
     pub(crate) quality: Option<(String, u32)>,
@@ -230,14 +235,15 @@ pub(crate) struct GpuTube {
     pub(crate) dearrow: HashMap<String, Option<dearrow::Branding>>,
     /// The player menu's quality list is open.
     pub(crate) quality_menu: bool,
+    /// The player menu's playback speed list is open.
+    pub(crate) speed_menu: bool,
+    /// The player menu's audio track list is open.
+    pub(crate) audio_menu: bool,
+    /// Audio tracks of the playing video (id, label) and the selected one, collected when the
+    /// player menu opens.
+    pub(crate) menu_audio: Vec<(String, String)>,
+    pub(crate) menu_audio_current: Option<String>,
     pub(crate) sleep: Option<Sleep>,
-    /// Captions picked for one video in the player menu: its id, the language code and whether
-    /// generated; the subtitles and the Transcript tab use them instead of Settings → Subtitles.
-    pub(crate) sub_pick: Option<(String, String, bool)>,
-    /// The player menu's subtitle list is open.
-    pub(crate) sub_menu: bool,
-    /// The caption tracks of the video `caption_langs.0` (None while they load).
-    pub(crate) caption_langs: Option<(String, Option<Result<Vec<yt::CaptionLang>, String>>)>,
     /// The player menu's sleep timer list is open.
     pub(crate) sleep_menu: bool,
     /// The pointer is over the menu (it closes 2 seconds after the pointer is away).
@@ -500,18 +506,22 @@ impl GpuTube {
             playlist_owner: None,
             menu_queue: None,
             player_menu: false,
+            gear_menu: false,
             quality: None,
             votes: None,
             net_test: None,
             tools_missing: Vec::new(),
             dearrow: HashMap::new(),
             quality_menu: false,
+            speed_menu: false,
+            audio_menu: false,
+            menu_audio: Vec::new(),
+            menu_audio_current: None,
             sleep: None,
-            sub_pick: None,
-            sub_menu: false,
-            caption_langs: None,
             sleep_menu: false,
             menu_lists: None,
+            menu_filter: String::new(),
+            menu_filter_focus: cx.focus_handle(),
             menu_hovered: false,
             pip: false,
             casting: None,
@@ -684,9 +694,8 @@ impl GpuTube {
             self.confirm_unsub = None;
             cx.notify();
         }
-        if !self.menu_hovered && self.video_menu.as_ref().is_some_and(|m| m.3.elapsed() > Duration::from_secs(2)) {
-            self.close_video_menu(cx);
-        }
+        // Context menus stay open until an outside click or Escape; the gear menu sits above the
+        // controls, away from the pointer that opened it.
         if !self.menu_hovered && self.playlist_menu.as_ref().is_some_and(|m| m.2.elapsed() > Duration::from_secs(2)) {
             self.playlist_menu = None;
             cx.notify();
@@ -721,7 +730,7 @@ impl GpuTube {
         let url = self.current.as_ref().map(|v| self.media_path(v));
         let was_loading = self.loading;
         if let Some(s) = &state {
-            if s.idle || (s.playing && Some(&s.path) == url.as_ref()) {
+            if playback::load_finished(s, url.as_deref(), self.load_started.elapsed()) {
                 self.loading = false;
             }
             // Volume keys over the video are handled by mpv itself: remember its volume.
@@ -754,7 +763,6 @@ impl GpuTube {
                         self.play(v, None, cx);
                     }
                 }
-                "speed" => self.cycle_speed(cx),
                 "pip" => self.toggle_pip(cx),
                 "subtitles" => self.toggle_subtitles(cx),
                 "fullscreen" => {
@@ -762,9 +770,14 @@ impl GpuTube {
                         self.player.set_fullscreen(!self.fullscreen);
                     }
                 }
-                a if a.starts_with("menu") && !self.fullscreen => {
+                a if a.starts_with("menu") => {
                     if let Some(at) = player::menu_position(a) {
                         self.open_player_menu(at, window, cx);
+                    }
+                }
+                a if a.starts_with("gear") => {
+                    if let Some(at) = player::menu_position(a) {
+                        self.open_gear_menu(at, window, cx);
                     }
                 }
                 _ => {}

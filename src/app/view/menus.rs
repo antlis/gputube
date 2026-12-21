@@ -121,37 +121,82 @@ impl GpuTube {
         )
     }
 
-    /// The right-click menu of a video: copy link, Up next, Watch later, then the playlists in a
-    /// scrolling list. A backdrop closes it.
+    /// The right-click menu of a video: actions, the player rows when opened over the player,
+    /// and the playlists in a scrolling list. A backdrop closes it.
     pub(crate) fn render_video_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let (video, pos, over_player, _) = self.video_menu.clone()?;
         let can_save = self.cfg.has_auth() || self.local_data();
+        let gear = self.player_menu && self.gear_menu;
+        let show_save = can_save && !self.player_menu;
         let queued = self.up_next.iter().any(|v| v.id == video.id);
         let downloaded = self.library.iter().any(|s| s.video.id == video.id);
-        let row = |id: &'static str| div().id(id).px_3().py_2().text_sm().cursor_pointer().text_color(themed(TEXT)).hover(|d| d.bg(themed(BORDER)));
+        let icon_cell = |icon: &'static str| {
+            div()
+                .size(px(16.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(svg().path(icons::path(icon)).size(px(15.)).text_color(themed(MUTED)))
+        };
+        let row = |id: &'static str, icon: Option<&'static str>, label: String| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .text_sm()
+                .cursor_pointer()
+                .text_color(themed(TEXT))
+                .hover(|d| d.bg(themed(BORDER)))
+                .child(
+                    div()
+                        .size(px(16.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when_some(icon, |d, name| d.child(icon_cell(name))),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(label))
+        };
+        let check = |ticked: bool| {
+            div()
+                .size(px(16.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(ticked, |d| d.child(svg().path(icons::path("check")).size(px(14.)).text_color(themed(ACCENT))))
+        };
         // Ticked when the video is already in the playlist; clicking toggles, like the groups menu.
         let lists = self.menu_lists.as_ref().filter(|(id, _)| *id == video.id).and_then(|(_, l)| l.clone());
         let loading = lists.is_none();
+        let total_lists = lists.as_ref().map_or(0, Vec::len);
+        let query = self.menu_filter.trim().to_lowercase();
         let list_rows: Vec<_> = lists
             .unwrap_or_default()
             .into_iter()
+            .filter(|o| query.is_empty() || o.title.to_lowercase().contains(&query))
             .enumerate()
             .map(|(i, o)| {
                 let (v, member) = (video.clone(), o.contains);
                 let pl = Group { id: o.id.clone(), title: o.title.clone(), url: String::new(), thumb: None, subscribers: None, privacy: None };
                 div()
                     .id(("video-menu-playlist", i))
-                    .px_3()
-                    .py_2()
                     .flex()
                     .items_center()
                     .gap_2()
+                    .px_3()
+                    .py_2()
                     .text_sm()
                     .cursor_pointer()
                     .text_color(themed(TEXT))
                     .hover(|d| d.bg(themed(BORDER)))
-                    .child(div().w(px(14.)).flex_none().when(member, |d| d.child(svg().path(icons::path("check")).size(px(14.)).text_color(themed(ACCENT)))))
-                    .child(div().truncate().child(o.title.clone()))
+                    .child(check(member))
+                    .child(div().min_w_0().truncate().child(o.title.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.close_video_menu(cx);
                         if member {
@@ -163,68 +208,129 @@ impl GpuTube {
             })
             .collect();
         let n_lists = list_rows.len();
-        // Fixed rows: title, Copy link, Up next, [Delete download], [Watch later, divider, "Save to playlist"]. The
-        // list shows at most 5½ rows (the cut-off one says it scrolls), less if the window is short.
-        const MENU_W: f32 = 240.;
-        const ROW_H: f32 = 36.;
-        const EDGE: f32 = 48.;
-        let fixed_h = 28. + ROW_H * if downloaded { 3. } else { 2. } + if self.menu_queue.is_some() && self.cast_available() { ROW_H * self.cast_targets().len() as f32 } else { 0. } + if can_save { ROW_H + 9. + 24. } else { 0. } + if self.player_menu { ROW_H * (8. + if self.quality_menu { 10. } else { 0. } + if self.sleep_menu { 7. } else { 0. } + if self.sub_menu { self.sub_choices().len() as f32 } else { 0. }) + 9. } else { 0. };
-        let win = window.viewport_size();
-        let (win_w, mut win_h) = (f32::from(win.width), f32::from(win.height));
-        if let Some(display) = window.display(cx) {
-            let top_on_screen = f32::from(window.window_bounds().get_bounds().origin.y);
-            win_h = win_h.min(f32::from(display.bounds().size.height) - top_on_screen);
+        let no_matches = total_lists > 0 && n_lists == 0;
+
+        // One panel at a time: the main menu, or the list for the submenu that was opened.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Page {
+            Quality,
+            Speed,
+            Audio,
+            Sleep,
         }
-        let list_max = (ROW_H * 5.5).min(win_h - fixed_h - EDGE).max(ROW_H);
-        let list_h = if can_save { (n_lists as f32 * ROW_H).max(ROW_H).min(list_max) } else { 0. };
-        let column_right = if over_player { win_w } else { self.settings.split * win_w };
-        let left = f32::from(pos.x).min(column_right - MENU_W - 8.).max(8.);
-        // Too short a window for every row: the menu itself scrolls (the playlists already
-        // shrank to one row above).
-        let avail = (win_h - EDGE - 8.).max(ROW_H * 4.);
-        let top = f32::from(pos.y).min(win_h - (fixed_h + list_h).min(avail) - EDGE).max(8.);
-        let (v_copy, v_queue, v_later, v_separate) = (video.clone(), video.clone(), video.clone(), video.clone());
-        let player_menu = self.player_menu;
+        let page = if gear {
+            if self.quality_menu {
+                Some(Page::Quality)
+            } else if self.speed_menu {
+                Some(Page::Speed)
+            } else if self.audio_menu {
+                Some(Page::Audio)
+            } else if self.sleep_menu {
+                Some(Page::Sleep)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
         let speed = self.settings.speed;
-        // Quality: only for a video streaming here (not a downloaded file, not while casting).
-        let streaming = self.casting.is_none() && self.current.as_ref().is_some_and(|v| self.media_path(v) == v.url());
-        let picked = self.picked_quality();
-        let quality_label = match (picked, self.state.as_ref().and_then(|s| s.height)) {
-            (Some(0), _) => "audio only".to_string(),
-            (_, Some(h)) => format!("{h}p"),
-            _ => "…".to_string(),
-        };
-        // Subtitles: the language list (see `sub_choices`); the row says what shows now.
-        let sub_choices = if self.sub_menu { self.sub_choices() } else { Vec::new() };
-        let sub_label = match &self.sub_pick {
-            _ if !self.state.as_ref().is_some_and(|s| s.sub_on) => "off".to_string(),
-            Some((v, code, _)) if self.current.as_ref().is_some_and(|c| c.id == *v) => code.clone(),
-            _ => "on".to_string(),
-        };
-        let sub_rows: Vec<_> = sub_choices
-            .into_iter()
+        let speed_rows: Vec<_> = SPEEDS
+            .iter()
             .enumerate()
-            .map(|(i, (label, choice, ticked))| {
-                let info = choice == SubChoice::Info;
+            .filter(|_| page == Some(Page::Speed))
+            .map(|(i, &v)| {
                 div()
-                    .id(("video-menu-sub-option", i))
-                    .pl_6()
-                    .pr_3()
-                    .py_2()
+                    .id(("video-menu-speed-option", i))
                     .flex()
                     .items_center()
                     .gap_2()
+                    .px_3()
+                    .py_2()
                     .text_sm()
-                    .text_color(if info { themed(MUTED) } else { themed(TEXT) })
-                    .when(!info, |d| d.cursor_pointer().hover(|d| d.bg(themed(BORDER))))
-                    .child(div().w(px(14.)).flex_none().when(ticked, |d| d.child(svg().path(icons::path("check")).size(px(14.)).text_color(themed(ACCENT)))))
+                    .cursor_pointer()
+                    .text_color(themed(TEXT))
+                    .hover(|d| d.bg(themed(BORDER)))
+                    .child(check((v - speed).abs() < 0.001))
+                    .child(if (v - 1.0).abs() < 0.001 { format!("{v}× (Normal)") } else { format!("{v}×") })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_video_menu(cx);
+                        this.set_speed(v, cx);
+                    }))
+            })
+            .collect();
+        // Quality: only for a video streaming here (not a downloaded file, not while casting).
+        let streaming = self.casting.is_none() && self.current.as_ref().is_some_and(|v| self.media_path(v) == v.url());
+        let picked = self.picked_quality();
+        let audio_only = picked.map_or(self.settings.audio_only, |h| h == 0);
+        let quality_label = match picked {
+            Some(0) => "audio only".to_string(),
+            Some(h) => format!("{h}p"),
+            None if audio_only => "audio only".to_string(),
+            None => self.state.as_ref().and_then(|s| s.height).map(|h| format!("Auto ({h}p)")).unwrap_or_else(|| "Auto".to_string()),
+        };
+        let quality_choices = [None, Some(2160), Some(1440), Some(1080), Some(720), Some(480), Some(360), Some(240), Some(144), Some(0)];
+        let quality_rows: Vec<_> = quality_choices
+            .into_iter()
+            .enumerate()
+            .filter(|_| page == Some(Page::Quality))
+            .map(|(i, q)| {
+                let label = match q {
+                    None => format!("Auto (up to {}p)", self.settings.max_quality),
+                    Some(0) => "Audio only".to_string(),
+                    Some(h) => format!("{h}p"),
+                };
+                div()
+                    .id(("video-menu-quality-option", i))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .text_sm()
+                    .cursor_pointer()
+                    .text_color(themed(TEXT))
+                    .hover(|d| d.bg(themed(BORDER)))
+                    .child(check(q == picked))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_video_menu(cx);
+                        this.pick_quality(q, cx);
+                    }))
+            })
+            .collect();
+
+        let audio_pickable = self.menu_audio.len() > 1;
+        let audio_label = self
+            .menu_audio
+            .iter()
+            .find(|(id, _)| self.menu_audio_current.as_deref() == Some(id.as_str()))
+            .map_or_else(|| "default".to_string(), |(_, label)| label.clone());
+        let audio_rows: Vec<_> = self
+            .menu_audio
+            .iter()
+            .enumerate()
+            .filter(|_| page == Some(Page::Audio))
+            .map(|(i, (id, label))| {
+                let ticked = self.menu_audio_current.as_deref() == Some(id.as_str());
+                let (id, label) = (id.clone(), label.clone());
+                div()
+                    .id(("video-menu-audio-option", i))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .text_sm()
+                    .cursor_pointer()
+                    .text_color(themed(TEXT))
+                    .hover(|d| d.bg(themed(BORDER)))
+                    .child(check(ticked))
                     .child(div().min_w_0().truncate().child(label.clone()))
-                    .when(!info, |d| {
-                        d.on_click(cx.listener(move |this, _, _, cx| {
-                            this.close_video_menu(cx);
-                            this.pick_sub(choice.clone(), label.clone(), cx);
-                        }))
-                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_video_menu(cx);
+                        this.pick_audio_track(id.clone(), label.clone(), cx);
+                    }))
             })
             .collect();
         // Sleep timer: off, end of this video (not while casting: the receiver goes on by
@@ -234,8 +340,8 @@ impl GpuTube {
             [(None, "Off"), (Some(0), "End of this video"), (Some(15), "15 min"), (Some(30), "30 min"), (Some(45), "45 min"), (Some(60), "60 min"), (Some(90), "90 min")];
         let sleep_rows: Vec<_> = sleep_choices
             .into_iter()
-            .filter(|_| self.sleep_menu)
             .filter(|(m, _)| *m != Some(0) || self.casting.is_none())
+            .filter(|_| page == Some(Page::Sleep))
             .enumerate()
             .map(|(i, (minutes, label))| {
                 let ticked = match minutes {
@@ -245,17 +351,16 @@ impl GpuTube {
                 };
                 div()
                     .id(("video-menu-sleep-option", i))
-                    .pl_6()
-                    .pr_3()
-                    .py_2()
                     .flex()
                     .items_center()
                     .gap_2()
+                    .px_3()
+                    .py_2()
                     .text_sm()
                     .cursor_pointer()
                     .text_color(themed(TEXT))
                     .hover(|d| d.bg(themed(BORDER)))
-                    .child(div().w(px(14.)).flex_none().when(ticked, |d| d.child(svg().path(icons::path("check")).size(px(14.)).text_color(themed(ACCENT)))))
+                    .child(check(ticked))
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.close_video_menu(cx);
@@ -264,37 +369,7 @@ impl GpuTube {
                     }))
             })
             .collect();
-        // The list: the settings' maximum, the usual heights, audio only; ticked: in use.
-        let quality_rows: Vec<_> = [None, Some(2160), Some(1440), Some(1080), Some(720), Some(480), Some(360), Some(240), Some(144), Some(0)]
-            .into_iter()
-            .filter(|_| self.quality_menu)
-            .enumerate()
-            .map(|(i, q)| {
-                let label = match q {
-                    None => format!("Auto (up to {}p)", self.settings.max_quality),
-                    Some(0) => "Audio only".to_string(),
-                    Some(h) => format!("{h}p"),
-                };
-                div()
-                    .id(("video-menu-quality-option", i))
-                    .pl_6()
-                    .pr_3()
-                    .py_2()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_sm()
-                    .cursor_pointer()
-                    .text_color(themed(TEXT))
-                    .hover(|d| d.bg(themed(BORDER)))
-                    .child(div().w(px(14.)).flex_none().when(q == picked, |d| d.child(svg().path(icons::path("check")).size(px(14.)).text_color(themed(ACCENT)))))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.close_video_menu(cx);
-                        this.pick_quality(q, cx);
-                    }))
-            })
-            .collect();
+
         // One row per cast target: this video and the ones after it in its list.
         let rest: Option<Vec<Video>> = self
             .menu_queue
@@ -314,12 +389,16 @@ impl GpuTube {
                         let (rest, target) = (rest.clone(), name.clone());
                         div()
                             .id(("video-menu-cast", i))
+                            .flex()
+                            .items_center()
+                            .gap_2()
                             .px_3()
                             .py_2()
                             .text_sm()
                             .cursor_pointer()
                             .text_color(themed(TEXT))
                             .hover(|d| d.bg(themed(BORDER)))
+                            .child(icon_cell("cast"))
                             .child(if many { format!("Cast {label} to {name}") } else { format!("Cast {label}") })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.close_video_menu(cx);
@@ -329,6 +408,417 @@ impl GpuTube {
                     .collect()
             })
             .unwrap_or_default();
+
+        const MENU_W: f32 = 280.;
+        const ROW_H: f32 = 36.;
+        const TITLE_H: f32 = 32.;
+        const SEARCH_H: f32 = 30.;
+        const DIVIDER_H: f32 = 9.;
+        const PAD: f32 = 8.;
+        const EDGE: f32 = 48.;
+        let option_rows = match page {
+            Some(Page::Quality) => quality_choices.len(),
+            Some(Page::Speed) => SPEEDS.len(),
+            Some(Page::Audio) => audio_rows.len(),
+            Some(Page::Sleep) => sleep_choices.iter().filter(|(m, _)| *m != Some(0) || self.casting.is_none()).count(),
+            None => 0,
+        };
+        let title_h = if self.player_menu { 0. } else { TITLE_H };
+        let save_h = if can_save { ROW_H + if show_save { DIVIDER_H + 24. + SEARCH_H } else { 0. } } else { 0. };
+        let gear_rows = 4 + usize::from(streaming) + usize::from(audio_pickable);
+        let context_rows = 3;
+        let fixed_h = if page.is_some() {
+            ROW_H * (1 + option_rows) as f32
+        } else if gear {
+            ROW_H * gear_rows as f32
+        } else {
+            let player_h = if self.player_menu { ROW_H * context_rows as f32 + DIVIDER_H } else { 0. };
+            let cast_h = cast_rows.len() as f32 * ROW_H;
+            let actions_h = ROW_H * (3. + if downloaded { 1. } else { 0. });
+            title_h + player_h + cast_h + actions_h + save_h
+        };
+        let win = window.viewport_size();
+        let (win_w, mut win_h) = (f32::from(win.width), f32::from(win.height));
+        if let Some(display) = window.display(cx) {
+            let top_on_screen = f32::from(window.window_bounds().get_bounds().origin.y);
+            win_h = win_h.min(f32::from(display.bounds().size.height) - top_on_screen);
+        }
+        let avail = (win_h - EDGE - 8.).max(ROW_H * 4.);
+        let list_max = (ROW_H * 5.5).min((avail - fixed_h - PAD).max(ROW_H));
+        // Anchor the menu using the full main-menu height (including the playlist area and
+        // subpage rows) so rows that arrive asynchronously do not move or shake the open menu.
+        let anchor_fixed = if gear {
+            ROW_H * gear_rows as f32
+        } else {
+            let player_h = if self.player_menu { ROW_H * context_rows as f32 + DIVIDER_H } else { 0. };
+            let cast_h = cast_rows.len() as f32 * ROW_H;
+            let actions_h = ROW_H * (3. + if downloaded { 1. } else { 0. });
+            title_h + player_h + cast_h + actions_h + save_h
+        };
+        let anchor_list_max = (ROW_H * 5.5).min((avail - anchor_fixed - PAD).max(ROW_H));
+        let anchor_h = (PAD + anchor_fixed + if show_save { anchor_list_max } else { 0. }).min(avail);
+        let column_right = if over_player { win_w } else { self.settings.split * win_w };
+        let left = f32::from(pos.x).min(column_right - MENU_W - 8.).max(8.);
+        let top = f32::from(pos.y).min(win_h - anchor_h - EDGE).max(8.);
+        let (v_copy, v_queue, v_later, v_separate) = (video.clone(), video.clone(), video.clone(), video.clone());
+        let filter_focused = self.menu_filter_focus.is_focused(window);
+        let filter_empty = self.menu_filter.is_empty();
+        let playlist_filter = div()
+            .id("video-menu-playlist-filter")
+            .track_focus(&self.menu_filter_focus)
+            .mx_2()
+            .mb_1()
+            .px_2()
+            .py(px(5.))
+            .rounded_md()
+            .bg(themed(BG))
+            .border_1()
+            .border_color(if filter_focused { themed(MUTED) } else { themed(BORDER) })
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_xs()
+            .cursor_text()
+            .child(svg().path(icons::path("search")).size(px(12.)).flex_none().text_color(themed(MUTED)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(if filter_empty { themed(MUTED) } else { themed(TEXT) })
+                    .map(|d| match (filter_empty, filter_focused) {
+                        (_, true) => d.text_color(themed(TEXT)).child(self.caret_text("menu-filter", &self.menu_filter, "Filter playlists")),
+                        (true, false) => d.text_color(themed(MUTED)).child("Filter playlists"),
+                        _ => d.text_color(themed(TEXT)).child(self.menu_filter.clone()),
+                    }),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                window.focus(&this.menu_filter_focus);
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                match edit_text(&mut this.caret, "menu-filter", &mut this.menu_filter, ev, cx) {
+                    Edit::Cancel => {
+                        this.menu_filter.clear();
+                        window.focus(&this.root_focus);
+                        this.close_video_menu(cx);
+                    }
+                    Edit::Submit | Edit::Changed | Edit::Moved => {}
+                    Edit::Ignored => {
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }));
+
+        let body = if let Some(page) = page {
+            let title = match page {
+                Page::Quality => "Quality",
+                Page::Speed => "Playback speed",
+                Page::Audio => "Audio track",
+                Page::Sleep => "Sleep timer",
+            };
+            let options = match page {
+                Page::Quality => quality_rows,
+                Page::Speed => speed_rows,
+                Page::Audio => audio_rows,
+                Page::Sleep => sleep_rows,
+            };
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id("video-menu-back")
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(themed(TEXT))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(themed(BORDER)))
+                        .child(svg().path(icons::path("arrow-left")).size(px(16.)).text_color(themed(MUTED)))
+                        .child(title)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.quality_menu = false;
+                            this.speed_menu = false;
+                            this.audio_menu = false;
+                            this.sleep_menu = false;
+                            cx.notify();
+                        })),
+                )
+                .children(options)
+        } else {
+            let mut body = div().flex().flex_col();
+            if !self.player_menu {
+                body = body.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .border_b_1()
+                        .border_color(themed(BORDER))
+                        .text_xs()
+                        .text_color(themed(MUTED))
+                        .truncate()
+                        .child(video.title.clone()),
+                );
+            }
+            if gear {
+                body = body
+                    .when(streaming, |d| {
+                        d.child(
+                            row("video-menu-quality", Some("sliders"), "Quality".into())
+                                .child(div().text_xs().text_color(themed(MUTED)).child(quality_label))
+                                .child(svg().path(icons::path("chevron-right")).size(px(14.)).text_color(themed(MUTED)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.quality_menu = true;
+                                    this.speed_menu = false;
+                                    this.audio_menu = false;
+                                    this.sleep_menu = false;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        row("video-menu-speed", Some("gauge"), "Playback speed".into())
+                            .child(div().text_xs().text_color(themed(MUTED)).child(format!("{speed}×")))
+                            .child(svg().path(icons::path("chevron-right")).size(px(14.)).text_color(themed(MUTED)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.speed_menu = true;
+                                this.quality_menu = false;
+                                this.audio_menu = false;
+                                this.sleep_menu = false;
+                                cx.notify();
+                            })),
+                    )
+                    .when(audio_pickable, |d| {
+                        d.child(
+                            row("video-menu-audio", Some("volume"), "Audio track".into())
+                                .child(div().text_xs().text_color(themed(MUTED)).child(audio_label))
+                                .child(svg().path(icons::path("chevron-right")).size(px(14.)).text_color(themed(MUTED)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.audio_menu = true;
+                                    this.quality_menu = false;
+                                    this.speed_menu = false;
+                                    this.sleep_menu = false;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        row("video-menu-audio-only", Some("music"), "Audio only".into())
+                            .child(
+                                div()
+                                    .w(px(30.))
+                                    .h(px(16.))
+                                    .p(px(2.))
+                                    .rounded_full()
+                                    .flex()
+                                    .flex_none()
+                                    .when(audio_only, |d| d.justify_end())
+                                    .bg(if audio_only { themed(ACCENT) } else { themed(BORDER) })
+                                    .child(div().size(px(12.)).rounded_full().bg(themed(ON_ACCENT))),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.close_video_menu(cx);
+                                this.toggle_audio_only(cx);
+                            })),
+                    )
+                    .child(
+                        row("video-menu-loop", Some("loop"), "Loop".into()).on_click(cx.listener(|this, _, _, cx| {
+                            this.close_video_menu(cx);
+                            this.player.toggle_loop();
+                        })),
+                    )
+                    .child(
+                        row("video-menu-sleep", Some("moon"), "Sleep timer".into())
+                            .child(div().text_xs().text_color(themed(MUTED)).child(sleep_label))
+                            .child(svg().path(icons::path("chevron-right")).size(px(14.)).text_color(themed(MUTED)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sleep_menu = true;
+                                this.quality_menu = false;
+                                this.speed_menu = false;
+                                this.audio_menu = false;
+                                cx.notify();
+                            })),
+                    );
+            } else {
+                if self.player_menu {
+                    body = body
+                        .child(
+                            row("video-menu-loop", Some("loop"), "Loop".into()).on_click(cx.listener(|this, _, _, cx| {
+                                this.close_video_menu(cx);
+                                this.player.toggle_loop();
+                            })),
+                        )
+                        .child(
+                            row("video-menu-stats", Some("stats"), "Stats".into()).on_click(cx.listener(|this, _, _, cx| {
+                                this.close_video_menu(cx);
+                                this.player.toggle_stats();
+                            })),
+                        )
+                        .child(
+                            row("video-menu-time", Some("recent"), "Copy link at current time".into()).on_click(cx.listener(|this, _, _, cx| {
+                                this.close_video_menu(cx);
+                                this.copy_link_at_time(cx);
+                            })),
+                        )
+                        .child(div().my_1().h(px(1.)).bg(themed(BORDER)));
+                }
+                body = body
+                .children(cast_rows)
+                .child(
+                    row("video-menu-separate", Some("pip"), "Play in separate window".into()).on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_video_menu(cx);
+                        this.play_separate(&v_separate, cx);
+                    })),
+                )
+                .child(
+                    row("video-menu-copy", Some("link"), "Copy link".into()).on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_video_menu(cx);
+                        this.copy_video_link(&v_copy, cx);
+                    })),
+                )
+                .child(
+                    row("video-menu-queue", Some("queue"), if queued { "Remove from Up next" } else { "Add to Up next" }.into()).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.close_video_menu(cx);
+                            if queued {
+                                this.dequeue(&v_queue.id, cx);
+                            } else {
+                                this.enqueue(v_queue.clone(), cx);
+                            }
+                        },
+                    )),
+                )
+                .when(downloaded, |d| {
+                    let id = video.id.clone();
+                    d.child(
+                        row("video-menu-delete-download", Some("trash"), "Delete downloaded file".into()).on_click(cx.listener(move |this, _, _, cx| {
+                            this.close_video_menu(cx);
+                            this.delete_download(&id, cx);
+                        })),
+                    )
+                })
+                .when(can_save, |d| {
+                    d.child(
+                        row("video-menu-later", Some("watch-later"), "Save to Watch later".into()).on_click(cx.listener(move |this, _, _, cx| {
+                            this.close_video_menu(cx);
+                            this.add_to_watch_later(v_later.clone(), cx);
+                        })),
+                    )
+                })
+                .when(show_save, |d| {
+                    d.child(div().my_1().h(px(1.)).bg(themed(BORDER)))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .px_3()
+                                .pt_1()
+                                .pb_1()
+                                .text_xs()
+                                .text_color(themed(MUTED))
+                                .child(icon_cell("folder"))
+                                .child("Save to playlist"),
+                        )
+                        .child(playlist_filter)
+                        .child(div().id("video-menu-playlists").max_h(px(list_max)).overflow_y_scroll().children(list_rows))
+                        .when(n_lists == 0, |d| {
+                            d.child(div().px_3().py_1().text_xs().text_color(themed(MUTED)).child(if loading {
+                                "Loading playlists…"
+                            } else if no_matches {
+                                "No matching playlists"
+                            } else {
+                                "No playlists"
+                            }))
+                        })
+                });
+            }
+            body
+        };
+        // Gear menus open at the video's bottom-right above its controls, as Stream Tube does;
+        // right-click menus open at the pointer and snap inside the window.
+        let (anchor_pos, anchor_corner) = if self.player_menu {
+            if gear {
+                let embed = self.embed.as_ref().map(|e| e.borrow().bounds());
+                let scale = window.scale_factor();
+                embed
+                    .filter(|(_, _, w, h)| *w > 0 && *h > 0)
+                    .map_or((pos, gpui::Corner::TopLeft), |(x, y, w, h)| {
+                        let right = (x as f32 + w as f32) / scale;
+                        let bottom = (y as f32 + h as f32) / scale;
+                        (gpui::point(px(right - 12.), px(bottom - 64.)), gpui::Corner::BottomRight)
+                    })
+            } else {
+                (pos, gpui::Corner::TopLeft)
+            }
+        } else {
+            (pos, gpui::Corner::TopLeft)
+        };
+        let cut_hole = self.player_menu && over_player;
+        let hole_embed = self.embed.clone();
+        let hole = canvas(
+            move |b, window, _| {
+                if !cut_hole {
+                    return;
+                }
+                let Some(embed) = &hole_embed else { return };
+                let s = window.scale_factor();
+                let px = |v: gpui::Pixels| (f32::from(v) * s).round() as i32;
+                let x = px(b.origin.x);
+                let y = px(b.origin.y);
+                let w = (px(b.origin.x + b.size.width) - x).max(0) as u32;
+                let h = (px(b.origin.y + b.size.height) - y).max(0) as u32;
+                embed.borrow_mut().set_hole(Some((x, y, w, h)));
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        let panel = div()
+            .id("video-menu")
+            .relative()
+            .w(px(MENU_W))
+            .rounded_md()
+            .bg(themed(HOVER))
+            .border_1()
+            .border_color(themed(BORDER))
+            .shadow_lg()
+            .occlude()
+            .on_hover(cx.listener(|this, hovered: &bool, _, _| {
+                this.menu_hovered = *hovered;
+                if let (false, Some((_, _, _, at))) = (*hovered, &mut this.video_menu) {
+                    *at = Instant::now();
+                }
+            }))
+            .child(
+                div()
+                    .id("video-menu-body")
+                    .max_h(px(avail))
+                    .overflow_y_scroll()
+                    .py_1()
+                    .child(body),
+            )
+            .child(hole);
+        let placed = if self.player_menu {
+            gpui::anchored()
+                .position(anchor_pos)
+                .anchor(anchor_corner)
+                .snap_to_window_with_margin(px(8.))
+                .child(panel)
+                .into_any_element()
+        } else {
+            div().absolute().left(px(left)).top(px(top)).child(panel).into_any_element()
+        };
         Some(
             div()
                 .absolute()
@@ -343,116 +833,16 @@ impl GpuTube {
                         .left_0()
                         .size_full()
                         .occlude()
-                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_video_menu(cx)))
-                        .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| this.close_video_menu(cx))),
-                )
-                .child(
-                    div()
-                        .id("video-menu")
-                        .absolute()
-                        .left(px(left))
-                        .top(px(top))
-                        .max_h(px(avail))
-                        .overflow_y_scroll()
-                        .occlude()
-                        .on_hover(cx.listener(|this, hovered: &bool, _, _| {
-                            this.menu_hovered = *hovered;
-                            if let (false, Some((_, _, _, at))) = (*hovered, &mut this.video_menu) {
-                                *at = Instant::now();
-                            }
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                            window.focus(&this.root_focus);
+                            this.close_video_menu(cx);
                         }))
-                        .w(px(MENU_W))
-                        .py_1()
-                        .rounded_md()
-                        .bg(themed(HOVER))
-                        .border_1()
-                        .border_color(themed(BORDER))
-                        .shadow_lg()
-                        .child(div().px_3().py_1().text_xs().text_color(themed(MUTED)).truncate().child(video.title.clone()))
-                        .when(player_menu, |d| {
-                            d.child(row("video-menu-time").child("Copy link at current time").on_click(cx.listener(|this, _, _, cx| {
-                                this.close_video_menu(cx);
-                                this.copy_link_at_time(cx);
-                            })))
-                            .child(row("video-menu-loop").child("Loop").on_click(cx.listener(|this, _, _, cx| {
-                                this.close_video_menu(cx);
-                                this.player.toggle_loop();
-                            })))
-                            .child(row("video-menu-speed").child(format!("Speed: {speed}×, next")).on_click(cx.listener(|this, _, _, cx| {
-                                this.close_video_menu(cx);
-                                this.cycle_speed(cx);
-                            })))
-                            .when(streaming, |d| {
-                                d.child(row("video-menu-quality").child(format!("Quality: {quality_label} ›")).on_click(cx.listener(|this, _, _, cx| {
-                                    this.quality_menu = !this.quality_menu;
-                                    cx.notify();
-                                })))
-                                .children(quality_rows)
-                            })
-                            .child(row("video-menu-sleep").child(format!("Sleep: {sleep_label} ›")).on_click(cx.listener(|this, _, _, cx| {
-                                this.sleep_menu = !this.sleep_menu;
-                                cx.notify();
-                            })))
-                            .children(sleep_rows)
-                            .child(row("video-menu-subs").child(format!("Subtitles: {sub_label} ›")).on_click(cx.listener(|this, _, _, cx| {
-                                this.sub_menu = !this.sub_menu;
-                                if this.sub_menu {
-                                    this.load_caption_langs(cx);
-                                }
-                                cx.notify();
-                            })))
-                            .children(sub_rows)
-                            .child(row("video-menu-stats").child("Stats for nerds").on_click(cx.listener(|this, _, _, cx| {
-                                this.close_video_menu(cx);
-                                this.player.toggle_stats();
-                            })))
-                            .child(row("video-menu-browser").child("Open in browser").on_click(cx.listener(|this, _, _, cx| {
-                                this.close_video_menu(cx);
-                                this.open_in_browser(cx);
-                            })))
-                            .child(div().my_1().h(px(1.)).bg(themed(BORDER)))
-                        })
-                        .children(cast_rows)
-                        .child(row("video-menu-separate").child("Play in separate window").on_click(cx.listener(move |this, _, _, cx| {
+                        .on_mouse_down(MouseButton::Right, cx.listener(|this, _, window, cx| {
+                            window.focus(&this.root_focus);
                             this.close_video_menu(cx);
-                            this.play_separate(&v_separate, cx);
-                        })))
-                        .child(row("video-menu-copy").child("Copy link").on_click(cx.listener(move |this, _, _, cx| {
-                            this.close_video_menu(cx);
-                            this.copy_video_link(&v_copy, cx);
-                        })))
-                        .child(
-                            row("video-menu-queue").child(if queued { "Remove from Up next" } else { "Add to Up next" }).on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.close_video_menu(cx);
-                                    if queued {
-                                        this.dequeue(&v_queue.id, cx);
-                                    } else {
-                                        this.enqueue(v_queue.clone(), cx);
-                                    }
-                                },
-                            )),
-                        )
-                        .when(downloaded, |d| {
-                            let id = video.id.clone();
-                            d.child(row("video-menu-delete-download").child("Delete downloaded file").on_click(cx.listener(move |this, _, _, cx| {
-                                this.close_video_menu(cx);
-                                this.delete_download(&id, cx);
-                            })))
-                        })
-                        .when(can_save, |d| {
-                            d.child(row("video-menu-later").child("Save to Watch later").on_click(cx.listener(move |this, _, _, cx| {
-                                this.close_video_menu(cx);
-                                this.add_to_watch_later(v_later.clone(), cx);
-                            })))
-                            .child(div().my_1().h(px(1.)).bg(themed(BORDER)))
-                            .child(div().px_3().pb_1().text_xs().text_color(themed(MUTED)).child("Save to playlist"))
-                            .child(div().id("video-menu-playlists").max_h(px(list_max)).overflow_y_scroll().children(list_rows))
-                            .when(n_lists == 0, |d| {
-                                d.child(div().px_3().py_1().text_xs().text_color(themed(MUTED)).child(if loading { "Loading playlists…" } else { "No playlists" }))
-                            })
-                        }),
-                ),
+                        })),
+                )
+                .child(placed),
         )
     }
 

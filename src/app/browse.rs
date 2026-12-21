@@ -649,6 +649,10 @@ impl GpuTube {
 
     /// Home feed when logged in; otherwise more uploads from the current video's channel.
     pub(crate) fn load_recs(&mut self, cx: &mut Context<Self>) {
+        // Sponsored tiles used to be cached with their 16-character ad id instead of the video id.
+        if store::load_list::<Video>("recs").is_some_and(|items| items.iter().any(|v| v.id.len() != 11)) {
+            store::clear_list("recs");
+        }
         let channel = self.current.as_ref().and_then(|v| v.channel_url.clone());
         let auth = self.cfg.has_auth();
         if !auth && channel.is_none() {
@@ -709,7 +713,7 @@ impl GpuTube {
             return;
         }
         self.live_at = Some(Instant::now());
-        self.fetch(cx, "subs.live", |s| &mut s.live, None, move |cfg, on| yt::live_subscriptions(cfg, &channels, on));
+        self.fetch(cx, "subs.live", |s| &mut s.live, Some("subs.live".into()), move |cfg, on| yt::live_subscriptions(cfg, &channels, on));
     }
 
     /// The left column's list in display order (same order the views render).

@@ -38,7 +38,9 @@ impl Video {
         format!("https://www.youtube.com/watch?v={}", self.id)
     }
     pub fn thumb_url(&self) -> String {
-        format!("https://i.ytimg.com/vi/{}/mqdefault.jpg", self.id)
+        // 720p, like the card thumbnails a 168 pt recommendation uses on a Retina screen.
+        // `thumbs::fetch` falls back to mqdefault for older videos without a 720p image.
+        format!("https://i.ytimg.com/vi/{}/hq720.jpg", self.id)
     }
 }
 
@@ -637,45 +639,47 @@ pub fn live_subscriptions(cfg: &Config, channels: &[String], on: &mut dyn FnMut(
         false => Arc::new(Account::anonymous()),
     };
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let results = std::sync::Mutex::new(Vec::<(usize, Video)>::new());
-    let workers = 8.min(channels.len());
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, Vec<Video>)>();
+    // Asking ~1000 subscribed channels one by one is latency-bound; most answer without a live
+    // stream, so overlap many more requests instead of waiting on 8 at a time.
+    let workers = 32.min(channels.len());
     std::thread::scope(|scope| {
         for _ in 0..workers {
             let account = account.clone();
             let next = &next;
-            let results = &results;
-            scope.spawn(move || {
-                let mut local = Vec::new();
-                loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(channel) = channels.get(i) else { break };
-                    let mut found = Vec::new();
-                    if account
-                        .channel_videos(channel, crate::backend::account::ChannelTab::Live, 10, &mut |v| {
-                            if v.live {
-                                found.push(v);
-                            }
-                        })
-                        .is_ok()
-                    {
-                        local.extend(found.into_iter().map(|v| (i, v)));
+            let tx = tx.clone();
+            scope.spawn(move || loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(channel) = channels.get(i) else { break };
+                let mut found = Vec::new();
+                if account
+                    .channel_videos(channel, crate::backend::account::ChannelTab::Live, 10, &mut |v| {
+                        if v.live {
+                            found.push(v);
+                        }
+                    })
+                    .is_ok()
+                {
+                    // Within a channel, the most-watched stream first.
+                    found.sort_by(|a, b| b.views.unwrap_or(0).cmp(&a.views.unwrap_or(0)));
+                    if !found.is_empty() {
+                        let _ = tx.send((i, found));
                     }
-                }
-                if !local.is_empty() {
-                    results.lock().unwrap_or_else(|e| e.into_inner()).extend(local);
                 }
             });
         }
-    });
-    let mut results = results.into_inner().unwrap_or_else(|e| e.into_inner());
-    // Keep subscription order; within a channel, the most-watched stream first.
-    results.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.views.unwrap_or(0).cmp(&a.1.views.unwrap_or(0))));
-    let mut seen = std::collections::HashSet::new();
-    for (_, v) in results {
-        if seen.insert(v.id.clone()) {
-            on(v);
+        drop(tx);
+        // Emit each channel's streams as soon as that channel answers: the Live list fills in
+        // while slower channels are still loading instead of waiting for the last one.
+        let mut seen = std::collections::HashSet::new();
+        for (_i, found) in rx {
+            for v in found {
+                if seen.insert(v.id.clone()) {
+                    on(v);
+                }
+            }
         }
-    }
+    });
     Ok(())
 }
 
@@ -978,48 +982,6 @@ pub fn subtitles(cfg: &Config, id: &str, langs: &str, auto: bool, dir: &std::pat
         true => "YouTube is limiting caption requests right now (HTTP 429); press CC to try again in a minute".into(),
         false => "YouTube refused the captions (HTTP 429); signing in helps".into(),
     })
-}
-
-/// A caption track a video offers: its language code (what `subtitles` takes), YouTube's name
-/// for it, and whether it is generated (speech recognition, or a machine translation of it).
-#[derive(Clone, Debug)]
-pub struct CaptionLang {
-    pub code: String,
-    pub name: String,
-    pub auto: bool,
-}
-
-/// The caption tracks of a video: its own ones first, then the generated ones (the speech
-/// recognition track, `xx-orig`, and its translations into every language YouTube offers).
-pub fn caption_langs(_cfg: &Config, id: &str) -> Result<Vec<CaptionLang>, String> {
-    let out = crate::backend::prefetch::ytdlp()
-        .env("PYCRYPTODOME_DISABLE_GMP", "1")
-        .args(["--no-update", "--no-warnings", "--skip-download", "-j", "--no-playlist"])
-        .arg(format!("https://www.youtube.com/watch?v={id}"))
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("cannot run yt-dlp: {e}"))?;
-    if !out.status.success() {
-        return Err(short_error(&String::from_utf8_lossy(&out.stderr)));
-    }
-    let info: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
-    let mut langs = Vec::new();
-    for (key, auto) in [("subtitles", false), ("automatic_captions", true)] {
-        let Some(tracks) = info[key].as_object() else { continue };
-        let mut these: Vec<CaptionLang> = tracks
-            .iter()
-            // "live_chat" is a replay of a stream's chat, not captions.
-            .filter(|(code, _)| *code != "live_chat")
-            .map(|(code, formats)| CaptionLang {
-                code: code.clone(),
-                name: formats[0]["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(code).to_string(),
-                auto,
-            })
-            .collect();
-        these.sort_by(|a, b| a.name.cmp(&b.name));
-        langs.extend(these);
-    }
-    Ok(langs)
 }
 
 /// A video's captions as (start in seconds, text) lines, for the Transcript tab. The same file the

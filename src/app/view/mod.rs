@@ -49,11 +49,13 @@ impl Render for GpuTube {
                 window.focus(&self.root_focus);
             }
             return div()
+                .relative()
                 .size_full()
                 .bg(gpui::black())
                 .track_focus(&self.root_focus)
                 .on_key_down(cx.listener(Self::shortcut))
-                .child(self.screen(&video, true, cx));
+                .child(self.screen(&video, true, cx))
+                .children(self.render_video_menu(window, cx));
         }
         let st = &self.settings;
         let auth = self.cfg.has_auth();
@@ -603,6 +605,29 @@ impl GpuTube {
             Thumb::Pending => screen = screen.child(pulse("screen-skeleton", div().size_full().bg(themed(HOVER)))),
             Thumb::Missing => {}
         }
+        if self.loading && !self.pip && self.casting.is_none() {
+            screen = screen.child(
+                div()
+                    .id("screen-loading")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(gpui::black().opacity(0.28))
+                    .child(
+                        svg()
+                            .path(icons::path("loader"))
+                            .size(px(34.))
+                            .text_color(gpui::white())
+                            .with_animation("screen-spin", Animation::new(Duration::from_millis(900)).repeat(), |s, t| {
+                                s.with_transformation(Transformation::rotate(radians(t * std::f32::consts::TAU)))
+                            }),
+                    ),
+            );
+        }
         if self.pip {
             screen = screen.child(
                 div()
@@ -703,18 +728,7 @@ impl GpuTube {
                         .cursor_pointer()
                         .bg(gpui::black().opacity(0.32))
                         .hover(|d| d.bg(gpui::black().opacity(0.4)))
-                        .child(
-                            div()
-                                .size(px(84.))
-                                .rounded_full()
-                                .bg(gpui::black().opacity(0.72))
-                                .border_1()
-                                .border_color(gpui::white().opacity(0.16))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(svg().path(icons::path("gputube-logo")).size(px(50.)).text_color(gpui::white())),
-                        )
+                        .child(svg().path(icons::path("play")).size(px(72.)).text_color(gpui::white()))
                         .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.play(v.clone(), None, cx)),
                 ),
             );

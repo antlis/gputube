@@ -22,6 +22,8 @@ pkgs.mkShell rec {
   # download to ~150 KB/s (stutter); 10 MB range requests stream at full speed.
   # The unwrapped mpv uses the yt-dlp below (the wrapped one bundles its own).
   packages = [ unstable.yt-dlp unstable.deno unstable.mpv-unwrapped ];
+  # The video is played in-process with libmpv when available (Wayland and X11 inline).
+  GPUTUBE_LIBMPV = "${unstable.mpv-unwrapped}/lib/libmpv.so.2";
   # Optional SponsorBlock support (Settings → Player), loaded into mpv as a script.
   GPUTUBE_SPONSORBLOCK = "${pkgs.mpvScripts.sponsorblock-minimal}/share/mpv/scripts/sponsorblock_minimal.lua";
   LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath buildInputs;

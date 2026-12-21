@@ -2,8 +2,17 @@ use super::*;
 
 impl GpuTube {
     /// Open the right-click menu of a video at `pos`. Playlists (for the list at the bottom) are
-    /// fetched when you're logged in and they aren't loaded yet.
-    pub(crate) fn open_video_menu(&mut self, video: Video, queue: Option<Arc<[Video]>>, pos: gpui::Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+    /// fetched when you're logged in and they aren't loaded yet. `player` is the playing video's
+    /// menu (gear button or right-click over the player), which has the player rows instead.
+    pub(crate) fn open_video_menu(
+        &mut self,
+        video: Video,
+        queue: Option<Arc<[Video]>>,
+        pos: gpui::Point<Pixels>,
+        player: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         self.channel_menu = None;
         self.menu_queue = queue;
         // The left column's menu stays inside it; anywhere else it may cover the video.
@@ -11,11 +20,19 @@ impl GpuTube {
             && !self.right_collapsed
             && f32::from(pos.x) < self.settings.split * f32::from(window.viewport_size().width);
         self.video_menu = Some((video, pos, !left_only, Instant::now()));
-        self.player_menu = false;
+        self.player_menu = player;
+        self.gear_menu = false;
+        self.quality_menu = false;
+        self.speed_menu = false;
+        self.audio_menu = false;
+        self.sleep_menu = false;
+        self.menu_audio.clear();
+        self.menu_audio_current = None;
+        self.menu_filter.clear();
         self.menu_hovered = false;
         // Your editable playlists, and which hold this video, as YouTube's Save menu has them.
         self.menu_lists = None;
-        if self.local_data() {
+        if !player && self.local_data() {
             let id = self.video_menu.as_ref().map(|m| m.0.id.clone()).unwrap_or_default();
             let lists = &self.local_playlists;
             let options = lists
@@ -29,7 +46,7 @@ impl GpuTube {
                 })
                 .collect();
             self.menu_lists = Some((id, Some(options)));
-        } else if self.cfg.has_auth() {
+        } else if !player && self.cfg.has_auth() {
             let id = self.video_menu.as_ref().map(|m| m.0.id.clone()).unwrap_or_default();
             self.menu_lists = Some((id.clone(), None));
             let vid = id.clone();
@@ -46,36 +63,69 @@ impl GpuTube {
         cx.notify();
     }
 
-    /// Right click on the playing video (mpv's window, so the position comes from mpv, in its
-    /// pixels): the same menu with the player rows. mpv's window hides while it is open, which
-    /// shows the thumbnail behind it.
-    pub(crate) fn open_player_menu(&mut self, at: (f64, f64), window: &Window, cx: &mut Context<Self>) {
-        let (Some(_), Some(embed)) = (self.current.clone(), self.embed.clone()) else { return };
+    /// Convert a position from the embedded player (mpv or the Shaka webview) to the app window.
+    fn embed_position(&self, at: (f64, f64), window: &Window) -> Option<gpui::Point<Pixels>> {
+        let embed = self.embed.clone()?;
         let s = window.scale_factor() as f64;
         let (ox, oy) = embed.borrow().origin();
-        let pos = gpui::point(px(((ox as f64 + at.0) / s) as f32), px(((oy as f64 + at.1) / s) as f32));
-        self.open_player_menu_at(pos, window, cx);
+        Some(gpui::point(px(((ox as f64 + at.0) / s) as f32), px(((oy as f64 + at.1) / s) as f32)))
     }
 
-    /// Right click on the playing video, at a position in the app's window (the Shaka webview).
-    pub(crate) fn open_player_menu_at(&mut self, pos: gpui::Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+    /// Right click on the playing video (mpv's window, so the position comes from mpv, in its
+    /// pixels): the context menu. The player's window hides while it is open.
+    pub(crate) fn open_player_menu(&mut self, at: (f64, f64), window: &Window, cx: &mut Context<Self>) {
+        let Some(pos) = self.embed_position(at, window).filter(|_| self.current.is_some()) else { return };
         let Some(video) = self.current.clone() else { return };
-        self.open_video_menu(video, None, pos, window, cx);
+        self.open_video_menu(video, None, pos, true, window, cx);
         if let Some(m) = &mut self.video_menu {
             m.2 = true;
         }
-        self.player_menu = true;
+        self.sync_embed();
+        cx.notify();
+    }
+
+    /// Open the gear settings panel at a position in the embedded player.
+    pub(crate) fn open_gear_menu(&mut self, at: (f64, f64), window: &Window, cx: &mut Context<Self>) {
+        let Some(pos) = self.embed_position(at, window).filter(|_| self.current.is_some()) else { return };
+        self.open_player_menu_at(pos, window, cx);
+    }
+
+    /// Open the gear settings panel at a position in the app's window (the under-video button
+    /// and the Shaka gear).
+    pub(crate) fn open_player_menu_at(&mut self, pos: gpui::Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        let Some(video) = self.current.clone() else { return };
+        self.open_video_menu(video.clone(), None, pos, true, window, cx);
+        self.gear_menu = true;
+        if let Some(m) = &mut self.video_menu {
+            m.2 = true;
+        }
+        // Audio tracks: Shaka reports them in its state; mpv's resolver writes them into the
+        // kept lookup answer being played.
+        if let Some(state) = self.state.as_ref().filter(|s| !s.audio_tracks.is_empty()) {
+            self.menu_audio = state.audio_tracks.clone();
+            self.menu_audio_current = state.audio_track.clone();
+        } else {
+            let (tracks, current) = crate::backend::stream::audio_tracks_for(&video.id);
+            self.menu_audio = tracks;
+            self.menu_audio_current = current;
+        }
         self.sync_embed();
         cx.notify();
     }
 
     pub(crate) fn close_video_menu(&mut self, cx: &mut Context<Self>) {
+        let over_player = self.video_menu.as_ref().is_some_and(|m| m.2);
         self.video_menu = None;
         self.player_menu = false;
+        self.gear_menu = false;
         self.quality_menu = false;
+        self.speed_menu = false;
+        self.audio_menu = false;
         self.sleep_menu = false;
-        self.sub_menu = false;
         self.sync_embed();
+        if over_player {
+            self.player.show_controls();
+        }
         cx.notify();
     }
 }

@@ -122,6 +122,14 @@ pub fn runtime() -> Runtime {
     found.unwrap_or_else(Runtime::embedded)
 }
 
+/// Find the runtime, load the solver scripts and fetch the current player script in the
+/// background, so the first playback lookup does not wait for them.
+pub(crate) fn warm() {
+    let _ = runtime();
+    let _ = scripts();
+    let _ = player();
+}
+
 /// Directories the runtimes are usually installed to, for when the app was
 /// started with a minimal PATH (a desktop launcher).
 fn extra_dirs() -> Vec<PathBuf> {

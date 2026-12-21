@@ -3,7 +3,16 @@
 # the dev shell's environment is saved to .nix-env once and reused until shell.nix changes.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
-if [[ ! -f .nix-env || shell.nix -nt .nix-env ]]; then
+# A store path in the saved environment disappears after nix-collect-garbage, so check the
+# paths we need, not just whether shell.nix changed.
+stale_env() {
+  [[ ! -f .nix-env || shell.nix -nt .nix-env ]] && return 0
+  (
+    source .nix-env
+    [[ -z "${GPUTUBE_LIBMPV:-}" || ! -e "$GPUTUBE_LIBMPV" || -z "${GPUTUBE_SPONSORBLOCK:-}" || ! -e "$GPUTUBE_SPONSORBLOCK" ]]
+  )
+}
+if stale_env; then
   echo "Capturing the nix-shell environment (once, ~30s)…" >&2
   # Save only what nix-shell adds or changes (PATH, library paths, …): session variables like
   # DISPLAY or XDG_* must keep coming from wherever the app is launched. Also skip nix-shell's

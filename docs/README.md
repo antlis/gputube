@@ -8,9 +8,11 @@ Start with the [README](../README.md) for what the app is and how to install it.
 - [network.md](network.md): bypassing a slowdown, using a proxy, troubleshooting the connection
 - [integrations.md](integrations.md): command line, media keys (MPRIS), cast targets
 - [roadmap.md](roadmap.md): what is not done yet, ranked, with the details of each item
+- [Playback performance plan](playback-performance.md) covers mpv startup, seeking and native SABR
 - [design-notes.md](design-notes.md): why it is built the way it is
 - [opencode-review.md](opencode-review.md): setting up the automated OpenCode Go PR review workflow
 - [../ARCHITECTURE.md](../ARCHITECTURE.md): the map of the code
 - [research/](research/): measurements and decisions
+  - [native-sabr.md](research/native-sabr.md) evaluates feeding Rust SABR segments to libmpv
   - [javascript-runtimes.md](research/javascript-runtimes.md): deno vs QuickJS vs the rest, for yt-dlp
   - [appimage-and-mpv.md](research/appimage-and-mpv.md): the AppImage, libmpv, and alternatives to mpv and yt-dlp

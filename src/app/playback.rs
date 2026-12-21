@@ -6,7 +6,15 @@ const STALL: Duration = Duration::from_secs(10);
 
 /// A load that just began (and a fresh mpv, which starts idle) reports idle for a moment: only
 /// after this does an idle state mean the load failed.
-const LOAD_GRACE: Duration = Duration::from_secs(3);
+pub(super) const LOAD_GRACE: Duration = Duration::from_secs(3);
+
+/// Whether the load of the video at `url` is over: it is playing (or paused after opening) with
+/// a frame, or the player went idle after the load grace (the load failed). A transient idle
+/// while the old file stops before the new one opens is not the end of the load.
+pub(super) fn load_finished(s: &player::State, url: Option<&str>, waited: Duration) -> bool {
+    let ours = Some(s.path.as_str()) == url;
+    (s.playing && ours && (s.paused || !s.paused_for_cache)) || (s.idle && waited > LOAD_GRACE)
+}
 
 /// Loading the current video while mpv is still playing another one: the load never reached it.
 fn on_another_video(s: &player::State, url: Option<&str>, loading: bool, waited: Duration) -> bool {
@@ -72,12 +80,16 @@ impl GpuTube {
 
     /// Show mpv's window only when it has something current to show and nothing covers it.
     pub(crate) fn sync_embed(&mut self) {
+        let menu_over_player = self.video_menu.as_ref().is_some_and(|m| m.2);
+        let can_overlay = self.embed.as_ref().is_some_and(|e| e.borrow().can_overlay());
         let visible = self.player.alive()
             && !(self.loading && self.hide_while_loading)
             && !self.saving
             && !self.show_keys
             && !self.pip
-            && !self.video_menu.as_ref().is_some_and(|m| m.2)
+            // On X11 the menu cuts its rectangle out of the video window instead, so the video
+            // keeps playing and the menu is drawn over it.
+            && !(menu_over_player && !can_overlay)
             && self.casting.is_none()
             && !self.lower_full
             && !self.right_collapsed
@@ -87,7 +99,13 @@ impl GpuTube {
             && !self.settings.audio_only
             && self.picked_quality() != Some(0);
         if let Some(e) = &self.embed {
-            e.borrow_mut().set_visible(visible);
+            let mut e = e.borrow_mut();
+            if !menu_over_player {
+                e.set_hole(None);
+            }
+            // While a menu is over the video, the app gets the pointer so the backdrop closes it.
+            e.set_input_transparent(self.player.kind() == BackendKind::Shaka || menu_over_player);
+            e.set_visible(visible);
         }
     }
 
@@ -148,6 +166,10 @@ impl GpuTube {
     /// Queue a lookup; lower priorities run first (1: next/hovered, 2: other, 3: list warming).
     pub(crate) fn prefetch_with(&mut self, id: &str, priority: u8, cx: &mut Context<Self>) {
         if !self.settings.prefetch || self.current.as_ref().is_some_and(|c| c.id == id) {
+            return;
+        }
+        if self.player.kind() == BackendKind::Shaka {
+            self.player.prefetch(id);
             return;
         }
         let format = player::format_at(&self.settings, self.settings.quality_override.get(id).copied());
@@ -280,8 +302,10 @@ impl GpuTube {
         self.subs_wanted = self.settings.subtitles.then(|| video.id.clone());
         // Hide the old video's last frame only when the backend keeps running: a freshly started
         // one never shows its picture if our window is hidden then.
-        let restarts = self.player.will_restart(&self.cfg, &self.settings, self.pip);
-        self.hide_while_loading = !restarts;
+        let restarts = self.player.will_restart(&self.cfg, &self.settings, self.pip, video.live);
+        // A backend whose hidden window stays mapped can keep the old frame hidden even when it
+        // restarts: the new player still sees a mapped window and draws its first frame into it.
+        self.hide_while_loading = !restarts || self.embed.as_ref().is_some_and(|e| e.borrow().hides_mapped());
         if let (true, Some(e)) = (self.hide_while_loading, &self.embed) {
             // Show the new thumbnail right away instead of the old video's last frame.
             e.borrow_mut().set_visible(false);
@@ -310,6 +334,7 @@ impl GpuTube {
             paused,
             speed: self.settings.speed,
             quality,
+            live: video.live,
             cfg: &self.cfg,
             settings: &self.settings,
             wid,
@@ -544,6 +569,62 @@ impl GpuTube {
         cx.notify();
     }
 
+    /// Toggle Audio only from the player menu for this and later videos, reloading at the same
+    /// place and paused state.
+    pub(crate) fn toggle_audio_only(&mut self, cx: &mut Context<Self>) {
+        let Some(video) = self.current.clone() else {
+            self.settings.audio_only = !self.settings.audio_only;
+            self.settings.save();
+            self.notice = Some(format!("Audio only: {}", if self.settings.audio_only { "on" } else { "off" }));
+            cx.notify();
+            return;
+        };
+        let on = self.picked_quality().map_or(self.settings.audio_only, |h| h == 0);
+        let audio_only = !on;
+        self.settings.audio_only = audio_only;
+        // Drop a per-video quality pick so the toggle applies to this video too.
+        self.settings.quality_override.remove(&video.id);
+        self.quality = None;
+        self.settings.save();
+        let notice = format!("Audio only: {}", if audio_only { "on" } else { "off" });
+        let Some((position, paused)) = self.state.as_ref().filter(|s| s.playing).map(|s| (s.position, s.paused)) else {
+            self.notice = Some(notice);
+            self.sync_embed();
+            cx.notify();
+            return;
+        };
+        self.link_start = Some(position);
+        self.start(video, paused);
+        self.notice = Some(notice);
+        self.sync_embed();
+        cx.notify();
+    }
+
+    /// Pick an audio track from the player menu. Shaka switches tracks live; mpv resolves one
+    /// audio format, so the video is reloaded at the same place with the chosen track.
+    pub(crate) fn pick_audio_track(&mut self, id: String, label: String, cx: &mut Context<Self>) {
+        let Some(video) = self.current.clone() else { return };
+        let Some((position, paused)) = self.state.as_ref().filter(|s| s.playing).map(|s| (s.position, s.paused)) else { return };
+        if self.player.select_audio_track(&id) {
+            self.menu_audio_current = Some(id);
+            self.notice = Some(format!("Audio track: {label}"));
+            cx.notify();
+            return;
+        }
+        if let Err(e) = crate::backend::stream::set_audio_track_choice(&video.id, Some(&id)) {
+            self.notice = Some(format!("Audio track: {e}"));
+            cx.notify();
+            return;
+        }
+        crate::backend::prefetch::forget(&video.id);
+        self.link_start = Some(position);
+        self.start(video, paused);
+        self.menu_audio_current = Some(id);
+        self.notice = Some(format!("Audio track: {label}"));
+        self.sync_embed();
+        cx.notify();
+    }
+
     /// The player's refresh button: restart the video at the same spot. mpv can keep running
     /// with only audio or a stuck picture; a fresh load gets it back without a restart.
     pub(crate) fn refresh_video(&mut self, cx: &mut Context<Self>) {
@@ -564,9 +645,14 @@ impl GpuTube {
     /// Next playback speed in SPEEDS, wrapping around.
     pub(crate) fn cycle_speed(&mut self, cx: &mut Context<Self>) {
         let i = SPEEDS.iter().position(|s| *s == self.settings.speed).map_or(1, |i| (i + 1) % SPEEDS.len());
-        self.settings.speed = SPEEDS[i];
+        self.set_speed(SPEEDS[i], cx);
+    }
+
+    /// Pick a playback speed from the player menu.
+    pub(crate) fn set_speed(&mut self, speed: f32, cx: &mut Context<Self>) {
+        self.settings.speed = speed;
         self.settings.save();
-        self.player.set_speed(self.settings.speed);
+        self.player.set_speed(speed);
         cx.notify();
     }
 
@@ -645,13 +731,39 @@ impl GpuTube {
     /// Load the last-watched video paused, so Resume starts instantly. Only when it can play
     /// inside gputube; our X11 window may need a few ticks to show up in the WM's client list.
     pub(crate) fn preload(&mut self, cx: &mut Context<Self>) {
-        // Shaka's webview is only worth starting when a video actually plays.
-        if self.player.kind() != BackendKind::Mpv {
+        if self.preloaded || self.player.alive() {
             self.preloaded = true;
             return;
         }
-        if self.preloaded || self.player.alive() {
-            self.preloaded = true;
+        if self.player.kind() == BackendKind::Shaka {
+            if self.embed.is_none() {
+                self.embed = Embed::new().map(|e| Rc::new(RefCell::new(e)));
+            }
+            let Some(video) = self.current.clone() else {
+                // Nothing to resume: still start the Shaka webview and warm its page so the
+                // first video starts without paying for WebKit and JavaScript setup.
+                let wid = self.embed.as_ref().and_then(|e| {
+                    let mut e = e.borrow_mut();
+                    e.set_input_transparent(true);
+                    e.id()
+                });
+                if let Some(wid) = wid {
+                    self.player.prepare(Some(wid));
+                    self.preloaded = true;
+                    cx.notify();
+                } else if self.ticks > 20 {
+                    self.preloaded = true;
+                }
+                return;
+            };
+            if let Some(e) = &self.embed {
+                e.borrow_mut().set_input_transparent(true);
+                self.start(video, true);
+                self.preloaded = true;
+                cx.notify();
+            } else if self.ticks > 20 {
+                self.preloaded = true;
+            }
             return;
         }
         let Some(video) = self.current.clone() else { return };
@@ -690,6 +802,25 @@ mod tests {
         assert!(!buffering_at_start(&seeking, Some("stream"), true, waited(11)));
         let failed = player::State { error: Some("403".into()), ..buffering() };
         assert!(!buffering_at_start(&failed, Some("stream"), true, waited(11)));
+    }
+
+    #[test]
+    fn loading_ends_when_the_video_plays_or_fails_not_on_transient_idle() {
+        let waited = |s| Duration::from_secs(s);
+        let ready = player::State { path: "stream".into(), playing: true, ..Default::default() };
+        assert!(load_finished(&ready, Some("stream"), waited(1)));
+        // Waiting for the first frame is not playing yet.
+        let buffering = player::State { paused_for_cache: true, ..ready.clone() };
+        assert!(!load_finished(&buffering, Some("stream"), waited(1)));
+        // Paused after opening is ready even with paused-for-cache left set.
+        let paused = player::State { paused: true, ..buffering };
+        assert!(load_finished(&paused, Some("stream"), waited(1)));
+        // Another video's state never ends this load.
+        assert!(!load_finished(&ready, Some("other"), waited(1)));
+        // Transient idle while the old file stops is not a failure; later idle is.
+        let idle = player::State { idle: true, ..Default::default() };
+        assert!(!load_finished(&idle, Some("stream"), waited(1)));
+        assert!(load_finished(&idle, Some("stream"), waited(4)));
     }
 
     #[test]

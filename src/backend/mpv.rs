@@ -29,6 +29,8 @@ pub(crate) struct Mpv {
     inline: Option<Inline>,
     /// Options the running mpv was started with.
     options: Vec<String>,
+    /// The loaded video is a live stream (its HLS playlists are DVR windows).
+    live: bool,
     /// Our mouse bindings were sent to the running mpv.
     bound: bool,
     /// Volume (0-100) for the next mpv start; a running mpv is changed with `set_volume`.
@@ -40,7 +42,7 @@ impl Mpv {
         let dir = paths::runtime_dir();
         // Sockets of gputube instances that were killed (and so never cleaned up after themselves).
         ipc::remove_stale_sockets(&dir, "gputube-mpv-");
-        Self { socket: ipc::mpv_path(&dir, std::process::id()), child: None, host: None, inproc: false, inline: None, options: Vec::new(), bound: false, volume }
+        Self { socket: ipc::mpv_path(&dir, std::process::id()), child: None, host: None, inproc: false, inline: None, options: Vec::new(), live: false, bound: false, volume }
     }
 
     pub fn alive(&mut self) -> bool {
@@ -103,6 +105,7 @@ impl Mpv {
         wid: Option<u32>,
         host: Option<Arc<Host>>,
         paused: bool,
+        live: bool,
     ) -> Result<(), String> {
         let host = host.filter(|_| wid.is_none());
         if self.alive() && (self.options != options || self.inproc != host.is_some() || (self.inline.is_some() && wid.is_none())) {
@@ -111,13 +114,13 @@ impl Mpv {
         if !self.alive() {
             let _ = std::fs::remove_file(&self.socket);
             if let Some(host) = host {
-                return self.play_in_process(host, options, url, start, speed, paused);
+                return self.play_in_process(host, options, url, start, speed, paused, live);
             }
             // X11: mpv in this process through libmpv; without it, the mpv program below.
             // Windows embeds through --wid on the external mpv, so no libmpv load is tried.
             if !cfg!(windows) {
                 if let Some(wid) = wid {
-                    match self.play_inline(wid, options, url, start, speed, paused) {
+                    match self.play_inline(wid, options, url, start, speed, paused, live) {
                         Ok(()) => return Ok(()),
                         Err(e) => eprintln!("gputube: {e}; starting the mpv program instead"),
                     }
@@ -153,6 +156,7 @@ impl Mpv {
             process::die_with_parent(&mut cmd);
             self.child = Some(cmd.spawn().map_err(|e| format!("cannot start mpv: {e}"))?);
             self.options = options.to_vec();
+            self.live = live;
             self.bound = false;
             return Ok(());
         }
@@ -164,12 +168,13 @@ impl Mpv {
         // captions of every later video: each new video starts with them on again.
         let _ = self.command(json!(["set_property", "sub-visibility", true]));
         self.command(json!(["set_property", "pause", paused]))?;
+        self.live = live;
         self.command(json!(["loadfile", url, "replace"]))
     }
 
     /// Start mpv inside this process, drawing through `host` (see `embed_wayland.rs`), with the
     /// options the mpv program would get; its IPC socket is the same.
-    fn play_in_process(&mut self, host: Arc<Host>, options: &[String], url: &str, start: f64, speed: f32, paused: bool) -> Result<(), String> {
+    fn play_in_process(&mut self, host: Arc<Host>, options: &[String], url: &str, start: f64, speed: f32, paused: bool, live: bool) -> Result<(), String> {
         // Windowing is the app's: these only mean something to the mpv program.
         let own = ["wid", "gpu-context", "gpu-api", "vo", "force-window", "ontop", "geometry"];
         let pairs = self.library_options(&[], options, speed, start, paused, &own);
@@ -177,19 +182,21 @@ impl Mpv {
         self.host = Some(host);
         self.inproc = true;
         self.options = options.to_vec();
+        self.live = live;
         self.bound = false;
         Ok(())
     }
 
     /// Start mpv inside this process drawing into the X11 window `wid`, with the options the mpv
     /// program would get; its IPC socket is the same.
-    fn play_inline(&mut self, wid: u32, options: &[String], url: &str, start: f64, speed: f32, paused: bool) -> Result<(), String> {
+    fn play_inline(&mut self, wid: u32, options: &[String], url: &str, start: f64, speed: f32, paused: bool, live: bool) -> Result<(), String> {
         // Pick X11 EGL directly: mpv's auto-probing of GPU contexts segfaults with the nixos-unstable
         // mpv on some drivers (Intel/Mesa 25.2). Before `options`, so a --gpu-context there still wins.
         let windowing = ["--force-window=yes".to_string(), "--gpu-context=x11egl".to_string(), format!("--wid={wid}")];
         let pairs = self.library_options(&windowing, options, speed, start, paused, &[]);
         self.inline = Some(Inline::start(pairs, url)?);
         self.options = options.to_vec();
+        self.live = live;
         self.bound = false;
         Ok(())
     }
@@ -257,6 +264,11 @@ impl Mpv {
         self.kill();
         self.bound = false;
         self.options.clear();
+        self.live = false;
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.live
     }
 
     /// Options the running mpv was started with (empty if none).
@@ -292,6 +304,13 @@ impl Mpv {
     /// Reset the "?" flag after acting on it.
     pub fn clear_help(&self) {
         let _ = self.command(json!(["set", "user-data/gputube/help", "no"]));
+    }
+
+    /// Show the hover bar after a menu over the video closed (the pointer may not trigger a
+    /// mouse-pos update on its own after the input region was hidden).
+    pub fn show_controls(&self) {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let _ = self.command(json!(["set", "user-data/gputube/show-controls", stamp.to_string()]));
     }
 
     pub fn set_volume(&mut self, volume: f32) {
@@ -399,14 +418,26 @@ pub fn options(cfg: &Config, s: &Settings, pip: bool) -> Vec<String> {
     window_options(cfg, s, pip, pip)
 }
 
+/// Options for a video: read further ahead on live HLS streams so a network hiccup does not
+/// drain the tiny live buffer. HLS's own live start index handles starting behind the edge;
+/// stream-lavf-o is for the stream layer and does not accept the demuxer's live_start_index.
+pub fn options_for(cfg: &Config, s: &Settings, pip: bool, live: bool) -> Vec<String> {
+    let mut out = options(cfg, s, pip);
+    if live {
+        out.push("--demuxer-readahead-secs=10".into());
+    }
+    out
+}
+
 /// `own_window`: mpv's own window (with its own controls) instead of the app's; `corner`: the
 /// PiP placement, small and on top in the bottom-right corner.
 fn window_options(_cfg: &Config, s: &Settings, own_window: bool, corner: bool) -> Vec<String> {
     let pip = own_window;
     let mut out = vec![
         format!("--ytdl-format={}", format(s)),
-        // Fetch in 10 MB range requests: YouTube throttles one long request to ~150 KB/s.
-        "--stream-lavf-o-append=request_size=10485760".into(),
+        // Fetch in 1 MB range requests: YouTube throttles one long request to ~150 KB/s, and
+        // some video servers answer a range over 1 MB with HTTP 403 (stalling long videos).
+        "--stream-lavf-o-append=request_size=1048576".into(),
     ];
     // No cookies here: with YouTube account cookies its player APIs return no formats at all, so
     // playback fails even for public videos. The app still uses them for account features.
@@ -557,6 +588,8 @@ pub fn query(socket: &Path) -> Option<State> {
         sub_id: ours.first().and_then(|t| t["id"].as_i64()),
         sub_on: vals[13].as_bool().unwrap_or(false) && ours.iter().any(|t| t["selected"] == true),
         height: tracks.iter().find(|t| t["type"] == "video" && t["selected"] == true).and_then(|t| t["demux-h"].as_u64()).map(|h| h as u32),
+        audio_tracks: Vec::new(),
+        audio_track: None,
         error: vals[14].as_str().map(String::from).filter(|s| !s.is_empty()),
         seeking: vals[15].as_bool().unwrap_or(false),
         paused_for_cache: vals[16].as_bool().unwrap_or(false),

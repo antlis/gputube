@@ -1,11 +1,14 @@
 import shaka from 'shaka-player';
 
-export function viaProxy(url: string): string {
+export function viaProxy(url: string, manifest?: string): string {
   const u = new URL(url);
   if (!/^https?:$/.test(u.protocol)) return url;
+  // Shaka request filters see rewritten retries and manifest updates built from response.uri.
+  if (u.origin === location.origin && u.pathname === '/__proxy') return url;
   const p = new URL('/__proxy', location.href);
   p.searchParams.set('__host', u.host);
   p.searchParams.set('__path', u.pathname + u.search);
+  if (manifest) p.searchParams.set('__manifest', manifest);
   return p.toString();
 }
 

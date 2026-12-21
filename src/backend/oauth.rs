@@ -361,6 +361,24 @@ pub fn fetch_me() -> Result<AccountInfo, String> {
     Ok(info)
 }
 
+/// Login credentials for the web player (youtubei.js): the saved access/refresh tokens and
+/// expiry, so its signed-in requests skip YouTube's anonymous "not a bot" check and can play as
+/// the account. Read without a network refresh here (this runs on the UI thread); youtubei.js
+/// refreshes an expired token through the local proxy. Never logged.
+pub fn web_credentials() -> Option<Value> {
+    let s = store().lock().unwrap();
+    let a = s.active.as_ref()?;
+    if a.access_token.is_empty() || a.refresh_token.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "access_token": a.access_token,
+        "refresh_token": a.refresh_token,
+        "expires_at": a.expires_at,
+        "client": { "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET },
+    }))
+}
+
 /// A valid access token, refreshed when needed.
 pub fn access_token() -> Option<String> {
     let cur = store().lock().unwrap().active.clone()?;

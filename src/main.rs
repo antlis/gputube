@@ -11,7 +11,7 @@ use std::time::Duration;
 use gpui::{App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 
 use app::GpuTube;
-use backend::{account, cli, prefetch, store, yt, ytdlp_update};
+use backend::{account, cli, prefetch, store, thumbs, yt, ytdlp_update};
 use platform::mpris;
 use ui::icons;
 
@@ -73,7 +73,10 @@ fn main() {
         }
     }
     store::migrate_old_dirs();
-    std::thread::spawn(prefetch::sweep);
+    std::thread::spawn(|| {
+        thumbs::migrate_hq();
+        prefetch::sweep();
+    });
     prefetch::start_helper();
     std::thread::spawn(|| account::keep_fresh());
     std::thread::spawn(ytdlp_update::keep_fresh);

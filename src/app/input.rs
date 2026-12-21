@@ -9,7 +9,7 @@ impl GpuTube {
             cx.stop_propagation();
             return;
         }
-        if self.fullscreen && k.key == "escape" {
+        if self.fullscreen && k.key == "escape" && self.video_menu.is_none() {
             self.player.set_fullscreen(false);
             cx.stop_propagation();
             return;

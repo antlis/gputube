@@ -716,7 +716,7 @@ pub(crate) fn merge_history(parsed: &ParsedImport, history: &mut History) -> Imp
         if history.items.len() >= 1000 || !seen.insert(video.id.clone()) {
             summary.skipped += 1;
         } else {
-            history.items.push(Watched { video: video.clone(), position: 0., finished: false });
+            history.items.push(Watched { video: video.clone(), position: 0., finished: false, watched_at: 0 });
             summary.history += 1;
         }
     }
@@ -899,7 +899,7 @@ mod tests {
         let existing_list = playlists.create("Music");
         playlists.add(&existing_list, &video("dQw4w9WgXcQ", "Old"));
         let mut history = History::default();
-        history.items.push(Watched { video: video("dQw4w9WgXcQ", "Old"), position: 0., finished: false });
+        history.items.push(Watched { video: video("dQw4w9WgXcQ", "Old"), position: 0., finished: false, watched_at: 0 });
         let parsed = ParsedImport {
             source: String::new(),
             subscriptions: vec![existing_sub.clone(), new_sub.clone()],

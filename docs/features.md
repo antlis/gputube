@@ -25,8 +25,9 @@ Everything the app can do today. For installing it see [install.md](install.md);
 - **Playlists**: Watch later, Liked videos and your own playlists, loaded in full.
 - **History**: *Continue watching* (started but not finished, resizable with a drag bar), then
   your YouTube history in YouTube's own order, each entry with the day you watched it
-  ("Today", "Saturday", …), then what only this app has seen. With Shorts on, Videos and
-  Shorts have their own tabs.
+  ("Today", "Saturday", …), then what only this app has seen. Local history rows show when
+  they were watched ("Today, 14:32", "Dec 20, 14:32"). With Shorts on, Videos and Shorts
+  have their own tabs.
 - **Local only mode**: Settings → SHOW → **Local only** uses subscriptions, playlists and history
   stored on this device instead of your YouTube account's, even while you are signed in. Local
   subscriptions can be added/removed from channels and videos; local playlists can be created,
@@ -53,8 +54,8 @@ Everything the app can do today. For installing it see [install.md](install.md);
   open that channel or playlist in the left column.
 - **Cast**: a button (and **T**) sends the playing video to another device by running a command you
   set up per target in `config.toml`, for example a TV box running mpv ([see below](integrations.md#cast-targets)).
-- **Subtitles**: a CC button next to the player's other buttons (or **V**) turns them on and
-  off for the playing video; the first click turns subtitles on. Settings → Subtitles has the
+- **Subtitles**: subtitles are off by default. A CC button next to the player's other buttons
+  (or **V**) turns them on or off and keeps that choice for later videos. Settings → Subtitles has the
   on/off switch, the language (or several, `en,ru`; empty uses your system language), whether
   YouTube's auto-generated and auto-translated captions count, and the size. The captions are
   downloaded with yt-dlp (and cached for two weeks), because YouTube refuses to serve them to mpv
@@ -94,10 +95,16 @@ Everything the app can do today. For installing it see [install.md](install.md);
 - **Right-click any video** (Recommended, History, a channel's videos, New uploads, Up next, Watch
   later, search results): **Copy link**, **Add to Up next** (or remove it), **Save to Watch later**,
   and below a divider your own playlists in a scrolling list (the ones YouTube's Save menu offers),
-  ticked where the video already is; click one to add the video, or a ticked one to remove it.
-  On the playing video the same menu also has copy link at the current time, loop, speed, subtitles,
-  stats for nerds and open in browser (the video is replaced by its thumbnail while it is open).
-  Logged out you get Copy link and Up next only. Escape or a click elsewhere closes it.
+  ticked where the video already is; a filter field narrows the playlists, and clicking one adds
+  the video or a ticked one removes it. Logged out you get Copy link and Up next only. Escape or a
+  click elsewhere closes it.
+- **Player menus**: the hover-bar gear (also in fullscreen) opens the settings panel anchored to
+  the video's bottom-right: quality, playback speed, audio track (when there are several), Audio
+  only, loop and sleep timer. Right-clicking the playing video opens a separate context menu at
+  the pointer with Loop, **Stats**, copy link at current time, casting, separate window, copy link,
+  Up next, downloaded-file and Watch later actions. On X11 the menus open over the still-playing
+  video; they stay open until an outside click or Escape (which closes the menu first, then leaves
+  fullscreen on mpv).
 - A notice confirms every action (or says why YouTube refused it, e.g. for playlists you
   saved from someone else, which you can't edit).
 
@@ -108,7 +115,7 @@ Everything the app can do today. For installing it see [install.md](install.md);
 - **Player backend**: Settings → Player → Player backend selects mpv (default) or the
   experimental **Shaka/SABR** backend. Shaka plays YouTube's SABR streams through Shaka Player
   and `googlevideo`'s SABR adapter in an embedded WebKit webview; it has the same hover bar over
-  the video (seek preview, play/pause, previous/next, volume, subtitles, speed and fullscreen),
+  the video (seek preview, play/pause, previous/next, volume, subtitles, gear and fullscreen),
   with the app's playback buttons under the video when hover controls are off. Subtitles,
   chapters, quality, speed, volume and seeking all work there. Picture-in-picture, SponsorBlock,
   mpv controls and extra mpv options stay with mpv, and the mpv-only settings are hidden while
@@ -118,8 +125,12 @@ Everything the app can do today. For installing it see [install.md](install.md);
   backend is selected) and system WebKitGTK 4.1, GTK 3 and GStreamer codecs; Windows uses
   WebView2. In an mpv-only build, Settings → Player notes that Shaka is not compiled in and gives
   the rebuild command.
-- Opens on **the last video you watched, at the position you left it**; every video resumes
-  where you stopped.
+ - Opens on **the last video you watched, at the position you left it**; every video resumes
+   where you stopped.
+- **Fast startup**: Shaka's webview and Innertube session are warmed at app launch (with the last
+  video preloaded paused), and mpv's challenge solver/runtime and player script are warmed too;
+  hovering a video or queueing Up next prefetches its player response, so the first frame appears
+  sooner.
 - **Up next** queue (add with the `+` on any row); otherwise Next/autoplay continues through the
   list you picked the video from. When Next takes a video from Up next, a notice says so (and
   the Next button's tooltip names it).
@@ -131,7 +142,7 @@ Everything the app can do today. For installing it see [install.md](install.md);
   in an mpv window of its own, from where you left it, while the app's player keeps what it
   plays: two videos at once, or one kept on another screen. mpv's own controls and keys; the same
   quality, login and SponsorBlock settings; it closes with the app.
-- **Volume**: mute button and a volume bar next to the speed button, or `↑`/`↓` (`+`/`-` in Vim
+- **Volume**: mute button and a volume bar in the player controls, or `↑`/`↓` (`+`/`-` in Vim
   mode), also while the pointer is over the video. Remembered between runs.
 - **Chapters tab** under the player for videos that have chapters: click one to jump there; the
   current chapter is highlighted and kept in view.
@@ -150,15 +161,14 @@ Everything the app can do today. For installing it see [install.md](install.md);
   Only what is on screen is asked for, by the first 4 hex digits of the SHA-256 of the video id
   (as the browser extension does), so DeArrow doesn't learn which video; without a submission,
   or when DeArrow can't be reached, YouTube's title and thumbnail stay.
-- **Subtitle language picker**: right-click the video → Subtitles: … lists the video's own
-  caption tracks, its auto-generated one, and auto-translations into your languages (Settings →
-  Subtitle language); a pick shows those captions at once, for this video only, and the
-  Transcript tab follows it. Off hides them.
-- **Sleep timer**: right-click the video → Sleep: Off, End of this video, or 15 to 90 minutes.
+- **Subtitles**: the CC button or **V** toggles subtitles on or off and remembers the choice
+  for later videos; subtitles start off. Settings → Subtitles sets the language(s), automatic
+  captions and size; the Transcript tab follows the same language setting.
+- **Sleep timer**: the hover-bar gear → Sleep timer: Off, End of this video, or 15 to 90 minutes.
   When the time is up the video pauses (the receiver too while casting); "End of this video"
   lets it finish without autoplay or Up next starting another. The corner shows what it waits
   for ("Sleep in 23 min"); the same menu turns it off.
-- **Quality picker**: right-click the video → Quality: 1080p shows the playing quality and a
+- **Quality picker**: the hover-bar gear → Quality shows the playing quality and a
   list (Auto, 2160p … 144p, Audio only); a pick reloads the video at once from where it was, for
   this video only (the next one plays at Settings → Max quality again). A height is a maximum:
   a video without it plays the best below. Not for downloaded files or while casting.
@@ -179,9 +189,14 @@ Everything the app can do today. For installing it see [install.md](install.md);
   to the right edge).
 - **Hover controls**: move the pointer over the video and a YouTube-style bar appears: a seek
   line, then play/pause, previous/next, mute and volume and the time on the left, and ±10 s,
-  subtitles (CC: filled while they show, like V), speed, picture-in-picture and fullscreen on the
-  right. The CC button under the player then only shows where the bar can't be used (hover
-  controls off, picture-in-picture, casting); both follow Settings → Player buttons → Subtitles. It hides itself after a moment. With it on, the
+  subtitles (CC: filled while they show, like V), settings gear, picture-in-picture and
+  fullscreen on the right. The gear opens the settings panel (quality, speed, audio track, audio
+  only, loop, sleep timer); right-clicking the video opens the context menu instead. The CC button under the player then
+  only shows where the bar can't be used (hover controls off, picture-in-picture, casting);
+  both follow Settings → Player buttons → Subtitles. A player-settings button under the video
+  opens the gear menu where the hover bar can't be used (hover controls off, audio only,
+  picture-in-picture, casting). The gear menu also works in fullscreen. Seeking or buffering shows a spinner over
+  the video. It hides itself after a moment. With it on, the
   row of playback buttons under the video is gone and only the account/action buttons remain; with
   it off (Settings, *Hover controls on the video*) you get the two button rows instead. The bar is
   drawn by mpv from a small bundled script, since the video is a separate native window the app
@@ -218,7 +233,7 @@ Everything is a toggle or a field on the Settings page, which has its own search
 | Network | **Connection**: Direct, **Bypass slowdown** (three methods) or **Proxy** (Tor and ByeDPI presets, or any address), **Test connection** (see [below](network.md)) |
 | Other | Extra mpv options, download folder, words to hide videos by, upload notifications and their interval, Vim mode, window buttons (Linux), **light theme** |
 
-At the very bottom of the page, a **GitHub** button opens the project's page and the installed version is shown next to it.
+At the very bottom of the page, a **GitHub** button opens the project's page and the installed version is shown next to it. Labels, descriptions, status lines and shortcuts on the Settings page (and the welcome/login screens) can be selected with the mouse and copied with Ctrl+C.
 
 Window layout (column width, player height, Continue watching height) is set by dragging and
 remembered.

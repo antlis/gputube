@@ -47,6 +47,10 @@ pub struct State {
     pub sub_on: bool,
     /// Height of the video stream playing (None: audio only, or not known yet).
     pub height: Option<u32>,
+    /// Audio tracks the player can switch between: id, label.
+    pub audio_tracks: Vec<(String, String)>,
+    /// Active audio track id.
+    pub audio_track: Option<String>,
     /// The player's last error string (e.g. HTTP 403), if any.
     pub error: Option<String>,
     /// The player is running a seek.
@@ -66,7 +70,7 @@ pub fn quality_plan(pick: Option<u32>, s: &Settings) -> (bool, u32) {
 /// Where a right click happened, in mpv's window pixels, from its `menu ...` action: the hover
 /// bar's script sends "menu 12 34", the plain binding mpv's `mouse-pos` as JSON.
 pub fn menu_position(action: &str) -> Option<(f64, f64)> {
-    let rest = action.strip_prefix("menu")?.trim();
+    let rest = action.strip_prefix("menu").or_else(|| action.strip_prefix("gear"))?.trim();
     if let Ok(v) = serde_json::from_str::<Value>(rest) {
         return Some((v["x"].as_f64()?, v["y"].as_f64()?));
     }
@@ -95,6 +99,8 @@ pub struct PlayRequest<'a> {
     pub speed: f32,
     /// A quality picked for this video (a height, or 0 for audio only).
     pub quality: Option<u32>,
+    /// Live streams play from an HLS DVR window and want different buffering options.
+    pub live: bool,
     pub cfg: &'a Config,
     pub settings: &'a Settings,
     pub wid: Option<u32>,
@@ -169,13 +175,13 @@ impl Player {
 
     /// Whether starting the current video would restart the engine (used to keep the old frame
     /// hidden only while the running engine still shows it).
-    pub fn will_restart(&mut self, cfg: &Config, settings: &Settings, pip: bool) -> bool {
+    pub fn will_restart(&mut self, cfg: &Config, settings: &Settings, pip: bool, live: bool) -> bool {
         if !self.active_matches() {
             return true;
         }
         match &mut self.active {
             Some(Active::Mpv(m)) => {
-                let options = mpv::options(cfg, settings, pip);
+                let options = mpv::options_for(cfg, settings, pip, live);
                 !m.alive() || m.options() != options.as_slice()
             }
             #[cfg(feature = "shaka")]
@@ -190,11 +196,49 @@ impl Player {
             return false;
         }
         match &mut self.active {
-            Some(Active::Mpv(m)) => m.alive() && m.options() != mpv::options(cfg, settings, pip).as_slice(),
+            Some(Active::Mpv(m)) => {
+                let live = m.is_live();
+                m.alive() && m.options() != mpv::options_for(cfg, settings, pip, live).as_slice()
+            }
             #[cfg(feature = "shaka")]
             Some(Active::Shaka(s)) => s.config_changed(settings),
             None => false,
         }
+    }
+
+    /// Start the Shaka webview ahead of the first video so it is ready when playback begins.
+    pub fn prepare(&mut self, wid: Option<u32>) {
+        #[cfg(feature = "shaka")]
+        if self.kind == BackendKind::Shaka {
+            let Some(wid) = wid else { return };
+            if !self.active_matches() {
+                self.active = None;
+                match Shaka::new() {
+                    Ok(s) => self.active = Some(Active::Shaka(s)),
+                    Err(e) => {
+                        eprintln!("gputube: shaka: {e}");
+                        return;
+                    }
+                }
+            }
+            if let Some(Active::Shaka(s)) = self.active.as_mut() {
+                if let Err(e) = s.prepare(Some(wid)) {
+                    eprintln!("gputube: shaka: {e}");
+                }
+            }
+        }
+        #[cfg(not(feature = "shaka"))]
+        let _ = wid;
+    }
+
+    /// Resolve the next video's player response ahead of time in the Shaka page.
+    pub fn prefetch(&mut self, id: &str) {
+        #[cfg(feature = "shaka")]
+        if let Some(Active::Shaka(s)) = &self.active {
+            s.prefetch(id);
+        }
+        #[cfg(not(feature = "shaka"))]
+        let _ = id;
     }
 
     pub fn play(&mut self, req: PlayRequest) -> Result<(), String> {
@@ -207,12 +251,12 @@ impl Player {
                     self.active = Some(Active::Mpv(Mpv::new(self.volume)));
                 }
                 let Some(Active::Mpv(m)) = self.active.as_mut() else { unreachable!() };
-                let options = mpv::options(req.cfg, req.settings, req.pip);
+                let options = mpv::options_for(req.cfg, req.settings, req.pip, req.live);
                 let restarts = !m.alive() || m.options() != options.as_slice();
                 if !restarts {
                     m.set_format(&mpv::format_at(req.settings, req.quality));
                 }
-                m.play(&options, req.url, req.start, req.speed, req.wid, req.host, req.paused)
+                m.play(&options, req.url, req.start, req.speed, req.wid, req.host, req.paused, req.live)
             }
             #[cfg(not(feature = "shaka"))]
             BackendKind::Shaka => Err("Shaka/SABR is not enabled in this build".into()),
@@ -287,6 +331,15 @@ impl Player {
             Some(Active::Mpv(m)) => m.pointer(at, button, double),
             #[cfg(feature = "shaka")]
             Some(Active::Shaka(s)) => s.pointer(at, button, double),
+            None => {}
+        }
+    }
+
+    pub fn show_controls(&self) {
+        match &self.active {
+            Some(Active::Mpv(m)) => m.show_controls(),
+            #[cfg(feature = "shaka")]
+            Some(Active::Shaka(s)) => s.show_controls(),
             None => {}
         }
     }
@@ -407,6 +460,22 @@ impl Player {
             #[cfg(feature = "shaka")]
             Some(Active::Shaka(s)) => s.toggle_loop(),
             None => {}
+        }
+    }
+
+    /// Switch the audio track live when the backend can (Shaka); false means the caller must
+    /// reload the video with the track picked in the resolver (mpv).
+    pub fn select_audio_track(&self, id: &str) -> bool {
+        match &self.active {
+            #[cfg(feature = "shaka")]
+            Some(Active::Shaka(s)) => {
+                s.select_audio_track(id);
+                true
+            }
+            _ => {
+                let _ = id;
+                false
+            }
         }
     }
 

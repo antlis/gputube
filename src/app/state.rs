@@ -245,16 +245,6 @@ impl Saved {
     }
 }
 
-/// A row of the player menu's subtitle list.
-#[derive(Clone, PartialEq)]
-pub(crate) enum SubChoice {
-    Off,
-    /// A caption track: its language code and whether it is generated.
-    Lang(String, bool),
-    /// A line that says something (loading, an error), not a choice.
-    Info,
-}
-
 /// The sleep timer: pause at a time, or let the playing video end without starting another.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Sleep {

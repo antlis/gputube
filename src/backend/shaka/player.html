@@ -6,7 +6,8 @@
 html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden;user-select:none;-webkit-user-select:none}
 video{width:100vw;height:100vh;object-fit:contain;background:#000;display:block}
 #stats{position:fixed;top:4px;left:4px;margin:0;color:#fff;font:12px/1.35 monospace;background:#000a;padding:4px 6px;z-index:2;display:none;white-space:pre;pointer-events:none}
-#status{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:4;color:#fff;font:calc(var(--u)*22px)/1.2 sans-serif;text-shadow:0 1px 2px #000;pointer-events:none;display:none;white-space:nowrap}
+#status{position:fixed;left:50%;top:50%;width:calc(var(--u)*44px);height:calc(var(--u)*44px);margin:calc(var(--u)*-22px) 0 0 calc(var(--u)*-22px);z-index:4;border:calc(var(--u)*4px) solid rgba(255,255,255,.28);border-top-color:#fff;border-radius:50%;animation:gputube-spin .8s linear infinite;pointer-events:none;display:none}
+@keyframes gputube-spin{to{transform:rotate(360deg)}}
 /* The bar is drawn over the video like mpv's controls.lua: a shaded panel at the bottom,
    a seek line above the buttons and a time/preview tip over the line. */
 #controls{position:fixed;left:0;right:0;bottom:0;height:calc(var(--u)*72px);z-index:3;display:none;pointer-events:none;font-family:sans-serif;color:#fff}
@@ -29,7 +30,6 @@ video{width:100vw;height:100vh;object-fit:contain;background:#000;display:block}
 #ctl-vol-fill{position:absolute;left:0;top:0;bottom:0;width:0;background:#fff}
 #ctl-vol-knob{position:absolute;top:50%;left:0;width:calc(var(--u)*6px);height:calc(var(--u)*12px);margin-left:calc(var(--u)*-3px);margin-top:calc(var(--u)*-6px);background:#fff}
 #ctl-time{width:calc(var(--u)*138px);height:100%;flex:none;display:flex;align-items:center;padding-left:calc(var(--u)*6px);font-size:calc(var(--u)*17px);white-space:nowrap;text-shadow:0 1px 2px rgba(0,0,0,.8);font-variant-numeric:tabular-nums}
-#ctl-speed{width:calc(var(--u)*60px);font-size:calc(var(--u)*18px);text-shadow:0 1px 2px rgba(0,0,0,.8)}
 #ctl-cc .cc-box{fill:none;stroke:currentColor;stroke-width:2}
 #ctl-cc .cc-text{fill:currentColor;font-weight:700;font-size:9px}
 #ctl-cc.on .cc-box{fill:#fff;stroke:#fff}
@@ -69,7 +69,9 @@ video{width:100vw;height:100vh;object-fit:contain;background:#000;display:block}
         <button class="ctl-btn" id="ctl-cc" data-ctl="cc" data-act="subtitles" aria-label="Subtitles">
           <svg viewBox="0 0 24 24"><rect class="cc-box" x="2" y="5" width="20" height="14" rx="2"/><text class="cc-text" x="12" y="15.7" text-anchor="middle">CC</text></svg>
         </button>
-        <button class="ctl-btn" id="ctl-speed" data-ctl="speed" data-act="speed" aria-label="Playback speed">1×</button>
+        <button class="ctl-btn" id="ctl-settings" data-ctl="settings" data-act="menu" aria-label="Settings">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M10.3 2h3.4l.5 2.4 1.7.7 2.1-1.2 2.4 2.4-1.2 2.1.7 1.7 2.4.5v3.4l-2.4.5-.7 1.7 1.2 2.1-2.4 2.4-2.1-1.2-1.7.7-.5 2.4h-3.4l-.5-2.4-1.7-.7-2.1 1.2-2.4-2.4 1.2-2.1-.7-1.7L2 13.7v-3.4l2.4-.5.7-1.7-1.2-2.1 2.4-2.4 2.1 1.2 1.7-.7zM12 8.4a3.6 3.6 0 1 0 0 7.2 3.6 3.6 0 0 0 0-7.2z"/></svg>
+        </button>
         <button class="ctl-btn" id="ctl-pip" data-ctl="pip" data-act="pip" aria-label="Picture-in-picture">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2.5" y="5" width="19" height="14" rx="2"/><rect x="12" y="11" width="7" height="5" rx="1" fill="currentColor" stroke="none"/></svg>
         </button>

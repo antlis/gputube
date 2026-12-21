@@ -468,6 +468,10 @@ impl GpuTube {
         let views = video.views.filter(|_| self.settings.show_views).map(|v| format!("{} {}", fmt_count(v), if video.live { "watching" } else { "views" }));
         // History entries carry an actual watched date; show it on the posted row.
         let watched_day = video.watched.as_deref().filter(|_| in_history).map(crate::backend::account::watched_day);
+        let local_watched = (in_history && self.history_local())
+            .then(|| self.history.items.iter().find(|w| w.video.id == video.id).map_or(0, |w| w.watched_at))
+            .filter(|t| *t > 0)
+            .map(crate::backend::account::watched_at_label);
         let posted = self.posted.get(&video.id).cloned();
         if posted.is_none() {
             self.ensure_posted(video.id.clone(), cx);
@@ -485,7 +489,7 @@ impl GpuTube {
                 format!("Posted {d}")
             }
         });
-        let dates = [watched_day.map(|d| format!("Watched {d}")), posted]
+        let dates = [watched_day.map(|d| format!("Watched {d}")).or_else(|| local_watched.map(|d| format!("Watched {d}"))), posted]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
@@ -505,7 +509,7 @@ impl GpuTube {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
-                    this.open_video_menu(menu_video.clone(), Some(menu_queue.clone()), ev.position, window, cx)
+                    this.open_video_menu(menu_video.clone(), Some(menu_queue.clone()), ev.position, false, window, cx)
                 }),
             )
             .w_full()

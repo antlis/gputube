@@ -1,8 +1,8 @@
 -- Hover controls for gputube's embedded player, drawn by mpv itself (the video is a
 -- separate native window, so the app can't draw over it). Moving the pointer over the video
 -- shows a bar like YouTube's: a seek line, then play/pause, previous/next, mute + volume and the
--- time on the left, and -10 s/+10 s, subtitles, speed, picture-in-picture and fullscreen on the
--- right. It hides after a moment. What only the app can do (previous/next video, subtitles, speed,
+-- time on the left, and -10 s/+10 s, subtitles, gear, picture-in-picture and fullscreen on the
+-- right. It hides after a moment. What only the app can do (previous/next video, subtitles,
 -- picture-in-picture) is passed to it through the user-data/gputube/action property.
 -- Clicks elsewhere on the video keep their meaning: one click pauses, a double click toggles
 -- fullscreen.
@@ -19,10 +19,10 @@ local hide_timer
 local L = {} -- layout of the current frame: named rectangles {x1, y1, x2, y2}
 
 local LEFT = { "play", "prev", "next", "mute", "vol", "time" }
-local RIGHT = { "back10", "fwd10", "cc", "speed", "pip", "full" }
+local RIGHT = { "back10", "fwd10", "cc", "settings", "pip", "full" }
 if not opts.cc then table.remove(RIGHT, 3) end
 -- What goes first when the video is too narrow for everything.
-local DROP = { "back10", "fwd10", "pip", "cc", "prev", "speed", "time", "vol" }
+local DROP = { "back10", "fwd10", "pip", "cc", "prev", "time", "vol", "settings" }
 
 local function i(v) return math.floor(v + 0.5) end
 
@@ -66,7 +66,6 @@ local function layout()
     local size = function(name)
         if name == "vol" then return i(96 * u) end
         if name == "time" then return i(138 * u) end
-        if name == "speed" then return i(60 * u) end
         return bar
     end
     local present = {}
@@ -120,6 +119,43 @@ local function rect(color, alpha, x1, y1, x2, y2)
     return poly(color, alpha, { x1, y1, x2, y1, x2, y2, x1, y2 })
 end
 
+-- A gear with a centre hole: eight broad teeth around a round body. The hole is a second
+-- contour with the opposite winding (libass fills it out).
+local function cog(color, alpha, cx, cy, s)
+    local teeth, r_out, r_root, r_hole = 8, s * 0.46, s * 0.30, s * 0.115
+    local pts = {}
+    local function at(a, r)
+        pts[#pts + 1] = cx + math.cos(a) * r
+        pts[#pts + 1] = cy + math.sin(a) * r
+    end
+    local pitch = 2 * math.pi / teeth
+    for k = 0, teeth - 1 do
+        local a = k * pitch
+        at(a - pitch * 0.29, r_root)
+        at(a - pitch * 0.18, r_out)
+        at(a + pitch * 0.18, r_out)
+        at(a + pitch * 0.29, r_root)
+        at(a + pitch * 0.50, r_root)
+    end
+    local d = { "m", i(pts[1]), i(pts[2]) }
+    for k = 3, #pts, 2 do
+        d[#d + 1] = "l"
+        d[#d + 1] = i(pts[k])
+        d[#d + 1] = i(pts[k + 1])
+    end
+    local n = 20
+    d[#d + 1] = "m"
+    d[#d + 1] = i(cx + r_hole)
+    d[#d + 1] = i(cy)
+    for k = 1, n do
+        local a = -k / n * 2 * math.pi
+        d[#d + 1] = "l"
+        d[#d + 1] = i(cx + math.cos(a) * r_hole)
+        d[#d + 1] = i(cy + math.sin(a) * r_hole)
+    end
+    return string.format("{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H%s&\\1a&H%02X&\\p1}%s{\\p0}", color, alpha, table.concat(d, " "))
+end
+
 local function clock(sec)
     sec = math.max(0, math.floor(sec or 0))
     local h, m, s = math.floor(sec / 3600), math.floor(sec % 3600 / 60), sec % 60
@@ -137,7 +173,6 @@ local function render()
     local dur = mp.get_property_number("duration") or 0
     local vol = mp.get_property_number("volume") or 100
     local muted = mp.get_property_bool("mute")
-    local speed = mp.get_property_number("speed") or 1
     local white, grey = "FFFFFF", "A0A0A0"
     local s = bar * 0.5
     local out = {}
@@ -232,7 +267,7 @@ local function render()
         add(string.format("{\\an4\\pos(%d,%d)\\bord0\\shad1\\fs%d\\1c&H%s&}%s / %s", L.time[1] + i(6 * u), i(ty2), i(17 * u), white, clock(pos), clock(dur)))
     end
 
-    -- right side: -10 s, +10 s, subtitles, speed, picture-in-picture, fullscreen
+    -- right side: -10 s, +10 s, subtitles, gear, picture-in-picture, fullscreen
     if L.back10 then
         cx, cy = center(L.back10)
         add(poly(white, 0, { cx + s * 0.05, cy - s * 0.38, cx + s * 0.05, cy + s * 0.38, cx - s * 0.4, cy }))
@@ -259,9 +294,9 @@ local function render()
         end
         add(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\b1\\fs%d\\1c&H%s&}CC", i(cx), i(cy), i(15 * u), on and "000000" or white))
     end
-    if L.speed then
-        cx, cy = center(L.speed)
-        add(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad1\\fs%d\\1c&H%s&}%s", i(cx), i(cy), i(18 * u), white, string.format("%g×", speed)))
+    if L.settings then
+        cx, cy = center(L.settings)
+        add(cog(white, 0, cx, cy, s))
     end
     if L.pip then
         cx, cy = center(L.pip)
@@ -313,7 +348,13 @@ mp.observe_property("mouse-pos", "native", function(_, p)
     end
 end)
 
-for _, name in ipairs({ "pause", "volume", "mute", "fullscreen", "duration", "speed", "sid", "sub-visibility" }) do
+-- The app's menus hide the video's input region while they are open, so the pointer never enters
+-- the player after they close; show the bar once more when the app says a menu is gone.
+mp.observe_property("user-data/gputube/show-controls", "native", function(_, v)
+    if v then show() end
+end)
+
+for _, name in ipairs({ "pause", "volume", "mute", "fullscreen", "duration", "sid", "sub-visibility" }) do
     mp.observe_property(name, nil, function() if visible then render() end end)
 end
 mp.add_periodic_timer(0.25, function() if visible then render() end end)
@@ -322,7 +363,7 @@ mp.add_periodic_timer(0.25, function() if visible then render() end end)
 -- dry: say so over the video, or a frozen frame with no OSD (osd-level=0) looks stuck. Shown
 -- after a moment, so the seeks that finish at once don't flash it.
 local status = mp.create_osd_overlay("ass-events")
-local status_shown, status_timer = false, nil
+local status_shown, status_timer, status_phase = false, nil, 0
 
 local function status_clear()
     if status_shown then
@@ -331,16 +372,37 @@ local function status_clear()
     end
 end
 
+local function status_draw()
+    local w, h = mp.get_osd_size()
+    if not w or w == 0 then return end
+    local u = math.max(1, h / 540)
+    local cx, cy = w / 2, h / 2
+    local radius, dot = 22 * u, 4 * u
+    local out = {}
+    for k = 0, 7 do
+        local a = k / 8 * 2 * math.pi - math.pi / 2
+        local px, py = cx + math.cos(a) * radius, cy + math.sin(a) * radius
+        local alpha = math.floor(((k - status_phase) % 8) * 30)
+        local pts = {}
+        for j = 0, 11 do
+            local aa = j / 12 * 2 * math.pi
+            pts[#pts + 1] = px + math.cos(aa) * dot
+            pts[#pts + 1] = py + math.sin(aa) * dot
+        end
+        out[#out + 1] = poly("FFFFFF", alpha, pts)
+    end
+    status.res_x, status.res_y = w, h
+    status.data = table.concat(out, "\n")
+    status:update()
+end
+
 local function status_show()
     if not (mp.get_property_bool("seeking") or mp.get_property_bool("paused-for-cache")) then return end
     local w, h = mp.get_osd_size()
-    if not w then return end
-    local text = mp.get_property_bool("seeking") and "Seeking…" or "Buffering…"
-    local u = math.max(1, h / 540)
+    if not w or w == 0 then return end
     status_shown = true
-    status.res_x, status.res_y = w, h
-    status.data = string.format("{\\an5\\pos(%d,%d)\\bord0\\shad1\\fs%d\\1c&HFFFFFF&}%s", i(w / 2), i(h / 2), i(22 * u), text)
-    status:update()
+    status_phase = 0
+    status_draw()
 end
 
 local function status_update()
@@ -352,6 +414,13 @@ local function status_update()
         status_clear()
     end
 end
+
+mp.add_periodic_timer(0.1, function()
+    if status_shown then
+        status_phase = (status_phase + 1) % 8
+        status_draw()
+    end
+end)
 for _, name in ipairs({ "seeking", "paused-for-cache" }) do
     mp.observe_property(name, "bool", status_update)
 end
@@ -381,8 +450,8 @@ mp.add_forced_key_binding("MBTN_LEFT", "gputube-click", function()
         mp.commandv("seek", 10)
     elseif inside(L.cc, x, y) then
         ask_app("subtitles")
-    elseif inside(L.speed, x, y) then
-        ask_app("speed")
+    elseif inside(L.settings, x, y) then
+    ask_app(string.format("gear %d %d", x, y))
     elseif inside(L.pip, x, y) then
         ask_app("pip")
     elseif inside(L.full, x, y) then

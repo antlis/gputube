@@ -69,7 +69,7 @@ impl GpuTube {
             self.transcript_shown = None;
             self.transcript_query.clear();
             let id = id.unwrap_or_default();
-            let ((langs, auto), dir) = (self.video_sub_langs(&id), store::cache_dir().join("captions"));
+            let ((langs, auto), dir) = (self.video_sub_langs(), store::cache_dir().join("captions"));
             self.fetch(cx, "transcript", |s| &mut s.transcript, None, move |cfg, on| yt::transcript(cfg, &id, &langs, auto, &dir, on));
         }
         let q = self.transcript_query.trim().to_lowercase();

@@ -10,21 +10,22 @@
 //!    path stays in charge of chapters, titles, subtitles and the format. What a kept answer
 //!    skips is YouTube's "watched" ping, which yt-dlp sends as part of that command, so the ping
 //!    is sent in the background instead.
-//! 2. Any other single-video request is tried with the HLS and DASH manifests skipped (they only
-//!    repeat the formats the page lists, and cost half a second). That answer is used only when it
-//!    is plainly an ordinary finished video; a live stream, a premiere, anything odd or any
-//!    failure is run again, exactly as asked.
+//! 2. Any other single-video request gets one full yt-dlp lookup. (Skipping HLS/DASH first is
+//!    fast for ordinary videos, but live streams have no formats without their manifest, so it
+//!    only made every live stream run yt-dlp twice.) A failed lookup is retried with YouTube's
+//!    Android client, whose HLS formats still resolve for some long-running live streams.
 //! 3. The run goes to the helper (`ytdl_helper.py`: yt-dlp already loaded, one fork per request)
 //!    when it is up, else to the real yt-dlp.
 
 use std::fs::File;
+use std::io::Read;
 #[cfg(unix)]
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Seek, SeekFrom, Write};
 #[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::backend::store::{self, Config};
 use crate::backend::tools;
@@ -118,7 +119,7 @@ pub fn ytdlp() -> Command {
 
 /// Resolve `id` as mpv's yt-dlp hook would for `format` (the flags are the ones it passes, minus
 /// the watched ping) and keep the answer. Blocking: run it on a background thread.
-pub fn fetch(_cfg: &Config, id: &str, format: &str) -> Result<(), String> {
+pub fn fetch(cfg: &Config, id: &str, format: &str) -> Result<(), String> {
     let path = file(id, format);
     if fresh(&path) {
         return Ok(());
@@ -130,8 +131,10 @@ pub fn fetch(_cfg: &Config, id: &str, format: &str) -> Result<(), String> {
         return Ok(());
     }
     // The shim keeps the answer itself when it is one worth keeping.
-    let out = ytdlp()
-        .args(["--no-update", "--no-warnings", "-J", "--flat-playlist", "--sub-format", "ass/srt/best", "--format", format])
+    let mut cmd = ytdlp();
+    cmd.args(["--no-update", "--no-warnings", "-J", "--flat-playlist", "--sub-format", "ass/srt/best", "--format", format]);
+    cmd.args(cfg.cookie_args());
+    let out = cmd
         .args(["--sub-langs", "all", "--write-srt", "--no-playlist"])
         .arg("--")
         .arg(format!("https://www.youtube.com/watch?v={id}"))
@@ -327,17 +330,13 @@ fn request(args: &[String]) -> Option<(String, String)> {
     Some((id, format.clone()))
 }
 
-/// The single-video lookup tried first, with the manifests skipped; its answer if it is an
-/// ordinary finished video (see `finished`), else None and the caller runs the real request.
-#[cfg(unix)]
-fn quick(args: &[String]) -> Option<Vec<u8>> {
-    let nothing = File::options().write(true).open("/dev/null").ok()?;
-    let mut tried = vec!["--extractor-args".to_string(), "youtube:skip=hls,dash".to_string()];
-    tried.extend_from_slice(args);
-    match captured(&tried, &nothing)? {
-        (0, json) => finished(&json).then_some(json),
-        _ => None,
-    }
+/// The same single-video lookup using YouTube's Android client: its HLS formats still resolve
+/// for live streams whose manifest the default clients no longer return.
+fn with_android_client(args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len() + 2);
+    out.extend(["--extractor-args".to_string(), "youtube:player_client=android".to_string()]);
+    out.extend_from_slice(args);
+    out
 }
 
 /// `run`, its output kept instead of printed: the exit code and the output.
@@ -388,10 +387,113 @@ fn for_mpv(json: Vec<u8>) -> Vec<u8> {
     out
 }
 
+/// Choose a live HLS variant the connection can carry. yt-dlp's selector takes the highest
+/// resolution allowed (often 1080p60 at 5.5 Mbps over AVC HLS); on a slower link mpv stalls
+/// before every segment. Probe the top variant's next segment and keep the best height that fits
+/// with some headroom, leaving audio and non-HLS formats alone.
+fn tune_live(json: Vec<u8>) -> Vec<u8> {
+    let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&json) else { return json };
+    if v["live_status"].as_str() != Some("is_live") || v["is_live"].as_bool() != Some(true) {
+        return json;
+    }
+    let Some(req) = v["requested_formats"].as_array().cloned() else { return json };
+    let Some(video) = req.iter().find(|f| f["height"].as_u64().is_some()) else { return json };
+    let max_h = video["height"].as_u64().unwrap_or(0);
+    // An explicit per-video quality pick wins over the automatic live probe.
+    let picked = v["id"].as_str().is_some_and(|id| !id.is_empty() && crate::backend::store::Settings::load().quality_override.contains_key(id));
+    if picked || max_h <= 480 {
+        return json;
+    }
+    let mut candidates: Vec<serde_json::Value> = v["formats"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| {
+            f["protocol"].as_str().is_some_and(|p| p.starts_with("m3u8"))
+                && f["vcodec"].as_str().is_some_and(|c| c != "none")
+                && f["height"].as_u64().is_some_and(|h| h > 0 && h <= max_h)
+                && f["url"].as_str().is_some()
+        })
+        .cloned()
+        .collect();
+    candidates.sort_by_key(|f| std::cmp::Reverse(f["height"].as_u64().unwrap_or(0)));
+    if candidates.len() <= 1 {
+        return json;
+    }
+    // A failed probe means a slow or flaky link: step down to the lowest variant.
+    let speed = probe_hls(&candidates[0]);
+    let chosen = match speed {
+        Some(bps) => {
+            let budget = (bps as f64 * 0.7) as u64;
+            candidates
+                .iter()
+                .find(|f| (f["tbr"].as_f64().unwrap_or(0.0) * 1000.0) as u64 <= budget)
+                .or_else(|| candidates.last())
+                .unwrap()
+                .clone()
+        }
+        None => candidates.last().unwrap().clone(),
+    };
+    if chosen["format_id"] == video["format_id"] {
+        return json;
+    }
+    let mut requested = vec![chosen.clone()];
+    if let Some(audio) = req.iter().find(|f| f["vcodec"].as_str() == Some("none")) {
+        requested.push(audio.clone());
+    }
+    let vid = chosen["format_id"].as_str().unwrap_or("").to_string();
+    let aid = requested.get(1).and_then(|a| a["format_id"].as_str()).unwrap_or("");
+    let format_id = if aid.is_empty() { vid } else { format!("{vid}+{aid}") };
+    v["requested_formats"] = serde_json::Value::Array(requested);
+    for key in ["url", "ext", "protocol", "vcodec", "width", "height", "fps", "tbr"] {
+        if let Some(val) = chosen.get(key) {
+            v[key] = val.clone();
+        }
+    }
+    v["format_id"] = serde_json::json!(format_id);
+    serde_json::to_vec(&v).unwrap_or(json)
+}
+
+/// Download the next 1-second segment of an HLS media playlist and return the measured bits/s.
+fn probe_hls(format: &serde_json::Value) -> Option<u64> {
+    let url = format["url"].as_str()?;
+    let headers = format["http_headers"].as_object();
+    let fetch = |u: &str, timeout: Duration| -> Option<ureq::Response> {
+        let mut req = crate::backend::http::agent().get(u).timeout(timeout);
+        if let Some(h) = headers {
+            for (k, val) in h {
+                if let Some(v) = val.as_str() {
+                    req = req.set(k, v);
+                }
+            }
+        }
+        req.call().ok()
+    };
+    let playlist = fetch(url, Duration::from_secs(5))?.into_string().ok()?;
+    let segment = playlist.lines().rev().find(|l| {
+        let l = l.trim();
+        !l.is_empty() && !l.starts_with('#')
+    })?.trim().to_string();
+    let start = Instant::now();
+    let mut response = fetch(&segment, Duration::from_secs(10))?;
+    let mut reader = response.into_reader();
+    let mut buf = [0u8; 16384];
+    let mut total = 0u64;
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => total += n as u64,
+            Err(_) => break,
+        }
+    }
+    let secs = start.elapsed().as_secs_f64();
+    (total > 0 && secs > 0.02).then(|| (total as f64 * 8.0 / secs) as u64)
+}
+
 /// Be mpv's yt-dlp (or the app's): see the module docs.
 #[cfg(unix)]
 pub fn run_shim() -> ! {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = with_app_cookies(std::env::args().skip(1).collect());
     let stdout = File::from(std::io::stdout().as_fd().try_clone_to_owned().expect("stdout"));
     let stderr = err_file();
     let started = std::time::Instant::now();
@@ -434,13 +536,6 @@ pub fn run_shim() -> ! {
                 json = Some(fast);
             }
         }
-        if json.is_none() {
-            json = quick(&fast);
-            if let Some(json) = &json {
-                keep(&file(id, format), json);
-                log("quick lookup");
-            }
-        }
     }
     if let Some(json) = json {
         // mpv closed the pipe: nobody wants an answer, and yt-dlp must not run a second time.
@@ -452,12 +547,41 @@ pub fn run_shim() -> ! {
         if answer.as_ref().is_none_or(|(code, _)| *code != 0) && jar.is_some() && ask.is_some() {
             answer = captured(&args, &stderr);
         }
+        if ask.is_some() && answer.as_ref().is_none_or(|(code, _)| *code != 0) {
+            answer = captured(&with_android_client(&fast), &stderr).filter(|(code, _)| *code == 0).or(answer);
+        }
         let (code, json) = answer.unwrap_or((1, Vec::new()));
         log("full lookup");
+        let json = if ask.is_some() { tune_live(json) } else { json };
         done(if (&stdout).write_all(&for_mpv(json)).is_ok() { code } else { 1 });
     }
     // Everything else, and a single video that is not the ordinary kind (live, premiere, odd):
     // exactly what was asked.
+    if ask.is_some() {
+        let mut answer = captured(&fast, &stderr);
+        if answer.as_ref().is_none_or(|(code, _)| *code != 0) && jar.is_some() {
+            answer = captured(&args, &stderr);
+            if answer.as_ref().is_some_and(|(code, _)| *code == 0) {
+                crate::backend::account::forget_kept();
+            }
+        }
+        if answer.as_ref().is_none_or(|(code, _)| *code != 0) {
+            answer = captured(&with_android_client(&fast), &stderr).filter(|(code, _)| *code == 0).or(answer);
+        }
+        let (code, json) = answer.unwrap_or((1, Vec::new()));
+        log("full lookup");
+        if code == 127 {
+            eprintln!("gputube: cannot run yt-dlp");
+        }
+        let json = tune_live(json);
+        if code == 0 {
+            if let Some((id, format)) = &ask {
+                keep(&file(id, format), &json);
+            }
+        }
+        done(if (&stdout).write_all(&for_mpv(json)).is_ok() { code } else { 1 });
+    }
+    let single_video = ask.is_none() && args.iter().rev().find_map(|a| yt::parse_video_link(a)).is_some();
     let mut code = run(&fast, &stdout, &stderr);
     // Kept cookies YouTube no longer takes: once more with the browser's own. Only for a single
     // video, whose failed run printed nothing (a list may have printed half of itself).
@@ -473,6 +597,11 @@ pub fn run_shim() -> ! {
             crate::backend::account::forget_kept();
         }
     }
+    if single_video && code != 0 && code != 127 {
+        // Long-running live streams whose default clients find no formats still answer the
+        // Android client (single-video lookups such as opening a link and metadata requests).
+        code = run(&with_android_client(&fast), &stdout, &stderr);
+    }
     if code == 127 {
         eprintln!("gputube: cannot run yt-dlp");
     }
@@ -481,11 +610,11 @@ pub fn run_shim() -> ! {
 }
 
 /// mpv's yt-dlp on Windows: a kept answer when the app looked this video up already, else yt-dlp
-/// itself. The helper and the quick lookup are Unix-only (they pass file descriptors around).
+/// itself. The helper is Unix-only (it passes file descriptors around).
 #[cfg(windows)]
 pub fn run_shim() -> ! {
     use std::io::Write as _;
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = with_app_cookies(std::env::args().skip(1).collect());
     let ask = request(&args);
     let mut json = ask.as_ref().map(|(id, format)| file(id, format)).filter(|p| fresh(p)).and_then(|p| std::fs::read(p).ok());
     if json.is_none() && std::env::var_os(RELAY_ENV).is_none() {
@@ -507,11 +636,45 @@ pub fn run_shim() -> ! {
         let ok = std::io::stdout().write_all(&for_mpv(json)).is_ok();
         std::process::exit(if ok { 0 } else { 1 })
     }
+    if ask.is_some() {
+        match tools::ytdlp().args(args).output() {
+            Ok(out) => {
+                let json = tune_live(out.stdout);
+                let ok = std::io::stdout().write_all(&for_mpv(json)).is_ok();
+                let _ = std::io::stderr().write_all(&out.stderr);
+                std::process::exit(if ok { out.status.code().unwrap_or(1) } else { 1 });
+            }
+            Err(e) => {
+                eprintln!("gputube: cannot run yt-dlp: {e}");
+                std::process::exit(127);
+            }
+        }
+    }
     let code = tools::ytdlp()
         .args(args)
         .status()
         .map_or(127, |status| status.code().unwrap_or(1));
     std::process::exit(code)
+}
+
+/// Add the app's configured login cookies (browser or cookies.txt; none for Google TV
+/// sign-in) to a yt-dlp request from mpv. Signed-in yt-dlp works when anonymous YouTube asks
+/// for a bot check; a request that already names cookies is left alone.
+fn with_app_cookies(args: Vec<String>) -> Vec<String> {
+    let has_cookies = args.iter().any(|a| a == "--cookies" || a.starts_with("--cookies=") || a == "--cookies-from-browser" || a.starts_with("--cookies-from-browser="));
+    if has_cookies {
+        return args;
+    }
+    let extra = crate::backend::store::Config::load().cookie_args();
+    if extra.is_empty() {
+        return args;
+    }
+    let pos = args.iter().position(|a| a == "--").unwrap_or(args.len().saturating_sub(1));
+    let mut out = Vec::with_capacity(args.len() + extra.len());
+    out.extend_from_slice(&args[..pos]);
+    out.extend(extra);
+    out.extend_from_slice(&args[pos..]);
+    out
 }
 
 /// Wait (up to 15 s) until no other lookup of the video whose answer goes to `answer` runs, and

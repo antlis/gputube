@@ -322,6 +322,10 @@ impl WaylandVideo {
         (self.rect.0, self.rect.1)
     }
 
+    pub fn bounds(&self) -> (i32, i32, u32, u32) {
+        self.rect
+    }
+
     /// Buffer pixels per logical pixel: the display scale with a viewport, else its ceiling.
     fn buffer_scale(&self) -> i32 {
         if self.viewport.is_some() { 1 } else { self.scale.max(1.).ceil() as i32 }
