@@ -309,26 +309,36 @@ impl GpuTube {
     }
 
     /// Clickable chapters; the current one is highlighted and scrolled into view when it changes.
-    pub(crate) fn render_chapters(&mut self, chapters: Arc<[(f64, String)]>, cx: &mut Context<Self>) -> AnyElement {
-        let position = self.state.as_ref().map_or(0., |s| s.position);
-        let current = chapters.iter().rposition(|(t, _)| *t <= position).unwrap_or(0);
-        if self.chapter_shown != Some(current) {
-            self.chapter_shown = Some(current);
-            self.chapters_scroll.scroll_to_item(current, ScrollStrategy::Center);
+    pub(crate) fn render_chapters(&mut self, chapters: Arc<[(f64, String)]>, picker: bool, cx: &mut Context<Self>) -> AnyElement {
+        let filter = if picker { self.picker_filter.trim() } else { "" };
+        let matches = chapter_matches(&chapters, filter);
+        if matches.is_empty() {
+            return self.status(if chapters.is_empty() { "No chapters." } else { "No matching chapters." });
         }
+        let position = self.state.as_ref().map_or(0., |s| s.position);
+        let current = chapters.iter().rposition(|(t, _)| *t <= position);
+        // Keep the search results still while playback advances.
+        if filter.is_empty() && self.chapter_shown != current {
+            self.chapter_shown = current;
+            self.chapters_scroll.scroll_to_item(current.unwrap_or(0), ScrollStrategy::Center);
+        }
+        let storyboard = self.storyboard(cx);
+        // Reserve only the timestamp width needed by this video, keeping all titles aligned.
+        let time_width = if chapters.last().is_some_and(|(start, _)| *start >= 3600.) { 64. } else { 42. };
         uniform_list(
             "chapters",
-            chapters.len(),
+            matches.len(),
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                 range
-                    .map(|i| {
+                    .map(|row| {
+                        let i = matches[row];
                         let (start, title) = &chapters[i];
-                        let (start, is_current) = (*start, i == current);
-                        let title = if title.is_empty() { format!("Chapter {}", i + 1) } else { title.clone() };
+                        let (start, is_current) = (*start, Some(i) == current);
+                        let title = chapter_title(i, title);
                         div()
                             .id(i)
                             .w_full()
-                            .h(px(40.))
+                            .h(px(if storyboard.is_some() { 66. } else { 48. }))
                             .px_3()
                             .flex()
                             .items_center()
@@ -336,9 +346,10 @@ impl GpuTube {
                             .cursor_pointer()
                             .when(is_current, |d| d.bg(themed(HOVER)))
                             .hover(|d| d.bg(themed(HOVER)))
+                            .when_some(storyboard.as_ref(), |d, sb| d.child(this.chapter_preview(sb, start, cx)))
                             .child(
                                 div()
-                                    .w(px(64.))
+                                    .w(px(time_width))
                                     .flex_none()
                                     .text_xs()
                                     .text_color(if is_current { themed(ACCENT) } else { themed(MUTED) })
@@ -348,12 +359,16 @@ impl GpuTube {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .truncate()
+                                    .line_clamp(2)
                                     .text_sm()
+                                    .line_height(relative(1.25))
                                     .text_color(if is_current { themed(TEXT) } else { themed(MUTED) })
-                                    .child(title),
+                                    .child(title.clone()),
                             )
-                            .on_click_hinted(&this.hint_reg(), cx, move |this, _, _, cx| this.seek_to(start, cx))
+                            .tooltip(tip(title))
+                            .on_click_hinted(&this.hint_reg(), cx, move |this, _, _, cx| {
+                                if picker { this.pick_chapter(start, cx); } else { this.seek_to(start, cx); }
+                            })
                     })
                     .collect()
             }),

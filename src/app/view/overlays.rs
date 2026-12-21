@@ -82,19 +82,15 @@ impl GpuTube {
         })
     }
 
-    /// Full-height "Save to playlist" list over the right column.
-    pub(crate) fn render_save_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
-        let title = self.current.as_ref().map(|v| v.title.clone()).unwrap_or_default();
-        let focused = self.save_focus.is_focused(window);
+    fn playlist_picker_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let lists: Arc<[Group]> = self.save_targets().into();
-        let body = if lists.is_empty() {
+        if lists.is_empty() {
             if self.playlists.groups.items().is_empty() || self.save_editable.is_none() {
                 skeleton(Rows::Groups)
             } else {
                 self.status("No matching playlists.")
             }
         } else {
-            let lists = lists.clone();
             uniform_list(
                 "save-list",
                 lists.len(),
@@ -125,13 +121,23 @@ impl GpuTube {
             .flex_1()
             .scrollbar(self.settings.scrollbars)
             .into_any_element()
+        }
+    }
+
+    /// The playlist and chapter pickers share focus, filtering controls and layout.
+    pub(crate) fn render_picker(&mut self, picker: Picker, window: &mut Window, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+        let title = self.current.as_ref().map(|v| v.title.clone()).unwrap_or_default();
+        let focused = self.picker_focus.is_focused(window);
+        let (heading, body) = match picker {
+            Picker::Playlists => ("Save to playlist", self.playlist_picker_body(cx)),
+            Picker::Chapters => ("Chapters", self.render_chapters(self.chapter_list(), true, cx)),
         };
         div()
-            .id("save-overlay")
+            .id("picker-overlay")
             // Block hover/clicks from reaching the player controls underneath.
             .occlude()
-            .track_focus(&self.save_focus)
-            .on_key_down(cx.listener(Self::save_key))
+            .track_focus(&self.picker_focus)
+            .on_key_down(cx.listener(Self::picker_key))
             .absolute()
             .top_0()
             .left_0()
@@ -144,18 +150,24 @@ impl GpuTube {
                     .flex()
                     .items_center()
                     .px_4()
-                    .pt_4()
-                    .pb_2()
+                    .pt_2()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().text_color(themed(TEXT)).child(heading))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(div().text_color(themed(TEXT)).child("Save to playlist"))
-                            .child(div().text_xs().text_color(themed(MUTED)).truncate().child(title)),
-                    )
-                    .child(icon_button("save-close", "close", "Close (Esc)", true).mr_0().on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.close_save(cx))),
+                        icon_button("picker-close", "close", "Close (Esc)", true)
+                            .flex_none()
+                            .mr_0()
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.close_picker(cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .px_4()
+                    .mb_2()
+                    .text_xs()
+                    .text_color(themed(MUTED))
+                    .line_clamp(2)
+                    .child(title),
             )
             .child(
                 div()
@@ -168,10 +180,31 @@ impl GpuTube {
                     .border_1()
                     .border_color(if focused { themed(MUTED) } else { themed(BORDER) })
                     .text_sm()
-                    .map(|d| match (self.save_filter.is_empty(), focused) {
-                        (_, true) => d.text_color(themed(TEXT)).child(self.caret_text("save", &self.save_filter, "Type to filter…")),
-                        (true, false) => d.text_color(themed(MUTED)).child("Click here, then type to filter"),
-                        _ => d.text_color(themed(TEXT)).child(self.save_filter.clone()),
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div().flex_1().min_w_0().truncate().map(|d| match (self.picker_filter.is_empty(), focused) {
+                            (_, true) => d.text_color(themed(TEXT)).child(self.caret_text("picker", &self.picker_filter, "Type to filter…")),
+                            (true, false) => d.text_color(themed(MUTED)).child("Click here, then type to filter"),
+                            _ => d.text_color(themed(TEXT)).child(self.picker_filter.clone()),
+                        }),
+                    )
+                    .when(!self.picker_filter.is_empty(), |d| {
+                        d.child(
+                            icon_button("clear-picker-filter", "close", "Clear filter", true)
+                                .flex_none()
+                                .mr_0()
+                                .p(px(2.))
+                                .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
+                                    this.picker_filter.clear();
+                                    if this.picker == Some(Picker::Chapters) {
+                                        this.chapter_shown = None;
+                                    }
+                                    window.focus(&this.picker_focus);
+                                    cx.notify();
+                                }),
+                        )
                     }),
             )
             .child(div().flex().flex_col().flex_1().min_h_0().child(body))

@@ -1,5 +1,24 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Picker {
+    Playlists,
+    Chapters,
+}
+
+pub(crate) fn chapter_title(index: usize, title: &str) -> String {
+    if title.trim().is_empty() { format!("Chapter {}", index + 1) } else { title.to_owned() }
+}
+
+/// Keep source indices so filtering never changes a timestamp or chapter number.
+pub(crate) fn chapter_matches(chapters: &[(f64, String)], filter: &str) -> Vec<usize> {
+    let query = filter.trim().to_lowercase();
+    chapters.iter().enumerate().filter_map(|(i, (time, title))| {
+        (query.is_empty() || chapter_title(i, title).to_lowercase().contains(&query)
+            || fmt_duration(*time).contains(&query)).then_some(i)
+    }).collect()
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Tab {
     Subscriptions,
@@ -330,6 +349,25 @@ pub(crate) fn session_hint(error: String) -> String {
 mod tests {
     use super::*;
     use crate::backend::account::SIGNED_OUT;
+
+    #[test]
+    fn chapter_filter_preserves_original_seek_targets_and_order() {
+        let chapters = vec![(0., "Intro".into()), (61.5, "Part One".into()), (124., "Outro".into()), (3601., "PART Two".into())];
+        let matches = chapter_matches(&chapters, "  pArt ");
+        assert_eq!(matches, vec![1, 3]);
+        assert_eq!(chapters[matches[0]].0, 61.5);
+        assert_eq!(chapter_matches(&chapters, "1:00:01"), vec![3]);
+        assert_eq!(chapter_matches(&chapters, "  "), vec![0, 1, 2, 3]);
+        assert!(chapter_matches(&chapters, "missing").is_empty());
+        assert!(chapter_matches(&[], "").is_empty());
+    }
+
+    #[test]
+    fn unnamed_chapters_keep_their_original_numbers_when_filtered() {
+        let chapters = vec![(0., "Intro".into()), (12., "  ".into()), (30., String::new())];
+        assert_eq!(chapter_matches(&chapters, "chapter 3"), vec![2]);
+        assert_eq!(chapter_title(1, &chapters[1].1), "Chapter 2");
+    }
 
     #[test]
     fn a_login_youtube_no_longer_accepts_is_a_login_problem() {

@@ -366,7 +366,8 @@ impl Render for GpuTube {
                 _ => Lower::UpNext,
             };
             let body = match lower {
-                Lower::Chapters => self.render_chapters(chapters.clone(), cx),
+                Lower::Chapters if self.picker == Some(Picker::Chapters) => div().into_any_element(),
+                Lower::Chapters => self.render_chapters(chapters.clone(), false, cx),
                 Lower::Description => self.render_description(cx),
                 Lower::Transcript => self.render_transcript(window, cx),
                 Lower::Comments => self.render_comments(cx),
@@ -461,7 +462,7 @@ impl Render for GpuTube {
         } else {
             right.child(player.flex_1())
         };
-        let right = if self.saving { right.child(self.render_save_overlay(window, cx)) } else { right };
+        let right = if let Some(picker) = self.picker { right.child(self.render_picker(picker, window, cx)) } else { right };
 
         // Nothing focused (e.g. after leaving a text field): give focus back to the root so
         // keyboard shortcuts keep working.

@@ -29,6 +29,7 @@ const ICONS: &[(&str, &str)] = &[
     ("fullscreen", icon!(r#"<path d="M8 3H3v5M16 3h5v5M21 16v5h-5M3 16v5h5"/>"#)),
     ("subscribe", icon!(r#"<circle cx="9" cy="8" r="4"/><path d="M2 21v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1M19 8v6M16 11h6"/>"#)),
     ("subscribed", icon!(r#"<circle cx="9" cy="8" r="4"/><path d="M2 21v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1M16 11l2 2 4-4"/>"#)),
+    ("chapters", icon!(r#"<path d="M3 5h2M3 12h2M3 19h2M10 5h11M10 12h11M10 19h11"/>"#)),
     ("save", icon!(r#"<path d="M3 6h12M3 12h12M3 18h8M18 14v8M14 18h8"/>"#)),
     ("like", icon!(r#"<path d="M7 11v10H3V11zM7 11l4-8c1.5 0 2.5 1 2.5 2.5L13 9h6a2 2 0 0 1 2 2.3l-1.3 7.7a2 2 0 0 1-2 1.9H7"/>"#)),
     ("liked", icon!(r#"<path d="M7 11v10H3V11zM7 11l4-8c1.5 0 2.5 1 2.5 2.5L13 9h6a2 2 0 0 1 2 2.3l-1.3 7.7a2 2 0 0 1-2 1.9H7z" fill="black"/>"#)),

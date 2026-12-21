@@ -15,6 +15,8 @@ import time
 
 from native_sabr import fixture
 
+# TEST_CHAPTERS=1 runs the picker scenario instead, with xdotool on the 1280x900 Xvfb display.
+CHAPTERS = os.getenv("TEST_CHAPTERS") == "1"
 GPU = os.getenv("TEST_X11_GPU") == "1"
 APP = Path(os.getenv("TEST_APP", "target/debug/gputube")).resolve()
 HELPER = Path("target/debug/sabr-probe").resolve()
@@ -58,13 +60,14 @@ def seed(cache, video, base):
 
 class PreviewSheets(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path != "/second":
+        image = self.server.sheets.get(self.path)
+        if image is None:
             self.send_error(404)
             return
         self.send_response(200)
-        self.send_header("Content-Length", str(len(self.server.jpg)))
+        self.send_header("Content-Length", str(len(image)))
         self.end_headers()
-        self.wfile.write(self.server.jpg)
+        self.wfile.write(image)
 
     def log_message(self, *_):
         pass
@@ -78,6 +81,87 @@ class RejectedAudio(BaseHTTPRequestHandler):
 
     def log_message(self, *_):
         pass
+
+
+def exercise_chapters(env, cli, visible):
+    def send(*args):
+        sp.run(["xdotool", *args], env=env, check=True, timeout=4)
+
+    def click(x, y):
+        send("mousemove", str(x), str(y), "click", "1")
+
+    def open_panel():
+        wait(visible)
+        click(1018, 575)  # Chapters beside Open in browser
+        wait(lambda: not visible())
+
+    def thumbnail_colors():
+        # Sample the center of each chapter thumbnail, including the second
+        # cell of the first sheet and the first cell of the partial sheet.
+        pixels = sp.check_output(["import", "-window", "root", "-crop", "1x133+700+179",
+                                  "-depth", "8", "rgb:-"], env=env, timeout=4)
+        return [tuple(channel > 180 for channel in pixels[i:i+3]) for i in (0, 198, 396)]
+
+    cli("pause")
+    wait(lambda: "state: paused" in cli("status"))
+    open_panel()
+    wait(lambda: thumbnail_colors() == [(False, False, True), (False, True, False), (True, False, False)])
+    # The long second title should wrap within its row at this panel width.
+    pixels = sp.check_output(["import", "-window", "root", "-crop", "420x54+826+217",
+                              "-depth", "8", "gray:-"], env=env, timeout=4)
+    ink = [y for y in range(54) if max(pixels[y*420:(y+1)*420]) - min(pixels[y*420:(y+1)*420]) > 50]
+    assert ink and ink[-1] - ink[0] > 20, "expected two lines of chapter text"
+    # Clearing a query restores all rows and leaves the field ready to type.
+    send("type", "final")
+    wait(lambda: thumbnail_colors()[0] == (True, False, False))
+    click(1244, 123)
+    wait(lambda: thumbnail_colors() == [(False, False, True), (False, True, False), (True, False, False)])
+    send("type", "mid")
+    wait(lambda: thumbnail_colors()[0] == (False, True, False))
+    click(1244, 123)
+    send("type", "missing")
+    send("key", "Return", "Escape")
+    wait(visible)
+    assert "position: 0:0" in cli("status")
+    open_panel()
+    send("type", "mid")
+    send("key", "Return")
+    wait(lambda: "position: 0:30" in cli("status"))
+    open_panel()
+    send("type", "final")
+    wait(lambda: thumbnail_colors()[0] == (True, False, False))
+    click(830, 178)  # First filtered row, originally the third chapter
+    wait(lambda: "position: 1:00" in cli("status"))
+    wait(visible)
+    def playlist_row():
+        # The local fixture has a single playlist. Look for its title in row one.
+        pixels = sp.check_output(["import", "-window", "root", "-crop", "120x34+732+156",
+                                  "-depth", "8", "gray:-"], env=env, timeout=4)
+        return pixels if max(pixels) - min(pixels) > 50 else None
+
+    # Both pickers reserve the top row for the heading and close button.
+    for x in (1018, 828):
+        click(x, 575)
+        wait(lambda: not visible())
+        if x == 828:
+            original = wait(playlist_row)
+            for query in ("missing", "unknown"):
+                send("type", query)
+                wait(lambda: playlist_row() != original)
+                click(1244, 123)
+                wait(lambda: playlist_row() == original)
+                assert not visible(), "clearing the playlist filter closed the picker"
+        click(1247, 45)
+        wait(visible)
+    # Narrow the player until the Chapters action must wrap. Click the icon
+    # on the last row and verify that it still opens a working picker.
+    send("mousemove", "642", "500", "sleep", "0.1", "mousedown", "1",
+         "sleep", "0.1", "mousemove", "890", "500", "sleep", "0.2", "mouseup", "1")
+    click(923, 575)
+    send("type", "mid")
+    send("key", "Return")
+    wait(lambda: "position: 0:30" in cli("status"))
+    print("Chapter previews, narrow layout, wrapping, filtering, seeking and both picker close buttons passed")
 
 
 def exercise(root, stack):
@@ -123,7 +207,7 @@ def exercise(root, stack):
     folder = root / "XDG_CONFIG_HOME/gputube"
     folder.mkdir()
     (folder / "settings.json").write_text(json.dumps(dict(
-        welcome_seen=True, local_only=True, prefetch=False, native_sabr=True,
+        welcome_seen=True, local_only=True, prefetch=False, native_sabr=not CHAPTERS,
         mpv_args="--ao=null" if GPU else "--ao=null --vo=x11", hwdec=GPU)))
     x = launch(["Xvfb", "-displayfd", "1", "-screen", "0", "1280x900x24",
                 "-nolisten", "tcp"], stdout=sp.PIPE, stderr=sp.DEVNULL)
@@ -158,21 +242,38 @@ def exercise(root, stack):
     seed(cache / "ytdl", video, base)
     # A missing first preview must not block later sheets or keep a worker asleep.
     previews = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), PreviewSheets))
-    previews.jpg = sp.check_output(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
-                                    "color=red:s=160x90", "-frames:v", "1", "-f", "mjpeg", "-"])
+    def sheet(source):
+        return sp.check_output(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", source,
+                                "-frames:v", "1", "-f", "mjpeg", "-"])
+
+    previews.sheets = {"/second": sheet("color=red:s=160x90")}
+    if CHAPTERS:
+        # A blue frame above a green one, followed by a partial sheet in red.
+        previews.sheets["/first"] = sheet("color=blue:s=160x180,drawbox=y=90:w=160:h=90:c=lime:t=fill")
     threading.Thread(target=previews.serve_forever, daemon=True).start()
     stack.callback(previews.shutdown)
     answer = next((cache / "ytdl").glob(f"{video}-*.json"))
     info = json.loads(answer.read_text())
-    info["formats"] = [dict(format_id="sb0", width=160, height=90, columns=1, rows=1,
+    if CHAPTERS:
+        info["title"] = ("A long video title that wraps below the heading in the Chapters and Save to playlist "
+                         "panels without getting clipped by the close button")
+        info["chapters"] = [dict(start_time=t, end_time=t + 30, title=name)
+                            for t, name in [(0, "Introduction"), (30, "Middle — Асинхронность в Python, asyncio, Event Loop и корутины в рабочих проектах"), (60, "Finale")]]
+    parts = [("first", 60), ("second", 30)] if CHAPTERS else [("missing", 45), ("second", 45)]
+    info["formats"] = [dict(format_id="sb0", width=160, height=90, columns=1, rows=2 if CHAPTERS else 1,
                             fragments=[dict(url=f"http://127.0.0.1:{previews.server_port}/{part}",
-                                            duration=45) for part in ("missing", "second")])]
+                                            duration=duration) for part, duration in parts])]
     answer.write_text(json.dumps(info))
     start = time.monotonic()
     cli("open", "https://www.youtube.com/watch?v="+video)
     wait(visible)
     print(f"open to screen sample {(time.monotonic()-start)*1000:.0f} ms")
     wait(lambda: "state: playing" in cli("status"))
+    if CHAPTERS:
+        exercise_chapters(env, cli, visible)
+        cli("quit")
+        proc.wait(timeout=6)
+        return
     second = cache / "sb-raw/1.bgra"
     wait(lambda: second.exists() and second.stat().st_size == 160 * 90 * 4)
     assert not (cache / "sb-raw/0.bgra").exists()
