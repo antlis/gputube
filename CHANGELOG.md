@@ -6,6 +6,7 @@ may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
 ## Unreleased
 
+- Fixed YouTube History dropping earlier pages and stopping after 15 videos. Scrolling with the wheel, keyboard, or scrollbar loads older entries.
 - Scrollbars appear on hover in scrollable lists, panes, and menus. Choose Hidden, On hover, or Always visible under Settings → Show → Scrollbars.
 
 ## 0.55.0 - 2026-12-21

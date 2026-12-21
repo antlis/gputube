@@ -457,7 +457,14 @@ impl GpuTube {
             return;
         };
         if self.tab == Tab::History {
-            self.history_list.scroll_to_reveal_item(self.history_row_index(ix));
+            let row = self.history_row_index(ix);
+            if cursor + 1 == len {
+                // Unmeasured rows have no height yet. Jump by index and let GPUI
+                // fill the viewport above the last row.
+                self.history_list.scroll_to(gpui::ListOffset { item_ix: row, offset_in_item: px(0.) });
+            } else {
+                self.history_list.scroll_to_reveal_item(row);
+            }
             return;
         }
         let (top, visible) = scroll_window(&self.vim_scroll, row_h, f32::from(window.viewport_size().height) - 160.);

@@ -567,7 +567,11 @@ impl GpuTube {
     pub(crate) fn render_history_list(&mut self, videos: Arc<[Video]>, left: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
         let rows: Arc<[HistoryRow]> = history_rows(&videos).into();
         let old = self.history_list.item_count();
-        if rows.len() > old {
+        // An empty list can already have a saved scroll target at index zero.
+        // Splicing there would move that target past the whole first page.
+        if old == 0 && !rows.is_empty() {
+            self.history_list.reset(rows.len());
+        } else if rows.len() > old {
             self.history_list.splice(old..old, rows.len() - old);
         } else if rows.len() < old {
             self.history_list.splice(rows.len()..old, 0);
@@ -588,19 +592,24 @@ impl GpuTube {
             }
         }
         let queue = videos.clone();
-        let list = list(self.history_list.clone(), cx.processor(move |this, ix, _, cx| match &rows[ix] {
-            HistoryRow::Day(day) => div().h(px(HEADING))
-                .px_3()
-                .pt_3()
-                .pb_1()
-                .text_xs()
-                .font_weight(gpui::FontWeight::BOLD)
-                .text_color(themed(MUTED))
-                .child(day.clone())
-                .into_any_element(),
-            HistoryRow::Video(i) => {
-                let selected = left.is_some_and(|o| this.vim_selected(o + i));
-                this.video_row(("history", ix), videos[*i].clone(), queue.clone(), false, false, selected, None, true, cx).into_any_element()
+        let list = list(self.history_list.clone(), cx.processor(move |this, ix, window, cx| {
+            if ix + 1 == rows.len() {
+                this.history_end_visible(window, cx);
+            }
+            match &rows[ix] {
+                HistoryRow::Day(day) => div().h(px(HEADING))
+                    .px_3()
+                    .pt_3()
+                    .pb_1()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(themed(MUTED))
+                    .child(day.clone())
+                    .into_any_element(),
+                HistoryRow::Video(i) => {
+                    let selected = left.is_some_and(|o| this.vim_selected(o + i));
+                    this.video_row(("history", ix), videos[*i].clone(), queue.clone(), false, false, selected, None, true, cx).into_any_element()
+                }
             }
         })).flex_1();
         history_scrollbar(list, self.settings.scrollbars, self.history_list.clone(), starts).into_any_element()

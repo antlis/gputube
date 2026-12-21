@@ -308,8 +308,26 @@ impl GpuTube {
             Some("history".into()),
             Refresh::Replace,
             move |cfg, on| yt::history(cfg, account, HISTORY_PAGE, on),
-            |this, next| this.yt_history_next = next,
+            |this, next| {
+                this.yt_history_next = next;
+                this.history_auto_requested = false;
+            },
         );
+    }
+
+    /// GPUI's wheel handler doesn't fire for scrollbar drags, keyboard navigation
+    /// or a first page short enough to fit. Request more when the last row is laid out.
+    pub(crate) fn history_end_visible(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.history_local() || self.history_auto_requested || self.yt_history_next.is_none()
+            || !matches!(self.yt_history, Load::Ready(_)) || !self.list_filter.trim().is_empty() {
+            return;
+        }
+        self.history_auto_requested = true;
+        cx.defer_in(window, |this, _, cx| {
+            if this.tab == Tab::History && this.history_auto_requested {
+                this.load_more_history(cx);
+            }
+        });
     }
 
     /// The History list neared its bottom: append YouTube's next page, without fetching the
@@ -350,7 +368,10 @@ impl GpuTube {
                     }
                 })
             },
-            |this, next| this.yt_history_next = next,
+            |this, next| {
+                this.yt_history_next = next.filter(|token| Some(token) != this.yt_history_next.as_ref());
+                this.history_auto_requested = false;
+            },
         );
     }
 
