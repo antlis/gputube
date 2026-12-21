@@ -56,6 +56,20 @@ def seed(cache, video, base):
         webpage_url="https://www.youtube.com/watch?v="+video)))
 
 
+class PreviewSheets(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != "/second":
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(self.server.jpg)))
+        self.end_headers()
+        self.wfile.write(self.server.jpg)
+
+    def log_message(self, *_):
+        pass
+
+
 class RejectedAudio(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.rejected.set()
@@ -142,11 +156,26 @@ def exercise(root, stack):
     video = "abcdefghijk"
     cache = root / "XDG_CACHE_HOME/gputube"
     seed(cache / "ytdl", video, base)
+    # A missing first preview must not block later sheets or keep a worker asleep.
+    previews = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), PreviewSheets))
+    previews.jpg = sp.check_output(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                                    "color=red:s=160x90", "-frames:v", "1", "-f", "mjpeg", "-"])
+    threading.Thread(target=previews.serve_forever, daemon=True).start()
+    stack.callback(previews.shutdown)
+    answer = next((cache / "ytdl").glob(f"{video}-*.json"))
+    info = json.loads(answer.read_text())
+    info["formats"] = [dict(format_id="sb0", width=160, height=90, columns=1, rows=1,
+                            fragments=[dict(url=f"http://127.0.0.1:{previews.server_port}/{part}",
+                                            duration=45) for part in ("missing", "second")])]
+    answer.write_text(json.dumps(info))
     start = time.monotonic()
     cli("open", "https://www.youtube.com/watch?v="+video)
     wait(visible)
     print(f"open to screen sample {(time.monotonic()-start)*1000:.0f} ms")
     wait(lambda: "state: playing" in cli("status"))
+    second = cache / "sb-raw/1.bgra"
+    wait(lambda: second.exists() and second.stat().st_size == 160 * 90 * 4)
+    assert not (cache / "sb-raw/0.bgra").exists()
     cli("seek", "70")
     wait(lambda: "position: 1:1" in cli("status"))
     cli("pause")

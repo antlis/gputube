@@ -3,6 +3,45 @@ use super::*;
 /// How many of a video's storyboard sheets are downloaded when it starts (see `storyboard`).
 const MAX_SHEETS: usize = 60;
 
+/// Only completed downloads are queued for conversion. Replacing the storyboard
+/// drops its sender and invalidates queued conversions for the old video.
+pub(super) struct RawSheets {
+    queue: async_channel::Sender<(usize, PathBuf)>,
+    results: Arc<Mutex<Vec<Option<storyboard::RawSheet>>>>,
+    sent: usize,
+}
+
+impl RawSheets {
+    fn new(count: usize, cx: &mut Context<GpuTube>) -> Self {
+        static CONVERT: async_lock::Semaphore = async_lock::Semaphore::new(1);
+        let (queue, rx) = async_channel::unbounded::<(usize, PathBuf)>();
+        let results = Arc::new(Mutex::new(vec![None; count]));
+        let weak = Arc::downgrade(&results);
+        cx.background_executor().spawn(async move {
+            let dir = store::cache_dir().join("sb-raw");
+            let mut first = true;
+            while let Ok((i, source)) = rx.recv().await {
+                let _guard = CONVERT.acquire().await;
+                // Old work must never overwrite the new video's files.
+                if weak.strong_count() == 0 { break; }
+                let dest = dir.clone();
+                let raw = blocking::unblock(move || {
+                    if first {
+                        let _ = std::fs::remove_dir_all(&dest);
+                        let _ = std::fs::create_dir_all(&dest);
+                    }
+                    storyboard::to_raw(&source, &dest.join(format!("{i}.bgra")))
+                }).await;
+                first = false;
+                if let (Ok(raw), Some(results)) = (raw, weak.upgrade()) {
+                    results.lock().unwrap()[i] = Some(raw);
+                }
+            }
+        }).detach();
+        Self { queue, results, sent: 0 }
+    }
+}
+
 impl GpuTube {
     /// DeArrow's title and thumbnail for a video, when either is turned on: asked once, the first
     /// time a row or the player shows the video (like thumbnails, only for what is on screen).
@@ -67,97 +106,113 @@ impl GpuTube {
     /// Cached thumbnail, kicking off a download the first time a key is seen.
     pub(crate) fn thumb(&mut self, key: &str, url: Option<String>, cx: &mut Context<Self>) -> Thumb {
         let path = thumbs::path(key);
-        if self.thumbs_ready.contains(key) || path.exists() {
+        if self.thumbs_ready.contains(key) {
+            return Thumb::Ready(path);
+        }
+        if self.thumbs_failed.contains(key) {
+            return Thumb::Missing;
+        }
+        if self.thumbs_requested.contains(key) {
+            return Thumb::Pending;
+        }
+        if path.exists() {
             self.thumbs_ready.insert(key.to_string());
             return Thumb::Ready(path);
         }
-        if url.is_none() || self.thumbs_failed.contains(key) {
-            return Thumb::Missing;
-        }
-        if let Some(url) = url.filter(|_| self.thumbs_requested.insert(key.to_string())) {
-            let dest = path.clone();
-            let key = key.to_string();
-            let task = blocking::unblock(move || { thumbs::download(&url, &dest) });
-            cx.spawn(async move |this, cx| {
-                let result = task.await;
-                let ok = result.is_ok();
-                if let (Err(e), true) = (&result, key.starts_with("sb-")) {
-                    yt::timing(&format!("storyboard sheet {key} failed ({e})"), Instant::now());
-                }
-                this.update(cx, |this, cx| {
-                    if !ok {
+        let Some(url) = url else { return Thumb::Missing };
+        self.thumbs_requested.insert(key.to_string());
+        let key = key.to_string();
+        cx.spawn(async move |this, cx| {
+            let preview = key.starts_with("sb-");
+            let result = thumbs::download(url, path.clone(), preview).await;
+            this.update(cx, |this, cx| {
+                this.thumbs_requested.remove(&key);
+                match result {
+                    Ok(()) => {
+                        if preview {
+                            this.queue_sheet(&key, path);
+                        }
+                        this.thumbs_ready.insert(key);
+                    }
+                    Err(e) => {
+                        if preview && yt::timing_on() {
+                            yt::timing(&format!("storyboard sheet {key} failed ({e})"), Instant::now());
+                        }
                         this.thumbs_failed.insert(key);
                     }
-                    cx.notify()
-                })
-                .ok();
-            })
-            .detach();
-        }
+                }
+                cx.notify()
+            }).ok();
+        }).detach();
         Thumb::Pending
     }
 
-    /// The playing video's storyboard, looked up once per video (again after a few seconds while
-    /// there is none, because the lookup that has it may still be running).
-    pub(crate) fn storyboard(&mut self, cx: &mut Context<Self>) -> Option<Storyboard> {
-        let id = self.current.as_ref()?.id.clone();
-        let stale = match &self.storyboard {
-            Some((v, sb, at)) => *v != id || (sb.is_none() && at.elapsed() > Duration::from_secs(3)),
-            None => true,
-        };
-        if stale {
-            let sb = storyboard::load(&id);
-            yt::timing(&format!("storyboard {id}: {}", sb.as_ref().map_or("none".to_string(), |s| format!("{} sheets of {}x{}", s.sheets.len(), s.w, s.h))), Instant::now());
-            // All the sheets now, a few KB each (a tooltip already showing doesn't pick up a sheet
-            // that arrives later): the first move over the bar has its pictures. A very long video
-            // gets the first ones, the rest when the pointer gets there (`want_sheet`).
-            for (i, (url, _)) in sb.iter().flat_map(|sb| sb.sheets.iter()).enumerate().take(MAX_SHEETS) {
-                self.thumb(&format!("sb-{id}-{i}"), Some(url.clone()), cx);
+    fn queue_sheet(&self, key: &str, path: PathBuf) {
+        let (Some(raw), Some((id, Some(sb), _))) = (&self.raw_sheets, &self.storyboard) else { return };
+        let Some((video, index)) = key.strip_prefix("sb-").and_then(|key| key.rsplit_once('-')) else { return };
+        if video == id {
+            if let Ok(i) = index.parse::<usize>() {
+                if i < sb.sheets.len().min(MAX_SHEETS) {
+                    let _ = raw.queue.try_send((i, path));
+                }
             }
-            // mpv's own bar (the video controls) draws pictures from pixels, not from the files.
+        }
+    }
+
+    /// Cache lookup and JSON parsing can be expensive on the render thread.
+    pub(crate) fn storyboard(&mut self, cx: &mut Context<Self>) -> Option<Arc<Storyboard>> {
+        let id = &self.current.as_ref()?.id;
+        if let Some((video, sb, at)) = &self.storyboard {
+            if video == id && (sb.is_some() || at.elapsed() < Duration::from_secs(3)) {
+                return sb.clone();
+            }
+        }
+        let id = id.clone();
+        let start = Instant::now();
+        if self.storyboard.as_ref().is_none_or(|(v, _, _)| *v != id) {
             self.player.set_storyboard("");
-            self.raw_sheets = sb.clone().map(|sb| {
-                let done = Arc::new(Mutex::new(vec![None; sb.sheets.len()]));
-                let (id, results) = (id.clone(), done.clone());
-                blocking::unblock(move || {
-                    let dir = store::cache_dir().join("sb-raw");
-                    let _ = std::fs::remove_dir_all(&dir);
-                    let _ = std::fs::create_dir_all(&dir);
-                    for i in 0..sb.sheets.len().min(MAX_SHEETS) {
-                        let source = thumbs::path(&format!("sb-{id}-{i}"));
-                        // Waits for the download (it may be on its way, or not start for a while).
-                        let start = Instant::now();
-                        while !source.exists() && start.elapsed() < Duration::from_secs(90) {
-                            std::thread::sleep(Duration::from_millis(200));
-                        }
-                        if let Ok(raw) = storyboard::to_raw(&source, &dir.join(format!("{i}.bgra"))) {
-                            results.lock().unwrap()[i] = Some(raw);
-                        }
+            self.raw_sheets = None;
+        }
+        self.storyboard = Some((id.clone(), None, start));
+        cx.spawn(async move |this, cx| {
+            let lookup = id.clone();
+            let sb = blocking::unblock(move || storyboard::load(&lookup)).await;
+            let Some(sb) = sb.map(Arc::new) else { return };
+            this.update(cx, |this, cx| {
+                if this.current.as_ref().is_none_or(|v| v.id != id)
+                    || !matches!(&this.storyboard, Some((v, None, at)) if v == &id && *at == start) {
+                    return;
+                }
+                this.storyboard = Some((id.clone(), Some(sb.clone()), start));
+                this.raw_sheets = Some(RawSheets::new(sb.sheets.len(), cx));
+                for (i, (url, _)) in sb.sheets.iter().enumerate().take(MAX_SHEETS) {
+                    let key = format!("sb-{id}-{i}");
+                    if let Thumb::Ready(path) = this.thumb(&key, Some(url.clone()), cx) {
+                        this.queue_sheet(&key, path);
                     }
-                })
-                .detach();
-                (done, 0)
-            });
-            self.storyboard = Some((id.clone(), sb, Instant::now()));
-        }
-        self.storyboard.as_ref().and_then(|(_, sb, _)| sb.clone())
+                }
+                cx.notify();
+            }).ok();
+        }).detach();
+        None
     }
 
-    /// Tell mpv's controls about the sheets converted since last time.
     pub(crate) fn sync_raw_sheets(&mut self) {
-        let (Some((results, sent)), Some((_, Some(sb), _))) = (&mut self.raw_sheets, &self.storyboard) else { return };
-        let sheets = results.lock().unwrap().clone();
+        let (Some(raw), Some((_, Some(sb), _))) = (&mut self.raw_sheets, &self.storyboard) else { return };
+        let sheets = raw.results.lock().unwrap();
         let ready = sheets.iter().flatten().count();
-        if ready != *sent {
-            *sent = ready;
-            self.player.set_storyboard(&storyboard::for_mpv(sb, &sheets));
+        if ready != raw.sent {
+            raw.sent = ready;
+            let data = storyboard::for_mpv(sb, &sheets);
+            drop(sheets);
+            self.player.set_storyboard(&data);
         }
     }
 
-    /// Where the sheet of the playing video's storyboard is on disk, once it has been downloaded.
-    pub(crate) fn sheet_path(&self, sheet: usize) -> Option<std::path::PathBuf> {
+    pub(crate) fn sheet_path(&self, sheet: usize) -> Option<PathBuf> {
         let (id, ..) = self.storyboard.as_ref()?;
-        Some(thumbs::path(&format!("sb-{id}-{sheet}"))).filter(|p| p.exists())
+        let key = format!("sb-{id}-{sheet}");
+        self.thumbs_ready.contains(&key).then(|| thumbs::path(&key))
     }
 
     /// Start downloading a sheet of the playing video's storyboard (when the pointer is over a moment
@@ -165,7 +220,7 @@ impl GpuTube {
     pub(crate) fn want_sheet(&mut self, sheet: usize, cx: &mut Context<Self>) {
         let Some((id, Some(sb), _)) = &self.storyboard else { return };
         let (key, url) = (format!("sb-{id}-{sheet}"), sb.sheets.get(sheet).map(|s| s.0.clone()));
-        self.thumb(&key, url, cx);
+        if let Thumb::Ready(_) = self.thumb(&key, url, cx) { cx.notify(); }
     }
 
     /// A thumbnail box: the image, a pulsing skeleton while it downloads, or a plain box.

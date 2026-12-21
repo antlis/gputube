@@ -38,6 +38,7 @@ image = { version = "0.25", default-features = false, features = ["webp", "png"]
 # Blocking work (yt-dlp, HTTP, mpv's socket) runs on its own threads: already a dependency of gpui.
 blocking = "1"
 async-channel = "2"
+async-lock = "3"
 futures-lite = "2"
 tiny_http = "0.12"
 

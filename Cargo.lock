@@ -2513,6 +2513,7 @@ version = "0.54.0"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
+ "async-lock",
  "blocking",
  "dirs 5.0.1",
  "futures-lite 2.6.1",

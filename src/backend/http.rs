@@ -29,7 +29,8 @@ pub fn agent() -> ureq::Agent {
 
 /// A client that never uses the app's proxy, for what that one is refused (see `thumbs::fetch`).
 pub fn direct() -> ureq::Agent {
-    build(None, Duration::from_secs(60))
+    static DIRECT: LazyLock<ureq::Agent> = LazyLock::new(|| build(None, Duration::from_secs(60)));
+    DIRECT.clone()
 }
 
 /// Go through `proxy` from now on (None: directly).

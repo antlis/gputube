@@ -324,10 +324,8 @@ pub(crate) struct GpuTube {
     pub(crate) thumbs_ready: HashSet<String>,
     /// The playing video's seek-bar previews: its id, the storyboard (none: the video has none, or
     /// its lookup isn't kept yet, asked again after a few seconds), and when it was looked up.
-    pub(crate) storyboard: Option<(String, Option<Storyboard>, Instant)>,
-    /// The playing video's sheets as pixels for mpv's own seek bar (see `sync_raw_sheets`): the
-    /// converted ones so far, and how many of them mpv has been told about.
-    pub(crate) raw_sheets: Option<(Arc<Mutex<Vec<Option<storyboard::RawSheet>>>>, usize)>,
+    pub(crate) storyboard: Option<(String, Option<Arc<Storyboard>>, Instant)>,
+    raw_sheets: Option<images::RawSheets>,
     /// Thumbnails whose download failed: shown as a plain box, not a pulsing skeleton.
     pub(crate) thumbs_failed: HashSet<String>,
     /// Logged-in account for subscribe / like / save; loaded on first use.
@@ -757,12 +755,8 @@ impl GpuTube {
         self.load_votes(cx);
         // The seek bar's pictures, found once the lookup of the video is kept: not left to a redraw,
         // which a paused video may not get.
-        let had_pictures = matches!(&self.storyboard, Some((_, Some(_), _)));
         self.storyboard(cx);
         self.sync_raw_sheets();
-        if !had_pictures && matches!(&self.storyboard, Some((_, Some(_), _))) {
-            cx.notify();
-        }
         self.poll_subtitles(state.as_ref(), cx);
         let url = self.current.as_ref().map(|v| self.media_path(v));
         let was_loading = self.loading;

@@ -2,13 +2,12 @@
 
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::{Condvar, Mutex};
 
-/// Downloads at once: enough to fill a screen quickly, few enough that a long list doesn't
-/// queue dozens of requests ahead of the rows you are looking at.
-const PARALLEL: usize = 8;
-static RUNNING: Mutex<usize> = Mutex::new(0);
-static FREED: Condvar = Condvar::new();
+
+// Reserve capacity for visible rows even when a long storyboard is queued.
+// Acquire before spawning blocking work so waiting downloads occupy no worker threads.
+static DOWNLOADS: async_lock::Semaphore = async_lock::Semaphore::new(8);
+static PREVIEWS: async_lock::Semaphore = async_lock::Semaphore::new(3);
 
 pub fn path(id: &str) -> PathBuf {
     crate::backend::store::cache_dir().join("thumbs").join(format!("{id}.jpg"))
@@ -30,14 +29,10 @@ pub fn migrate_hq() {
     let _ = std::fs::write(marker, b"1");
 }
 
-pub fn download(url: &str, dest: &PathBuf) -> Result<(), String> {
-    let mut running = FREED.wait_while(RUNNING.lock().unwrap(), |n| *n >= PARALLEL).unwrap();
-    *running += 1;
-    drop(running);
-    let res = fetch(url, dest);
-    *RUNNING.lock().unwrap() -= 1;
-    FREED.notify_one();
-    res
+pub async fn download(url: String, dest: PathBuf, preview: bool) -> Result<(), String> {
+    let _preview = if preview { Some(PREVIEWS.acquire().await) } else { None };
+    let _slot = DOWNLOADS.acquire().await;
+    blocking::unblock(move || fetch(&url, &dest)).await
 }
 
 fn get(url: &str) -> Result<ureq::Response, ureq::Error> {
