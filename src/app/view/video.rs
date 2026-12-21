@@ -267,12 +267,6 @@ impl GpuTube {
                                 d.child(
                                     icon_button("chapters-button", "chapters", tip, has_chapters)
                                         .flex_none()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .text_xs()
-                                        .text_color(themed(if has_chapters { TEXT } else { MUTED }))
-                                        .child("Chapters")
                                         .when(has_chapters, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
                                             this.open_picker(Picker::Chapters, window, cx);
                                         })),
