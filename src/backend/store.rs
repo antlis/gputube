@@ -538,6 +538,8 @@ pub struct Settings {
     /// Player
     /// Playback backend: "mpv" (the default) or "shaka" (the experimental Shaka/SABR webview).
     pub player_backend: String,
+    /// None preserves the original GPUTUBE_SABR_HELPER opt-in.
+    pub native_sabr: Option<bool>,
     pub autoplay: bool,
     pub max_quality: u32,
     /// Skip AV1, which many GPUs can't decode in hardware.
@@ -635,6 +637,7 @@ impl Default for Settings {
             dearrow_titles: false,
             dearrow_thumbs: false,
             player_backend: "mpv".into(),
+            native_sabr: None,
             autoplay: true,
             max_quality: 1080,
             // On by default: software-decoding 1080p AV1/VP9 stutters on many laptops, and

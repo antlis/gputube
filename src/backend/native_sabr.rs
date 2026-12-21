@@ -7,6 +7,20 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, SyncSender};
 use std::time::{Duration, Instant};
 
+pub(crate) fn enabled(settings: &super::store::Settings) -> bool {
+    settings
+        .native_sabr
+        .unwrap_or_else(|| std::env::var_os("GPUTUBE_SABR_HELPER").is_some())
+}
+
+pub(crate) fn helper() -> Option<std::path::PathBuf> {
+    let path = std::path::PathBuf::from(
+        std::env::var_os("GPUTUBE_SABR_HELPER")
+            .or_else(|| std::env::var_os("GPUTUBE_BUNDLED_SABR_HELPER"))?,
+    );
+    (path.is_absolute() && path.is_file()).then_some(path)
+}
+
 pub(crate) enum Action {
     Waiting,
     Load,
@@ -47,9 +61,8 @@ impl Session {
         paused: bool,
         wake: async_channel::Sender<()>,
     ) -> Option<Self> {
-        let path = std::path::PathBuf::from(std::env::var_os("GPUTUBE_SABR_HELPER")?);
-        if !path.is_absolute()
-            || height == 0
+        let path = helper()?;
+        if height == 0
             || id.len() != 11
             || !id
                 .bytes()

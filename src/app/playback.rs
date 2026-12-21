@@ -382,7 +382,7 @@ impl GpuTube {
 
     #[cfg(feature = "native-sabr")]
     fn try_native(&mut self, video: &Video, paused: bool) -> bool {
-        if std::env::var_os("GPUTUBE_SABR_HELPER").is_none() || self.player.kind() != BackendKind::Mpv
+        if !crate::backend::native_sabr::enabled(&self.settings) || self.player.kind() != BackendKind::Mpv
             || video.live || self.cfg.has_auth() || !proxy::is_direct() || self.media_path(video) != video.url()
             || self.stall_retried.is_some() || self.end_retried.is_some()
             || crate::backend::stream::audio_track_choice(&video.id).is_some() {
@@ -419,6 +419,7 @@ impl GpuTube {
                 let (position, paused) = (session.position, session.paused);
                 if matches!(action, Action::Fallback) {
                     self.player.native = None;
+                    self.notice = Some("Native SABR failed. Retrying with direct mpv playback.".into());
                     if yt::timing_on() { yt::timing("native SABR fallback", self.load_requested); }
                 }
                 self.link_start = Some(position);

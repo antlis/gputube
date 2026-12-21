@@ -40,9 +40,13 @@ offset or length aborts the session so the app can retry with direct playback.
 
 1. Build the helper as above and build the app with
    `rtk cargo build --locked --features native-sabr` in the project environment.
-2. Set `GPUTUBE_SABR_HELPER` to the absolute path of the built sabr-probe
-   executable. Only use a trusted binary. Leave the variable unset to disable it.
-3. Select mpv and play a public VOD while logged out on a Direct connection.
+2. Quit the running app and launch `./run`. It discovers the newest local
+   debug or release helper. With another launcher, set `GPUTUBE_SABR_HELPER`
+   to the absolute path of a trusted sabr-probe executable. This variable
+   also enables the experiment until you explicitly pick a source.
+3. Select mpv, then Settings → Player → mpv source → Native SABR (experimental).
+   Choose Direct to switch back. Play a public VOD while logged out on a
+   Direct network connection.
    The helper runs in a separate process. Its network client does not share
    the app's proxy or account. Live, audio-only, local files, a selected dub,
    configured proxies and signed-in sessions retain their existing paths.

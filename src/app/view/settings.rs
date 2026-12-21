@@ -70,9 +70,10 @@ impl GpuTube {
                     .hover(|d| d.opacity(0.85))
                     .child(text)
                     .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                        let previous = this.settings.native_sabr;
                         set(&mut this.settings, i);
                         this.settings.save();
-                        this.apply_player_settings(cx);
+                        this.apply_player_settings_with_source(previous != this.settings.native_sabr, cx);
                     })
             }))
     }
@@ -1054,6 +1055,30 @@ impl GpuTube {
                     .child(self.selectable("settings-backend-hint", backend_hint, cx))
                     .into_any_element(),
             );
+        }
+        if !shaka && matches("mpv source", "player backend direct native sabr streaming experimental") {
+            #[cfg(feature = "native-sabr")]
+            let hint = {
+                use crate::backend::native_sabr;
+                let native = native_sabr::enabled(&self.settings);
+                backend_rows.push(self.choice_row(
+                    "mpv source",
+                    vec![("Direct".into(), !native), ("Native SABR (experimental)".into(), native)],
+                    |s, i| s.native_sabr = Some(i == 1),
+                    cx,
+                ).into_any_element());
+                if native_sabr::helper().is_none() {
+                    "Native SABR helper missing. Build tools/sabr-probe and restart ./run, or set GPUTUBE_SABR_HELPER to its absolute path. Using Direct."
+                } else if self.cfg.has_auth() || !crate::backend::proxy::is_direct() {
+                    "Native SABR needs a signed-out session and a Direct network connection. Using Direct playback."
+                } else {
+                    "Native SABR uses mpv without a WebView. Public videos may fail to start. Unsupported videos and failed sessions use Direct playback."
+                }
+            };
+            #[cfg(not(feature = "native-sabr"))]
+            let hint = "For native SABR in mpv, build the app with --features native-sabr and build tools/sabr-probe. Restart ./run to choose the source.";
+            backend_rows.push(div().px_4().pb_3().text_xs().text_color(themed(MUTED))
+                .child(self.selectable("settings-mpv-source-hint", hint, cx)).into_any_element());
         }
         sections[2].1.splice(0..0, backend_rows);
         let player = &mut sections[2].1;
