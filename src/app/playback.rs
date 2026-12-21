@@ -279,13 +279,16 @@ impl GpuTube {
             self.prefetched.insert(key.clone(), PrefetchState::Pending);
             self.prefetching += 1;
             let (cfg, id, format) = (self.cfg.clone(), job.id, job.format);
-            let task = blocking::unblock(move || prefetch::fetch(&cfg, &id, &format));
+            let generation = prefetch::generation();
+            let task = blocking::unblock(move || prefetch::fetch(&cfg, &id, &format, generation));
             cx.spawn(async move |this, cx| {
                 let remaining = task.await.ok();
                 let now = Instant::now();
                 this.update(cx, |this, cx| {
                     this.prefetched.retain(|_, state| state.skip(now));
-                    this.prefetched.insert(key, PrefetchState::completed(now, remaining));
+                    if prefetch::generation() == generation {
+                        this.prefetched.insert(key, PrefetchState::completed(now, remaining));
+                    }
                     this.prefetching = this.prefetching.saturating_sub(1);
                     this.pump_prefetch(cx);
                 })

@@ -89,10 +89,20 @@ impl GpuTube {
         cx.notify();
     }
 
+    fn refresh_network(&mut self) -> Result<(), String> {
+        let previous = prefetch::generation();
+        let network = apply_network(&self.settings);
+        if previous != prefetch::generation() {
+            self.prefetch_queue.clear();
+            self.prefetched.clear();
+        }
+        network
+    }
+
     /// Apply player settings to the running video now: speed directly; anything else that
     /// changes the backend or its options reloads the current video at the same position.
     pub(crate) fn apply_player_settings(&mut self, cx: &mut Context<Self>) {
-        if let Err(e) = apply_network(&self.settings) {
+        if let Err(e) = self.refresh_network() {
             self.notice = Some(e);
         }
         let want = BackendKind::from_settings(&self.settings);
@@ -119,7 +129,7 @@ impl GpuTube {
     pub(crate) fn test_connection(&mut self, cx: &mut Context<Self>) {
         // Use what's in the field even if it was never left with Enter/Esc: the route only
         // switches then, so testing right after pasting reported the previous proxy instead.
-        if let Err(e) = apply_network(&self.settings) {
+        if let Err(e) = self.refresh_network() {
             self.net_test = Some(format!("Doesn't work: {e}"));
             cx.notify();
             return;

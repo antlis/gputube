@@ -480,6 +480,8 @@ impl GpuTube {
     /// restarts at its position, like after any player-setting change.
     pub(crate) fn reload_auth(&mut self, cx: &mut Context<Self>) {
         self.data_generation.fetch_add(1, Ordering::Relaxed);
+        prefetch::login_changed();
+        self.last_chapters = None;
         self.cfg = Arc::new(Config::load());
         self.account = None;
         account::forget();

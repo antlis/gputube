@@ -118,7 +118,7 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Write through a temp file in the same directory and rename, so a crash or a concurrent
 /// reader never sees half-written JSON.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),

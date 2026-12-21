@@ -18,6 +18,8 @@
 //!    when it is up, else to the real yt-dlp.
 
 use std::fs::File;
+use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::io::Read;
 #[cfg(unix)]
 use std::io::{Seek, SeekFrom, Write};
@@ -53,16 +55,35 @@ fn dir() -> PathBuf {
     store::cache_dir().join("ytdl")
 }
 
+static LOGIN_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn generation() -> u64 {
+    GENERATION.load(Ordering::Acquire)
+}
+
+fn cache_prefix(id: &str, scope: &[u8], audio: Option<&str>) -> String {
+    let mut hash = Sha256::new();
+    hash.update(scope);
+    hash.update([0]);
+    hash.update(audio.unwrap_or_default().as_bytes());
+    format!("{id}-{:.24}-", format!("{:x}", hash.finalize()))
+}
+
+fn prefix(id: &str) -> String {
+    let mark = std::fs::read(dir().join("network")).unwrap_or_default();
+    cache_prefix(id, &mark, super::stream::audio_track_choice(id).as_deref())
+}
+
 fn file(id: &str, format: &str) -> PathBuf {
-    // FNV-1a: the format selector is part of the answer, and not fit for a file name.
-    let hash = format.bytes().fold(0x811c9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
-    dir().join(format!("{id}-{hash:08x}.json"))
+    let format_key = format!("{:x}", Sha256::digest(format.as_bytes()));
+    dir().join(format!("{}{:.24}.json", prefix(id), format_key))
 }
 
 /// The newest answer kept for the video `id`, whatever its format: for what it says besides the
 /// links to play (see `storyboard`). Not checked for age: nothing is played from it.
 pub(crate) fn kept_answer(id: &str) -> Option<Vec<u8>> {
-    let prefix = format!("{id}-");
+    let prefix = prefix(id);
     let newest = std::fs::read_dir(dir())
         .ok()?
         .flatten()
@@ -135,8 +156,9 @@ pub fn ytdlp() -> Command {
 
 /// Resolve `id` as mpv's yt-dlp hook would for `format` (the flags are the ones it passes, minus
 /// the watched ping) and return its remaining cache lifetime. Blocking: run on a worker.
-pub fn fetch(cfg: &Config, id: &str, format: &str) -> Result<Duration, String> {
+pub fn fetch(cfg: &Config, id: &str, format: &str, expected: u64) -> Result<Duration, String> {
     let path = file(id, format);
+    if expected != generation() { return Err("prefetch superseded".into()); }
     if let Some(left) = remaining(&path) {
         return Ok(left);
     }
@@ -156,6 +178,9 @@ pub fn fetch(cfg: &Config, id: &str, format: &str) -> Result<Duration, String> {
     // On Unix the child shim takes the same lock. Release it before spawning
     // and avoid repeating the same failed direct lookup in the child.
     drop(turn);
+    if expected != generation() || path != file(id, format) {
+        return Err("prefetch superseded".into());
+    }
     let mut cmd = ytdlp();
     #[cfg(unix)]
     cmd.env(DIRECT_TRIED, "1");
@@ -197,22 +222,33 @@ fn finished(json: &[u8]) -> bool {
         && (v["requested_formats"].as_array().is_some_and(|f| !f.is_empty()) || v["url"].as_str().is_some())
 }
 
-/// The network route the kept answers were looked up through changed (Settings → Network): drop
-/// them all. Their stream links carry the address they were asked from (`ip=`), and the video
-/// servers refuse them from any other, e.g. links from with a VPN once it is off. `route` is
-/// remembered next to them, so a change between runs counts too.
+/// A shared marker lets the app and mpv's resolver subprocesses agree on
+/// the current cache namespace. Never persist the route's proxy credentials.
 pub fn network_changed(route: &str) {
+    let cfg = Config::load();
+    let identity = format!("{route}\0{:?}\0{:?}", cfg.auth, super::oauth::account().map(|a| (a.name, a.handle)));
+    let scope = format!("{:x}", Sha256::digest(identity.as_bytes()));
     let mark = dir().join("network");
-    if std::fs::read_to_string(&mark).ok().as_deref() == Some(route) {
+    if !LOGIN_CHANGED.swap(false, Ordering::AcqRel) && std::fs::read_to_string(&mark).ok().is_some_and(|s| s.starts_with(&format!("{scope}:"))) {
         return;
     }
+    let version = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let value = format!("{scope}:{version}");
+    if store::write_atomic(&mark, value.as_bytes()).is_err() {
+        let _ = std::fs::remove_file(&mark);
+    }
+    GENERATION.fetch_add(1, Ordering::Release);
     for entry in std::fs::read_dir(dir()).into_iter().flatten().flatten() {
         if entry.path().extension().is_some_and(|e| e == "json") {
             let _ = std::fs::remove_file(entry.path());
         }
     }
-    let _ = std::fs::create_dir_all(dir());
-    let _ = std::fs::write(mark, route);
+}
+
+pub(crate) fn login_changed() {
+    // Reconnecting the same browser profile can select a different account.
+    LOGIN_CHANGED.store(true, Ordering::Release);
+    super::media_preload::cancel();
 }
 
 /// Drop the kept answers for a video (every format): the app found their streams unplayable.
@@ -228,7 +264,7 @@ pub fn forget(id: &str) {
 /// Drop answers and helper sockets nobody can use any more (background thread, at startup).
 pub fn sweep() {
     for entry in std::fs::read_dir(dir()).into_iter().flatten().flatten() {
-        if !fresh(&entry.path()) {
+        if entry.file_name() != "network" && !fresh(&entry.path()) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -558,8 +594,10 @@ pub fn run_shim() -> ! {
         }
         std::process::exit(code)
     };
-    let _turn = ask.as_ref().and_then(|(id, format)| wait_turn(&file(id, format), JOIN_BUDGET));
-    let mut json = ask.as_ref().map(|(id, format)| file(id, format)).filter(|p| fresh(p)).and_then(|p| std::fs::read(p).ok());
+    // Capture once, before the lookup. Never publish a late result in a new namespace.
+    let answer_path = ask.as_ref().map(|(id,format)| file(id,format));
+    let _turn = answer_path.as_ref().and_then(|path| wait_turn(path, JOIN_BUDGET));
+    let mut json = answer_path.as_ref().filter(|p| fresh(p)).and_then(|p| std::fs::read(p).ok());
     if json.is_some() {
         if args.iter().any(|a| a == "--mark-watched") {
             // The ping a fresh run would have sent; nobody waits for it (nor for its output).
@@ -576,7 +614,7 @@ pub fn run_shim() -> ! {
     } else if let Some((id, format)) = &ask {
         if std::env::var_os(RELAY_ENV).is_none() && std::env::var_os(DIRECT_TRIED).is_none() {
             if let Some(fast) = crate::backend::stream::resolve(id, format) {
-                keep(&file(id, format), &fast);
+                if let Some(path) = &answer_path { keep(path, &fast); }
                 log("fast lookup");
                 json = Some(fast);
             }
@@ -620,8 +658,8 @@ pub fn run_shim() -> ! {
         }
         let json = tune_live(json);
         if code == 0 {
-            if let Some((id, format)) = &ask {
-                keep(&file(id, format), &json);
+            if let Some(path) = &answer_path {
+                keep(path, &json);
             }
         }
         done(if (&stdout).write_all(&for_mpv(json)).is_ok() { code } else { 1 });
@@ -661,12 +699,14 @@ pub fn run_shim() -> ! {
     use std::io::Write as _;
     let args = with_app_cookies(std::env::args().skip(1).collect());
     let ask = request(&args);
-    let _turn = ask.as_ref().and_then(|(id, format)| wait_turn(&file(id, format), JOIN_BUDGET));
-    let mut json = ask.as_ref().map(|(id, format)| file(id, format)).filter(|p| fresh(p)).and_then(|p| std::fs::read(p).ok());
+    // Capture once, before the lookup. Never publish a late result in a new namespace.
+    let answer_path = ask.as_ref().map(|(id,format)| file(id,format));
+    let _turn = answer_path.as_ref().and_then(|path| wait_turn(path, JOIN_BUDGET));
+    let mut json = answer_path.as_ref().filter(|p| fresh(p)).and_then(|p| std::fs::read(p).ok());
     if json.is_none() && std::env::var_os(RELAY_ENV).is_none() {
         if let Some((id, format)) = &ask {
             if let Some(fast) = crate::backend::stream::resolve(id, format) {
-                keep(&file(id, format), &fast);
+                if let Some(path) = &answer_path { keep(path, &fast); }
                 json = Some(fast);
             }
         }
@@ -804,6 +844,16 @@ mod tests {
         assert_eq!(request(&args(&["--version"])), None);
         assert_eq!(request(&args(&["--format", "b", "--", "https://www.youtube.com/@mkbhd"])), None);
         assert_eq!(request(&args(&["-J", "--", "https://youtu.be/jNQXAC9IVRw"])), None);
+    }
+
+    #[test]
+    fn cache_names_separate_audio_choices_and_generations() {
+        let initial = cache_prefix("id", b"account-a:1", None);
+        for other in [cache_prefix("id", b"account-b:1", None), cache_prefix("id", b"account-a:2", None),
+            cache_prefix("id", b"account-a:1", Some("dub"))] {
+            assert_ne!(other, initial);
+            assert!(!other.contains("account"));
+        }
     }
 
     #[test]
