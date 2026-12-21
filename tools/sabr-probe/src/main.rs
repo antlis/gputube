@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use tokio::time::timeout;
 
 mod index;
+mod serve;
 use index::Index;
 
 fn describe(bytes: &[u8]) -> Result<String, String> {
@@ -20,7 +21,26 @@ fn describe(bytes: &[u8]) -> Result<String, String> {
 
 #[tokio::main]
 async fn main() -> Result<(), String> {
-    let id = std::env::args().nth(1).ok_or("expected a public VOD id")?;
+    let mut args = std::env::args().skip(1);
+    let first = args.next().ok_or("expected a public VOD id")?;
+    if first == "--fixture" {
+        return serve::serve(
+            serve::Track::fixture(&args.next().ok_or("video path")?, true)?,
+            serve::Track::fixture(&args.next().ok_or("audio path")?, false)?,
+        );
+    }
+    let serving = first == "--serve";
+    let id = if serving {
+        args.next().ok_or("missing id")?
+    } else {
+        first
+    };
+    let height = args
+        .next()
+        .map(|s| s.parse::<i32>())
+        .transpose()
+        .map_err(|_| "height")?
+        .unwrap_or(720);
     if id == "--index" {
         use std::io::Read;
         let mut bytes = Vec::new();
@@ -43,7 +63,7 @@ async fn main() -> Result<(), String> {
     let solver = NSigSolver::new();
     let provider = innertube::pot_provider(Default::default(), innertube::WEB_USER_AGENT);
     let options = SegmentVodOptions {
-        quality: Quality::Height(720),
+        quality: Quality::Height(height),
         max_store_bytes: 32 << 20,
         ..Default::default()
     };
@@ -65,7 +85,9 @@ async fn main() -> Result<(), String> {
             e.http_status()
         )
     })?;
-    println!(
+    let vod = std::sync::Arc::new(vod);
+    let mut tracks = Vec::new();
+    eprintln!(
         "open_ms={} duration_ms={}",
         started.elapsed().as_millis(),
         vod.duration_ms()
@@ -80,6 +102,10 @@ async fn main() -> Result<(), String> {
         .map_err(|_| "track timed out")?
         .map_err(|_| "track task failed")?
         .ok_or_else(|| format!("no segment: {:?}", vod.failure().map(|e| e.kind())))?;
+        if serving {
+            tracks.push(serve::Track::from_piece(piece, video, vod.clone())?);
+            continue;
+        }
         println!(
             "video={video} itag={} start_ms={} bytes={} index={} elapsed_ms={}",
             piece.itag,
@@ -88,6 +114,10 @@ async fn main() -> Result<(), String> {
             describe(&piece.bytes)?,
             started.elapsed().as_millis()
         );
+    }
+    if serving {
+        let [video, audio] = tracks.try_into().map_err(|_| "missing tracks")?;
+        return serve::serve(video, audio);
     }
     Ok(())
 }

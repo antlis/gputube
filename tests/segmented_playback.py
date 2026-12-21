@@ -46,7 +46,7 @@ def probe(url, requests):
             check(mpv.mpv_set_option_string(player, key.encode(), value.encode()))
         check(mpv.mpv_initialize(player))
         for target in (0, 70, 12):
-            first = len(requests)
+            first = len(requests or ())
             start = time.monotonic()
             if target:
                 command("seek", str(target), "absolute+exact")
@@ -57,11 +57,16 @@ def probe(url, requests):
                 if target + 0.3 <= position < target + 2:
                     break
                 if time.monotonic() - start > 10:
-                    raise TimeoutError(f"target={target}, position={position}, requests={requests[first:]}")
+                    raise TimeoutError(f"target={target}, position={position}, requests={(requests or [])[first:]}")
                 time.sleep(0.02)
             elapsed = time.monotonic() - start
             if not get("audio-codec") or not get("video-codec"):
                 raise RuntimeError("missing audio or video decoder")
+            if requests is None:
+                if get("path") != url:
+                    raise RuntimeError("mpv changed the input path")
+                print(f"target={target}s position={position:.3f}s elapsed={elapsed:.3f}s")
+                continue
             tracks = {0: [], 1: []}
             for path in requests[first:]:
                 match = re.search(r"chunk-stream([01])-(\d+)\.m4s", path)

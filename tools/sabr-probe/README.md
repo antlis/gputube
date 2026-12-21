@@ -20,3 +20,18 @@ Use `--index` in place of the ID and pipe an indexed WebM or fragmented MP4
 file to stdin for an offline index check. This reads at most 8 MiB from the
 beginning of the stream. WebM needs a finite Segment size and Cues before the
 clusters. MP4 needs a global, flat sidx before the fragments.
+
+## Local transport test
+
+Build the helper with `rtk cargo build --locked --manifest-path tools/sabr-probe/Cargo.toml`.
+Run `rtk python3 -B tests/native_sabr.py` from the repository root with FFmpeg
+(libvpx-vp9 and AAC) and libmpv. Set GPUTUBE_LIBMPV if needed. The test generates
+two independent files, checks byte ranges and plays both tracks using mpv EDL.
+The fixture substitutes for segment retrieval and makes no YouTube requests.
+
+The app can start the helper as `--serve VIDEO_ID HEIGHT`. It prints a unique
+loopback base URL on stdout after indexing the two tracks. The only paths are
+`/v` and `/a` under that URL. Each line on stdin reports the playhead in
+milliseconds and the playback rate separated by a space. Closing stdin ends
+the session. Seeking uses each track's own index. An unexpected representation,
+offset or length aborts the session so the app can retry with direct playback.
