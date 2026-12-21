@@ -67,7 +67,7 @@ impl GpuTube {
         // Escape lets go of a selection — unless Escape is spoken for by something else on
         // screen (a dialog, search mode, the key list), which each take it below.
         let escape = k.key == "escape";
-        let escape_busy = self.saving
+        let escape_busy = self.picker.is_some()
             || self.searching
             || self.show_keys
             || self.hints.is_some()
@@ -125,7 +125,7 @@ impl GpuTube {
             return;
         }
         if k.key == "escape" {
-            if self.saving { self.close_save(cx); }
+            if self.picker.is_some() { self.close_picker(cx); }
             else if self.searching { self.close_search(window, cx); }
             else if matches!(self.tab, Tab::Subscriptions | Tab::Playlists) { self.browser(self.tab).open = None; }
             else { return; }
@@ -242,8 +242,8 @@ impl GpuTube {
                 return true;
             }
             if token == "escape" || token == "backspace" {
-                if self.saving {
-                    self.close_save(cx);
+                if self.picker.is_some() {
+                    self.close_picker(cx);
                 } else if self.searching {
                     self.close_search(window, cx);
                 } else if matches!(self.tab, Tab::Subscriptions | Tab::Playlists) {
@@ -287,8 +287,8 @@ impl GpuTube {
             "go_last" => self.vim_move(isize::MAX, window),
             "open" | "open_alt" => self.vim_activate(cx),
             "back" => {
-                if self.saving {
-                    self.close_save(cx);
+                if self.picker.is_some() {
+                    self.close_picker(cx);
                 } else if self.searching {
                     self.close_search(window, cx);
                 } else if matches!(self.tab, Tab::Subscriptions | Tab::Playlists) {
@@ -399,7 +399,7 @@ impl GpuTube {
 
     /// Tab / Shift+Tab: move the focus ring to the next / previous clickable thing.
     pub(crate) fn kb_step(&mut self, back: bool, window: &mut Window) {
-        if self.show_keys || self.saving || self.channel_menu.is_some() || self.video_menu.is_some() || self.playlist_menu.is_some() || self.hints.is_some() {
+        if self.show_keys || self.picker.is_some() || self.channel_menu.is_some() || self.video_menu.is_some() || self.playlist_menu.is_some() || self.hints.is_some() {
             return;
         }
         // Leave a text field, so typing doesn't go into it any more.

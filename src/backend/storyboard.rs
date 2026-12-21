@@ -83,7 +83,7 @@ fn parse(json: &[u8]) -> Option<Storyboard> {
         best["fragments"].as_array()?.iter().filter_map(|s| Some((s["url"].as_str()?.to_string(), s["duration"].as_f64()?))).collect();
     let (cols, rows) = (best["columns"].as_u64()? as usize, best["rows"].as_u64()? as usize);
     let h = best["height"].as_f64()? as f32;
-    (cols > 0 && rows > 0 && sheets.len() > 1 && sheets[0].1 > 0.).then(|| Storyboard { w: width(best), h, cols, rows, sheets })
+    (width(best) > 0. && h > 0. && cols > 0 && rows > 0 && sheets.len() > 1 && sheets[0].1 > 0.).then(|| Storyboard { w: width(best), h, cols, rows, sheets })
 }
 
 impl Storyboard {
@@ -151,5 +151,7 @@ mod tests {
         // One sheet: the frames on it are not known.
         let one = br#"{"formats": [{"format_id": "sb1", "width": 160, "height": 90, "rows": 5, "columns": 5, "fragments": [{"url": "u", "duration": 20.0}]}]}"#;
         assert!(parse(one).is_none());
+        let invalid = br#"{"formats":[{"format_id":"sb1","width":0,"height":90,"rows":5,"columns":5,"fragments":[{"url":"a","duration":20},{"url":"b","duration":20}]}]}"#;
+        assert!(parse(invalid).is_none());
     }
 }

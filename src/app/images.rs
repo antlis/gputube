@@ -209,18 +209,26 @@ impl GpuTube {
         }
     }
 
-    pub(crate) fn sheet_path(&self, sheet: usize) -> Option<PathBuf> {
-        let (id, ..) = self.storyboard.as_ref()?;
-        let key = format!("sb-{id}-{sheet}");
-        self.thumbs_ready.contains(&key).then(|| thumbs::path(&key))
-    }
-
-    /// Start downloading a sheet of the playing video's storyboard (when the pointer is over a moment
-    /// on it): the bar shows its pictures from then on.
-    pub(crate) fn want_sheet(&mut self, sheet: usize, cx: &mut Context<Self>) {
-        let Some((id, Some(sb), _)) = &self.storyboard else { return };
-        let (key, url) = (format!("sb-{id}-{sheet}"), sb.sheets.get(sheet).map(|s| s.0.clone()));
-        if let Thumb::Ready(_) = self.thumb(&key, url, cx) { cx.notify(); }
+    /// Clip a single frame from the cached storyboard. Scale the sheet as a
+    /// whole so a partial last row keeps the same frame size as the first.
+    pub(crate) fn chapter_preview(&mut self, sb: &Storyboard, start: f64, cx: &mut Context<Self>) -> gpui::Div {
+        let frame = sb.frame(start);
+        let width = 96.;
+        let height = 54.;
+        let scale = (width / sb.w).max(height / sb.h);
+        let preview = div().relative().flex_none().w(px(width)).h(px(height)).rounded_sm().overflow_hidden().bg(themed(BORDER));
+        let Some(video) = &self.current else { return preview };
+        let key = format!("sb-{}-{}", video.id, frame.sheet);
+        match self.thumb(&key, Some(sb.sheets[frame.sheet].0.clone()), cx) {
+            Thumb::Ready(path) => preview.child(
+                img(path).absolute()
+                    .w(px(sb.cols as f32 * sb.w * scale))
+                    .left(px(width / 2. - (frame.x + sb.w / 2.) * scale))
+                    .top(px(height / 2. - (frame.y + sb.h / 2.) * scale)),
+            ),
+            Thumb::Pending | Thumb::Missing => preview.flex().items_center().justify_center()
+                .child(svg().path(icons::path("chapters")).size(px(16.)).text_color(themed(MUTED))),
+        }
     }
 
     /// A thumbnail box: the image, a pulsing skeleton while it downloads, or a plain box.
