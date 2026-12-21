@@ -96,6 +96,11 @@ pub fn set_route(route: Route) {
     }
 }
 
+#[cfg(feature = "native-sabr")]
+pub(crate) fn is_direct() -> bool {
+    *ROUTE.read().unwrap() == Route::Direct
+}
+
 /// The proxy for yt-dlp, mpv and the HTTP client: None with the Direct route (or if the
 /// listener couldn't start).
 pub fn url() -> Option<String> {

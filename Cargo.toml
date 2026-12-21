@@ -8,6 +8,7 @@ repository = "https://github.com/antlis/gputube"
 
 [features]
 default = []
+native-sabr = []
 shaka = ["dep:wry", "dep:gtk", "dep:glib", "dep:gdkx11"]
 
 [dependencies]

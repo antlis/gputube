@@ -35,3 +35,21 @@ loopback base URL on stdout after indexing the two tracks. The only paths are
 milliseconds and the playback rate separated by a space. Closing stdin ends
 the session. Seeking uses each track's own index. An unexpected representation,
 offset or length aborts the session so the app can retry with direct playback.
+
+## Experimental app integration
+
+1. Build the helper as above and build the app with
+   `rtk cargo build --locked --features native-sabr` in the project environment.
+2. Set `GPUTUBE_SABR_HELPER` to the absolute path of the built sabr-probe
+   executable. Only use a trusted binary. Leave the variable unset to disable it.
+3. Select mpv and play a public VOD while logged out on a Direct connection.
+   The helper runs in a separate process. Its network client does not share
+   the app's proxy or account. Live, audio-only, local files, a selected dub,
+   configured proxies and signed-in sessions retain their existing paths.
+
+The helper is experimental. It must return a loopback URL within eight seconds.
+Missing media, helper termination or a mismatched representation sends playback
+back to the normal resolver at the last confirmed position. A video that fails
+bootstrap can therefore start later than ordinary mpv. Use GPUTUBE_TIMING=1
+to see fallback. This fixed-representation path cannot switch quality seamlessly.
+The helper is built separately and is not included in release packages.

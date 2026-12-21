@@ -51,7 +51,7 @@ fn audio_choice_path(id: &str) -> PathBuf {
     crate::backend::store::cache_dir().join("audio").join(format!("{id}.txt"))
 }
 
-fn audio_track_choice(id: &str) -> Option<String> {
+pub(crate) fn audio_track_choice(id: &str) -> Option<String> {
     std::fs::read_to_string(audio_choice_path(id)).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 

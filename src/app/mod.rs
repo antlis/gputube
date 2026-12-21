@@ -718,6 +718,13 @@ impl GpuTube {
         if self.ticks % 15 == 0 {
             self.poll_cast(cx);
         }
+        #[cfg(feature = "native-sabr")]
+        let mut state = state;
+        #[cfg(feature = "native-sabr")]
+        if self.poll_native(state.as_mut()) {
+            cx.notify();
+            return;
+        }
         self.preload(cx);
         if self.ticks % 8 == 0 {
             self.prefetch_top(cx);

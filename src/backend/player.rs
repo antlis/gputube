@@ -126,6 +126,8 @@ impl Poller {
 }
 
 pub struct Player {
+    #[cfg(feature = "native-sabr")]
+    pub(crate) native: Option<super::native_sabr::Session>,
     kind: BackendKind,
     active: Option<Active>,
     volume: f32,
@@ -139,7 +141,11 @@ enum Active {
 
 impl Player {
     pub fn new(volume: f32, kind: BackendKind) -> Self {
-        Self { kind, active: None, volume }
+        Self {
+            #[cfg(feature = "native-sabr")]
+            native: None,
+            kind, active: None, volume
+        }
     }
 
     pub fn kind(&self) -> BackendKind {
@@ -150,7 +156,7 @@ impl Player {
     /// current video if there is one.
     pub fn set_kind(&mut self, kind: BackendKind) {
         if self.kind != kind {
-            self.active = None;
+            self.shutdown();
             self.kind = kind;
         }
     }
@@ -272,6 +278,8 @@ impl Player {
     }
 
     pub fn stop(&mut self) {
+        #[cfg(feature = "native-sabr")]
+        { self.native = None; }
         match &mut self.active {
             Some(Active::Mpv(m)) => m.stop(),
             #[cfg(feature = "shaka")]
@@ -284,6 +292,8 @@ impl Player {
     /// Shaka's WebKitGTK window is a child of that video window; if it outlives the parent, X11 destroys
     /// it behind GDK's back and GDK panics on the next draw.
     pub fn shutdown(&mut self) {
+        #[cfg(feature = "native-sabr")]
+        { self.native = None; }
         self.active = None;
     }
 
