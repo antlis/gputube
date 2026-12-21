@@ -8,6 +8,13 @@ const STALL: Duration = Duration::from_secs(10);
 /// after this does an idle state mean the load failed.
 pub(super) const LOAD_GRACE: Duration = Duration::from_secs(3);
 
+/// Bound startup IPC only. Slow connections fall back to the normal cadence.
+pub(super) fn poll_delay(loading: bool, elapsed: Duration, until_tick: Duration) -> Duration {
+    if !loading || elapsed >= Duration::from_secs(3) { return until_tick; }
+    let ms = if elapsed < Duration::from_millis(800) { 40 } else { 100 };
+    until_tick.min(Duration::from_millis(ms))
+}
+
 /// A state poll can confirm the requested path, but cannot measure frame presentation.
 pub(super) fn load_result(state: Option<&player::State>, url: Option<&str>) -> &'static str {
     match state {
@@ -332,6 +339,7 @@ impl GpuTube {
         }
         self.load_attempt += 1;
         self.load_requested = Instant::now();
+        let _ = self.wake_poll.try_send(());
         // Another video: what failed for the last one says nothing about this one.
         if self.current.as_ref().is_none_or(|c| c.id != video.id) {
             self.stall_retried = None;
@@ -925,6 +933,16 @@ mod tests {
 
     fn buffering() -> player::State {
         player::State { path: "stream".into(), paused_for_cache: true, duration: 60., ..Default::default() }
+    }
+
+    #[test]
+    fn fast_polling_expires_and_never_delays_a_regular_tick() {
+        let ms = Duration::from_millis;
+        assert_eq!(poll_delay(true, ms(10), ms(250)), ms(40));
+        assert_eq!(poll_delay(true, ms(900), ms(250)), ms(100));
+        assert_eq!(poll_delay(true, ms(3000), ms(250)), ms(250));
+        assert_eq!(poll_delay(true, ms(20), ms(9)), ms(9));
+        assert_eq!(poll_delay(false, ms(10), ms(250)), ms(250));
     }
 
     #[test]

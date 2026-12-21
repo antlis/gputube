@@ -2757,8 +2757,10 @@ name = "gputube"
 version = "0.53.41"
 dependencies = [
  "anyhow",
+ "async-channel 2.5.0",
  "blocking",
  "dirs 5.0.1",
+ "futures-lite 2.6.1",
  "gdkx11",
  "glib",
  "gpui",

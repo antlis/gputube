@@ -368,6 +368,7 @@ pub(crate) struct GpuTube {
     pub(crate) library: Vec<Saved>,
     pub(crate) ticks: u32,
     pub(crate) _poll: Task<()>,
+    pub(crate) wake_poll: async_channel::Sender<()>,
 }
 
 impl GpuTube {
@@ -427,18 +428,38 @@ impl GpuTube {
                 }
             }
         });
+        let (wake_poll, wake) = async_channel::bounded(1);
         let poll = cx.spawn_in(window, async move |this, cx| {
+            let normal = Duration::from_millis(250);
+            let mut last_tick = Instant::now();
+            let mut delay = normal;
             loop {
-                cx.background_executor().timer(Duration::from_millis(250)).await;
-                let Ok(poller) = this.update(cx, |this, _| this.player.poller()) else { break };
-                // A backend can take seconds to answer while it opens a video; ask off the UI thread.
+                let timer = cx.background_executor().timer(delay);
+                futures_lite::future::or(async { let _ = wake.recv().await; }, async { timer.await; }).await;
+                let Ok((attempt, poller)) = this.update(cx, |this, _| (this.load_attempt, this.player.poller())) else { break };
                 let state = match poller {
                     Some(poller) => blocking::unblock(move || poller.query()).await,
                     None => None,
                 };
-                if this.update_in(cx, |this, window, cx| this.tick(state, window, cx)).is_err() {
-                    break;
-                }
+                let Ok(next) = this.update_in(cx, |this, window, cx| {
+                    // A queued reply from a replaced load must never update history or reveal its frame.
+                    if attempt != this.load_attempt {
+                        return Duration::ZERO;
+                    }
+                    let ready = this.loading && state.as_ref().is_some_and(|s| {
+                        let url = this.current.as_ref().map(|v| this.media_path(v));
+                        playback::load_finished(s, url.as_deref(), this.load_started.elapsed())
+                    });
+                    // Keep the normal cadence for history saves, feeds and other maintenance.
+                    if ready || last_tick.elapsed() >= normal {
+                        this.tick(state, window, cx);
+                        last_tick = Instant::now();
+                    }
+                    let left = normal.saturating_sub(last_tick.elapsed());
+                    playback::poll_delay(this.loading && this.player.kind() == BackendKind::Mpv,
+                        this.load_requested.elapsed(), left)
+                }) else { break };
+                delay = next;
             }
         });
         // Preselect the system default browser if it's one of ours, else the first found in PATH.
@@ -628,6 +649,7 @@ impl GpuTube {
             library,
             ticks: 0,
             _poll: poll,
+            wake_poll,
         };
         if deduped_local_subs {
             let rx = store::save_data_queued("local_subscriptions", app.local_subs.clone());
