@@ -13,6 +13,7 @@ import time
 
 from native_sabr import fixture
 
+GPU = os.getenv("TEST_X11_GPU") == "1"
 APP = Path(os.getenv("TEST_APP", "target/debug/gputube")).resolve()
 HELPER = Path("tools/sabr-probe/target/debug/sabr-probe").resolve()
 FORMAT = ("bestvideo[height<=?1080][vcodec!^=av01]+bestaudio/"
@@ -44,10 +45,11 @@ def seed(cache, video, base):
 
     scope = digest((cache / "network").read_bytes() + bytes(1))
     path = cache / f"{video}-{scope}-{digest(FORMAT.encode())}.json"
+    ext, codec = ("mp4", "avc1") if GPU else ("webm", "vp9")
     path.write_text(json.dumps(dict(
         id=video, title="Fixture " + video, live_status="not_live", duration=90,
-        url=base+"/v", ext="webm", format_id="1", requested_formats=[
-            dict(url=base+"/v", format_id="1", vcodec="vp9", acodec="none", ext="webm"),
+        url=base+"/v", ext=ext, format_id="1", requested_formats=[
+            dict(url=base+"/v", format_id="1", vcodec=codec, acodec="none", ext=ext),
             dict(url=base+"/a", format_id="2", vcodec="none", acodec="aac", ext="mp4")],
         webpage_url="https://www.youtube.com/watch?v="+video)))
 
@@ -58,7 +60,7 @@ def exercise(root, stack):
         stack.callback(stop, p)
         return p
 
-    files = fixture(root)
+    files = fixture(root, h264=GPU)
     origin = launch([HELPER, "--fixture", *files], stdout=sp.PIPE, stdin=sp.PIPE)
     base = origin.stdout.readline().strip()
     assert base.startswith("http://127.0.0.1:")
@@ -84,7 +86,7 @@ def exercise(root, stack):
     folder.mkdir()
     (folder / "settings.json").write_text(json.dumps(dict(
         welcome_seen=True, local_only=True, prefetch=False,
-        mpv_args="--ao=null --vo=x11", hwdec=False)))
+        mpv_args="--ao=null" if GPU else "--ao=null --vo=x11", hwdec=GPU)))
     x = launch(["Xvfb", "-displayfd", "1", "-screen", "0", "1280x900x24",
                 "-nolisten", "tcp"], stdout=sp.PIPE, stderr=sp.DEVNULL)
     display = x.stdout.readline().strip()
@@ -154,6 +156,8 @@ def exercise(root, stack):
     wait(lambda: "state: playing\ntitle: Fixture ccccccccccc" in cli("status"))
     wait(visible)
     assert log.read_text().count("native SABR fallback") == 2
+    if GPU and env.get("GPUTUBE_MPV_LOG") == "1":
+        assert "auto-copy" in (cache / "mpv.log").read_text(errors="replace")
     assert "starting the mpv program" not in log.read_text()
     assert "using mpv's own window" not in log.read_text()
     if env.get("GPUTUBE_MPV_LOG") == "1":

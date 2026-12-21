@@ -9,16 +9,22 @@ from urllib.parse import urlsplit
 from segmented_playback import probe
 
 
-def fixture(root):
-    video = root / "video.webm"
+def fixture(root, h264=False):
+    video = root / ("video.mp4" if h264 else "video.webm")
     audio = root / "audio.mp4"
     ffmpeg = ["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i"]
-    subprocess.run(ffmpeg + ["testsrc2=size=160x90:rate=10", "-t", "90", "-c:v",
-                             "libvpx-vp9", "-deadline", "realtime", "-g", "20",
-                             "-dash", "1", "-cues_to_front", "1", video], check=True)
+    fragmented = ["-movflags", "+empty_moov+default_base_moof+global_sidx+skip_trailer",
+                  "-frag_duration", "2000000"]
+    if h264:
+        subprocess.run(ffmpeg + ["testsrc2=size=640x360:rate=10", "-t", "90", "-c:v",
+                                 "libx264", "-preset", "veryfast", "-g", "20",
+                                 "-bf", "0", "-sc_threshold", "0", *fragmented, video], check=True)
+    else:
+        subprocess.run(ffmpeg + ["testsrc2=size=160x90:rate=10", "-t", "90", "-c:v",
+                                 "libvpx-vp9", "-deadline", "realtime", "-g", "20",
+                                 "-dash", "1", "-cues_to_front", "1", video], check=True)
     subprocess.run(ffmpeg + ["sine=frequency=440", "-t", "90", "-c:a", "aac",
-                             "-movflags", "+empty_moov+default_base_moof+global_sidx+skip_trailer",
-                             "-frag_duration", "2000000", audio], check=True)
+                             *fragmented, audio], check=True)
     return video, audio
 
 

@@ -64,3 +64,9 @@ and checks for visible test colours, a seek and paused recovery after the helper
 exits. It uses generated media for both sources and seeds the resolver cache.
 The app can still make background requests. Use TEST_APP to select another
 app build. Set GPUTUBE_MPV_LOG=1 to also check diagnostic logging.
+
+Use `TEST_X11_GPU=1 GPUTUBE_MPV_LOG=1 rtk python3 -B tests/playback_x11.py`
+to generate H.264 in fragmented MP4, exercise the default GPU video output,
+and check that the X11 copy-back option reaches mpv. Requires libx264.
+Hardware decode availability depends on the host. The test samples rendered
+colours even if libmpv falls back to software decoding.
