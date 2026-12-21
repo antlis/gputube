@@ -99,7 +99,7 @@ yet. Details and the Wayland notes are in [docs/install.md](docs/install.md).
 
 ## Documentation
 
-| | |
+| Document | Covers |
 |---|---|
 | [Features](docs/features.md) | everything the app does, and the keyboard shortcuts |
 | [Install and run](docs/install.md) | packages, dependencies, Wayland, Nix, where files live |
