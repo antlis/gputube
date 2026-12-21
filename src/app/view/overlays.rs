@@ -179,10 +179,29 @@ impl GpuTube {
                     .border_1()
                     .border_color(if focused { themed(MUTED) } else { themed(BORDER) })
                     .text_sm()
-                    .map(|d| match (self.picker_filter.is_empty(), focused) {
-                        (_, true) => d.text_color(themed(TEXT)).child(self.caret_text("picker", &self.picker_filter, "Type to filter…")),
-                        (true, false) => d.text_color(themed(MUTED)).child("Click here, then type to filter"),
-                        _ => d.text_color(themed(TEXT)).child(self.picker_filter.clone()),
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div().flex_1().min_w_0().truncate().map(|d| match (self.picker_filter.is_empty(), focused) {
+                            (_, true) => d.text_color(themed(TEXT)).child(self.caret_text("picker", &self.picker_filter, "Type to filter…")),
+                            (true, false) => d.text_color(themed(MUTED)).child("Click here, then type to filter"),
+                            _ => d.text_color(themed(TEXT)).child(self.picker_filter.clone()),
+                        }),
+                    )
+                    .when(picker == Picker::Chapters && !self.picker_filter.is_empty(), |d| {
+                        d.child(
+                            icon_button("clear-chapter-filter", "close", "Clear filter", true)
+                                .flex_none()
+                                .mr_0()
+                                .p(px(2.))
+                                .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
+                                    this.picker_filter.clear();
+                                    this.chapter_shown = None;
+                                    window.focus(&this.picker_focus);
+                                    cx.notify();
+                                }),
+                        )
                     }),
             )
             .child(div().flex().flex_col().flex_1().min_h_0().child(body))

@@ -111,6 +111,14 @@ def exercise_chapters(env, cli, visible):
                               "-depth", "8", "gray:-"], env=env, timeout=4)
     ink = [y for y in range(54) if max(pixels[y*420:(y+1)*420]) - min(pixels[y*420:(y+1)*420]) > 50]
     assert ink and ink[-1] - ink[0] > 20, "expected two lines of chapter text"
+    # Clearing a query restores all rows and leaves the field ready to type.
+    send("type", "final")
+    wait(lambda: thumbnail_colors()[0] == (True, False, False))
+    click(1244, 123)
+    wait(lambda: thumbnail_colors() == [(False, False, True), (False, True, False), (True, False, False)])
+    send("type", "mid")
+    wait(lambda: thumbnail_colors()[0] == (False, True, False))
+    click(1244, 123)
     send("type", "missing")
     send("key", "Return", "Escape")
     wait(visible)
