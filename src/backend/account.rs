@@ -1472,15 +1472,16 @@ fn walk(v: &Value, f: &mut impl FnMut(&str, &Value)) {
     }
 }
 
-/// The page's "more" token. Later continuation commands are filter chips or buttons.
+/// Web lists use a command, while TV grids put the next page in their continuations.
 fn continuation_token(page: &Value) -> Option<String> {
-    let mut token = None;
-    walk(page, &mut |key, v| {
-        if token.is_none() && key == "continuationCommand" {
-            token = v["token"].as_str().map(String::from);
-        }
+    let mut command = None;
+    let mut next = None;
+    walk(page, &mut |key, v| match key {
+        "continuationCommand" if command.is_none() => command = v["token"].as_str().filter(|s| !s.is_empty()).map(String::from),
+        "nextContinuationData" if next.is_none() => next = v["continuation"].as_str().filter(|s| !s.is_empty()).map(String::from),
+        _ => {}
     });
-    token
+    command.or(next)
 }
 
 /// The subscription page's sort chip: the token of the first order other than the one shown.
@@ -1707,6 +1708,21 @@ mod tests {
             }
         })).collect();
         json!({ "items": items, "continuationCommand": { "token": next } })
+    }
+
+    #[test]
+    fn tv_history_follows_grid_continuations() {
+        let grid = |start, next: &str| json!({
+            "items": history_fixture(start, 15, "")["items"],
+            "continuations": [{ "nextContinuationData": { "continuation": next } }]
+        });
+        let first = json!({ "gridRenderer": grid(0, "page2") });
+        let page = read_history_pages(first, 30, |token| {
+            assert_eq!(token, "page2");
+            Ok(json!({ "continuationContents": { "gridContinuation": grid(15, "page3") } }))
+        }).unwrap();
+        assert_eq!(page.videos.len(), 30);
+        assert_eq!(page.next.as_deref(), Some("page3"));
     }
 
     #[test]
