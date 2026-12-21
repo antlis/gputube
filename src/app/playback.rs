@@ -47,7 +47,50 @@ fn buffering_at_start(s: &player::State, url: Option<&str>, loading: bool, waite
         && s.error.is_none()
 }
 
+fn needs_chapters(state: Option<&player::State>, url: &str, attempt: u64, current: u64) -> bool {
+    attempt == current && state.is_some_and(|s| {
+        s.playing && !s.idle && !s.ended && s.error.is_none() && s.path == url && s.chapters.is_empty()
+    })
+}
+
 impl GpuTube {
+    /// Fetch only for the item that actually opened. The short-lived resolver
+    /// can now exit immediately, even when the chapter service is slow.
+    pub(super) fn fetch_missing_chapters(&mut self, cx: &mut Context<Self>) {
+        let (Some(video), Some(state)) = (&self.current, &self.state) else { return };
+        if self.player.kind() != BackendKind::Mpv || self.casting.is_some() || video.live {
+            return;
+        }
+        let attempt = self.load_attempt;
+        let url = video.url();
+        if !needs_chapters(Some(state), &url, attempt, self.load_attempt) {
+            return;
+        }
+        if let Some((_, list)) = self.last_chapters.as_ref().filter(|(id, _)| id == &video.id) {
+            if !list.is_empty() {
+                self.player.set_chapters(list);
+            }
+            return;
+        }
+        let duration = state.duration;
+        let id = video.id.clone();
+        cx.spawn(async move |this, cx| {
+            let video_id = id.clone();
+            let result = blocking::unblock(move || crate::backend::stream::fetch_chapters(&video_id, duration)).await;
+            let Ok(list) = result else { return };
+            this.update(cx, |this, _| {
+                if this.casting.is_some() || this.player.kind() != BackendKind::Mpv
+                    || !needs_chapters(this.state.as_ref(), &url, attempt, this.load_attempt) {
+                    return;
+                }
+                if !list.is_empty() {
+                    this.player.set_chapters(&list);
+                }
+                this.last_chapters = Some((id, list));
+            }).ok();
+        }).detach();
+    }
+
     /// Move the video into / out of its own always-on-top window (restarts mpv in place).
     /// Right click → Play in separate window: the video in an mpv window of its own, from where
     /// you left it; the app's player keeps what it plays.
@@ -807,6 +850,17 @@ mod tests {
 
     fn buffering() -> player::State {
         player::State { path: "stream".into(), paused_for_cache: true, duration: 60., ..Default::default() }
+    }
+
+    #[test]
+    fn late_chapters_require_the_same_load_and_an_empty_list() {
+        let mut state = player::State { playing: true, path: "video".into(), ..Default::default() };
+        assert!(needs_chapters(Some(&state), "video", 1, 1));
+        assert!(!needs_chapters(Some(&state), "video", 1, 3));
+        assert!(!needs_chapters(Some(&state), "other", 1, 1));
+        assert!(!needs_chapters(None, "video", 1, 1));
+        state.chapters.push((0., "Existing".into()));
+        assert!(!needs_chapters(Some(&state), "video", 1, 1));
     }
 
     #[test]

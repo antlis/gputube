@@ -130,6 +130,7 @@ pub(crate) struct GpuTube {
     /// Chapters list scroll, and the chapter it last scrolled to.
     pub(crate) chapters_scroll: UniformListScrollHandle,
     pub(crate) chapter_shown: Option<usize>,
+    pub(crate) last_chapters: Option<(String, Vec<serde_json::Value>)>,
     /// First "g" of "gg" was pressed.
     pub(crate) vim_g: bool,
     /// First "y" of "yy" was pressed.
@@ -550,6 +551,7 @@ impl GpuTube {
             history_list: ListState::new(0, ListAlignment::Top, px(600.)),
             chapters_scroll: UniformListScrollHandle::new(),
             chapter_shown: None,
+            last_chapters: None,
             vim_g: false,
             vim_y: false,
             vim_w: false,
@@ -848,7 +850,8 @@ impl GpuTube {
         }
         let changed = was_loading != self.loading
             || match (&state, &self.state) {
-                (Some(a), Some(b)) => a.position as u64 != b.position as u64 || a.paused != b.paused,
+                (Some(a), Some(b)) => a.position as u64 != b.position as u64 || a.paused != b.paused
+                    || a.chapters != b.chapters,
                 (a, b) => a.is_some() != b.is_some(),
             };
         // A seek the bar showed ahead of mpv is over (or failed): follow mpv again.
@@ -860,6 +863,9 @@ impl GpuTube {
             }
         }
         self.state = state;
+        if was_loading && !self.loading {
+            self.fetch_missing_chapters(cx);
+        }
         self.sync_embed();
         if changed {
             cx.notify();

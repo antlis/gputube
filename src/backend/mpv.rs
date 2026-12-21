@@ -499,6 +499,7 @@ fn window_options(_cfg: &Config, s: &Settings, own_window: bool, corner: bool) -
 /// and extra options, and this program as its yt-dlp. Like the main player it ends with the app.
 pub fn play_separate(cfg: &Config, s: &Settings, url: &str, start: f64) -> Result<(), String> {
     let mut cmd = tools::mpv();
+    cmd.env(crate::backend::prefetch::SEPARATE_ENV, "1");
     cmd.env("PYCRYPTODOME_DISABLE_GMP", "1")
         .args(ytdl_hook_arg())
         .envs(crate::backend::prefetch::environment())

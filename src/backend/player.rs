@@ -382,6 +382,15 @@ impl Player {
         }
     }
 
+    pub fn set_chapters(&self, chapters: &[Value]) {
+        if let Some(Active::Mpv(m)) = &self.active {
+            let list: Vec<_> = chapters.iter().map(|c| serde_json::json!({
+                "time": c["start_time"], "title": c["title"]
+            })).collect();
+            let _ = m.command(serde_json::json!(["set_property", "chapter-list", list]));
+        }
+    }
+
     pub fn pause(&self) {
         match &self.active {
             Some(Active::Mpv(m)) => m.pause(),

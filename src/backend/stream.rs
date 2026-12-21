@@ -336,15 +336,10 @@ fn playable(r: &Value) -> bool {
         && r.pointer("/streamingData/adaptiveFormats").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
 }
 
-/// The player and watch-next responses, fetched together. A stale cached visitor is retried once
-/// with a fresh one before giving up.
-fn responses(video_id: &str) -> (Option<Value>, Option<Value>) {
+/// A stale cached visitor is retried once. The app fetches chapters after
+/// playback starts, so neither direct client waits for the watch-next response.
+fn player_response(video_id: &str) -> Option<Value> {
     let visitor = visitor_data(None).unwrap_or_default();
-    let (next_tx, next_rx) = std::sync::mpsc::channel();
-    let next_id = video_id.to_string();
-    std::thread::spawn(move || {
-        let _ = next_tx.send(next_page(&next_id));
-    });
     let mut player_res = player(video_id, &visitor).ok();
     // A live stream or a video with no adaptive tracks is answered fine; only a playability
     // failure (possibly a stale visitor) is worth asking again for. A network failure falls
@@ -355,12 +350,7 @@ fn responses(video_id: &str) -> (Option<Value>, Option<Value>) {
             player_res = player(video_id, &fresh).ok();
         }
     }
-    if !player_res.as_ref().is_some_and(playable) {
-        return (player_res, None);
-    }
-    // Chapters are worth waiting a moment for, but a slow `/next` must not hold up playback.
-    let next_res = next_rx.recv_timeout(Duration::from_millis(1200)).ok().and_then(Result::ok);
-    (player_res, next_res)
+    player_res
 }
 
 #[derive(Clone, Debug)]
@@ -551,6 +541,10 @@ fn collect_chapters(node: &Value, out: &mut Vec<(f64, String)>) {
     }
 }
 
+pub(crate) fn fetch_chapters(id: &str, duration: f64) -> Result<Vec<Value>, String> {
+    next_page(id).map(|response| chapters(Some(&response), duration))
+}
+
 fn chapters(next: Option<&Value>, duration: f64) -> Vec<Value> {
     let mut list = Vec::new();
     if let Some(n) = next {
@@ -636,7 +630,7 @@ fn storyboards(resp: &Value, duration: f64) -> Vec<Value> {
     out
 }
 
-fn build(video_id: &str, resp: &Value, next: Option<&Value>, c: Choice, ua: &str, audio_pick: Option<&str>) -> Option<Vec<u8>> {
+fn build(video_id: &str, resp: &Value, c: Choice, ua: &str, audio_pick: Option<&str>) -> Option<Vec<u8>> {
     if !playable(resp) {
         return None;
     }
@@ -657,7 +651,7 @@ fn build(video_id: &str, resp: &Value, next: Option<&Value>, c: Choice, ua: &str
         "is_live": false,
         "http_headers": headers,
         "formats": storyboards(resp, duration),
-        "chapters": chapters(next, duration),
+        "gputube_deferred_chapters": true,
         "webpage_url": format!("{ORIGIN}/watch?v={video_id}"),
     });
     let tracks = audio_track_list(&fmts);
@@ -699,9 +693,8 @@ pub(crate) fn resolve(video_id: &str, format_selector: &str) -> Option<Vec<u8>> 
     let c = choice(format_selector)?;
     let audio_pick = audio_track_choice(video_id);
     let audio_pick = audio_pick.as_deref();
-    let (player_res, next_res) = responses(video_id);
-    if let Some(player_res) = player_res.as_ref() {
-        if let Some(out) = build(video_id, player_res, next_res.as_ref(), c, VISION_UA, audio_pick) {
+    if let Some(player_res) = player_response(video_id) {
+        if let Some(out) = build(video_id, &player_res, c, VISION_UA, audio_pick) {
             return Some(out);
         }
     }
@@ -710,18 +703,12 @@ pub(crate) fn resolve(video_id: &str, format_selector: &str) -> Option<Vec<u8>> 
     // also plays account-only videos; anonymous, it is a challenge-solving fallback.
     let player = crate::backend::jsc::player().ok()?;
     let token = crate::backend::oauth::access_token();
-    let (next_tx, next_rx) = std::sync::mpsc::channel();
-    let id = video_id.to_string();
-    std::thread::spawn(move || {
-        let _ = next_tx.send(next_page(&id));
-    });
     let mut tv = tv_player(video_id, token.as_deref(), player.sts).ok()?;
     if !playable(&tv) {
         return None;
     }
     unlock_stream_urls(&mut tv, &player).ok()?;
-    let next = next_rx.recv_timeout(Duration::from_millis(1200)).ok().and_then(Result::ok);
-    build(video_id, &tv, next.as_ref(), c, TV_UA, audio_pick)
+    build(video_id, &tv, c, TV_UA, audio_pick)
 }
 
 #[cfg(test)]

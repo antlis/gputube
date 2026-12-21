@@ -354,9 +354,26 @@ fn captured(args: &[String], err: &File) -> Option<(i32, Vec<u8>)> {
     Some((code, out))
 }
 
-/// An answer as mpv gets it: with `RELAY_ENV` set, its links to YouTube's servers as http://, for
-/// the app's proxy to fetch (see `proxy::relay_url`).
+pub(crate) const SEPARATE_ENV: &str = "GPUTUBE_SEPARATE_MPV";
+
+// A standalone window has no app state poll or IPC connection for late chapters.
+fn standalone_chapters(json: &[u8]) -> Option<Vec<u8>> {
+    let mut answer: serde_json::Value = serde_json::from_slice(json).ok()?;
+    if answer["gputube_deferred_chapters"] != true {
+        return None;
+    }
+    let list = crate::backend::stream::fetch_chapters(answer["id"].as_str()?, answer["duration"].as_f64()?).ok()?;
+    answer["chapters"] = serde_json::Value::Array(list);
+    serde_json::to_vec(&answer).ok()
+}
+
+/// Rewrite media links for the app's proxy when `RELAY_ENV` is set.
 fn for_mpv(json: Vec<u8>) -> Vec<u8> {
+    let json = if std::env::var_os(SEPARATE_ENV).is_some() {
+        standalone_chapters(&json).unwrap_or(json)
+    } else {
+        json
+    };
     fn walk(v: &mut serde_json::Value) {
         match v {
             serde_json::Value::String(s) => {
