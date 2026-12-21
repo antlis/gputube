@@ -60,13 +60,14 @@ def seed(cache, video, base):
 
 class PreviewSheets(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path != "/second":
+        image = self.server.sheets.get(self.path)
+        if image is None:
             self.send_error(404)
             return
         self.send_response(200)
-        self.send_header("Content-Length", str(len(self.server.jpg)))
+        self.send_header("Content-Length", str(len(image)))
         self.end_headers()
-        self.wfile.write(self.server.jpg)
+        self.wfile.write(image)
 
     def log_message(self, *_):
         pass
@@ -94,9 +95,17 @@ def exercise_chapters(env, cli, visible):
         click(1018, 575)  # Chapters beside Open in browser
         wait(lambda: not visible())
 
+    def thumbnail_colors():
+        # Sample the center of each chapter thumbnail, including the second
+        # cell of the first sheet and the first cell of the partial sheet.
+        pixels = sp.check_output(["import", "-window", "root", "-crop", "1x133+700+164",
+                                  "-depth", "8", "rgb:-"], env=env, timeout=4)
+        return [tuple(channel > 180 for channel in pixels[i:i+3]) for i in (0, 198, 396)]
+
     cli("pause")
     wait(lambda: "state: paused" in cli("status"))
     open_panel()
+    wait(lambda: thumbnail_colors() == [(False, False, True), (False, True, False), (True, False, False)])
     send("type", "missing")
     send("key", "Return", "Escape")
     wait(visible)
@@ -107,10 +116,11 @@ def exercise_chapters(env, cli, visible):
     wait(lambda: "position: 0:30" in cli("status"))
     open_panel()
     send("type", "final")
+    wait(lambda: thumbnail_colors()[0] == (True, False, False))
     click(830, 150)  # First filtered row, originally the third chapter
     wait(lambda: "position: 1:00" in cli("status"))
     wait(visible)
-    print("Chapter filtering, dismissal, Enter and click seeking passed")
+    print("Chapter thumbnails, filtering, dismissal, Enter and click seeking passed")
 
 
 def exercise(root, stack):
@@ -191,8 +201,14 @@ def exercise(root, stack):
     seed(cache / "ytdl", video, base)
     # A missing first preview must not block later sheets or keep a worker asleep.
     previews = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), PreviewSheets))
-    previews.jpg = sp.check_output(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
-                                    "color=red:s=160x90", "-frames:v", "1", "-f", "mjpeg", "-"])
+    def sheet(source):
+        return sp.check_output(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", source,
+                                "-frames:v", "1", "-f", "mjpeg", "-"])
+
+    previews.sheets = {"/second": sheet("color=red:s=160x90")}
+    if CHAPTERS:
+        # A blue frame above a green one, followed by a partial sheet in red.
+        previews.sheets["/first"] = sheet("color=blue:s=160x180,drawbox=y=90:w=160:h=90:c=lime:t=fill")
     threading.Thread(target=previews.serve_forever, daemon=True).start()
     stack.callback(previews.shutdown)
     answer = next((cache / "ytdl").glob(f"{video}-*.json"))
@@ -200,9 +216,10 @@ def exercise(root, stack):
     if CHAPTERS:
         info["chapters"] = [dict(start_time=t, end_time=t + 30, title=name)
                             for t, name in [(0, "Introduction"), (30, "Middle"), (60, "Finale")]]
-    info["formats"] = [dict(format_id="sb0", width=160, height=90, columns=1, rows=1,
+    parts = [("first", 60), ("second", 30)] if CHAPTERS else [("missing", 45), ("second", 45)]
+    info["formats"] = [dict(format_id="sb0", width=160, height=90, columns=1, rows=2 if CHAPTERS else 1,
                             fragments=[dict(url=f"http://127.0.0.1:{previews.server_port}/{part}",
-                                            duration=45) for part in ("missing", "second")])]
+                                            duration=duration) for part, duration in parts])]
     answer.write_text(json.dumps(info))
     start = time.monotonic()
     cli("open", "https://www.youtube.com/watch?v="+video)

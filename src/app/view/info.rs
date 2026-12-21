@@ -320,6 +320,7 @@ impl GpuTube {
             self.chapter_shown = current;
             self.chapters_scroll.scroll_to_item(current.unwrap_or(0), ScrollStrategy::Center);
         }
+        let storyboard = self.storyboard(cx);
         uniform_list(
             "chapters",
             matches.len(),
@@ -333,7 +334,7 @@ impl GpuTube {
                         div()
                             .id(i)
                             .w_full()
-                            .h(px(40.))
+                            .h(px(if storyboard.is_some() { 66. } else { 40. }))
                             .px_3()
                             .flex()
                             .items_center()
@@ -341,6 +342,7 @@ impl GpuTube {
                             .cursor_pointer()
                             .when(is_current, |d| d.bg(themed(HOVER)))
                             .hover(|d| d.bg(themed(HOVER)))
+                            .when_some(storyboard.as_ref(), |d, sb| d.child(this.chapter_preview(sb, start, cx)))
                             .child(
                                 div()
                                     .w(px(64.))

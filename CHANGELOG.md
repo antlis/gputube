@@ -6,7 +6,7 @@ may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
 ## Unreleased
 
-- Open Chapters beside Open in browser to filter by title or timestamp. Click a chapter to seek or press Enter for the first match. Removed the extra seek bar beneath the channel details.
+- Open Chapters beside Open in browser to filter by title or timestamp. Chapter rows show previews when YouTube provides a usable storyboard. Click a chapter to seek or press Enter for the first match. Removed the extra seek bar beneath the channel details.
 
 ## 0.55.0 - 2026-12-21
 
