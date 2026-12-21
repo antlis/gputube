@@ -4,6 +4,7 @@ target/
 result
 
 .devenv/
+.serena/
 .devenv.flake.nix
 .direnv/
 devenv.local.nix
