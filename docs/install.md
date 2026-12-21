@@ -204,7 +204,10 @@ entry.
 
 - `~/.config/gputube/`: `config.toml` (optional login override), `auth.json` (the app's own login choice, set from Settings), `oauth.json` (Google sign-in tokens, visible only to you), `settings.json` (everything from the Settings page)
 - `~/.local/share/gputube/`: watch history with resume positions, seen videos, groups, channel flags, Up next, recent searches
-- `~/.cache/gputube/`: thumbnails, cached lists, `mpv.log`
+- `~/.cache/gputube/`: thumbnails, cached lists, external mpv stderr in `mpv.log`.
+  Set `GPUTUBE_MPV_LOG=1` to enable detailed embedded libmpv logging to
+  the same file for troubleshooting. This can produce large logs containing
+  signed URLs. Remove the variable when finished and keep the file private.
 
 Folders from the app's old names (`unbloatedtube`, `unbloated-youtube`, `jtube`) are moved over
 automatically on first start.

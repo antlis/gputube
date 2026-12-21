@@ -223,8 +223,11 @@ impl Mpv {
             "--idle=yes".to_string(),
             "--keep-open=yes".to_string(),
             "--title=gputube".to_string(),
-            format!("--log-file={}", crate::backend::store::cache_dir().join("mpv.log").display()),
         ];
+        // mpv's log-file enables verbose per-frame logging even with quiet terminal output.
+        if std::env::var_os("GPUTUBE_MPV_LOG").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            args.push(format!("--log-file={}", crate::backend::store::cache_dir().join("mpv.log").display()));
+        }
         args.extend(ytdl_hook_arg());
         args.extend(windowing.iter().cloned());
         args.extend(options.iter().cloned());
