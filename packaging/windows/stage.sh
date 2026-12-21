@@ -102,6 +102,8 @@ for license in Copyright LICENSE.GPL LICENSE.LGPL; do
 done
 
 cp "$exe" "$stage/gputube.exe"
+cp "$repo/packaging/sabr-probe.LICENSE" "$stage/licenses/"
+cp "$(dirname "$exe")/sabr-probe.exe" "$stage/sabr-probe.exe"
 cp "$repo/LICENSE" "$repo/README.md" "$repo/CHANGELOG.md" "$stage/"
 
 # Portable zip: the same files, for people who don't want an installer.

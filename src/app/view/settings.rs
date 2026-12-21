@@ -1029,7 +1029,6 @@ impl GpuTube {
         }
         let mut source_rows: Vec<AnyElement> = Vec::new();
         if matches("mpv source", "player direct native sabr streaming experimental") {
-            #[cfg(feature = "native-sabr")]
             let hint = {
                 use crate::backend::native_sabr;
                 let native = native_sabr::enabled(&self.settings);
@@ -1040,15 +1039,13 @@ impl GpuTube {
                     cx,
                 ).into_any_element());
                 if native_sabr::helper().is_none() {
-                    "Native SABR helper missing. Build tools/sabr-probe and restart ./run, or set GPUTUBE_SABR_HELPER to its absolute path. Using Direct."
+                    "Native SABR helper missing. Install sabr-probe beside GPUTube or rebuild with cargo build. Using Direct."
                 } else if self.cfg.has_auth() || !crate::backend::proxy::is_direct() {
                     "Native SABR needs a signed-out session and a Direct network connection. Using Direct playback."
                 } else {
                     "Native SABR uses mpv without a WebView. Public videos may fail to start. Unsupported videos and failed sessions use Direct playback."
                 }
             };
-            #[cfg(not(feature = "native-sabr"))]
-            let hint = "For native SABR in mpv, build the app with --features native-sabr and build tools/sabr-probe. Restart ./run to choose the source.";
             source_rows.push(div().px_4().pb_3().text_xs().text_color(themed(MUTED))
                 .child(self.selectable("settings-mpv-source-hint", hint, cx)).into_any_element());
         }

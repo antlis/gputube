@@ -21,6 +21,8 @@ sha256sums=('61521a7fb33025e9749ff271cb4c2d4e69209c6407f75a8bf8513e5cf944de0c')
 
 package() {
   cd "$_name-$pkgver-x86_64-linux"
+  install -Dm755 sabr-probe "$pkgdir/usr/bin/sabr-probe"
+  install -Dm644 sabr-probe.LICENSE "$pkgdir/usr/share/licenses/$pkgname/sabr-probe.LICENSE"
   install -Dm755 "$_name" "$pkgdir/usr/bin/$_name"
   # Old command names, so key bindings and scripts keep working.
   ln -s "$_name" "$pkgdir/usr/bin/ubt"

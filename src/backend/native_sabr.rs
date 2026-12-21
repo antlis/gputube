@@ -14,10 +14,13 @@ pub(crate) fn enabled(settings: &super::store::Settings) -> bool {
 }
 
 pub(crate) fn helper() -> Option<std::path::PathBuf> {
-    let path = std::path::PathBuf::from(
-        std::env::var_os("GPUTUBE_SABR_HELPER")
-            .or_else(|| std::env::var_os("GPUTUBE_BUNDLED_SABR_HELPER"))?,
-    );
+    let path = std::env::var_os("GPUTUBE_SABR_HELPER")
+        .or_else(|| std::env::var_os("GPUTUBE_BUNDLED_SABR_HELPER"))
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            let exe = std::env::current_exe().ok()?;
+            Some(exe.with_file_name(format!("sabr-probe{}", std::env::consts::EXE_SUFFIX)))
+        })?;
     (path.is_absolute() && path.is_file()).then_some(path)
 }
 

@@ -40,6 +40,8 @@ jobs:
           name="gputube-${version}-x86_64-linux"
           mkdir "$name"
           strip -o "$name/gputube" target/release/gputube
+          cp target/release/sabr-probe "$name/"
+          cp packaging/sabr-probe.LICENSE "$name/"
           cp LICENSE README.md CHANGELOG.md packaging/gputube.desktop packaging/gputube.svg packaging/gputube.png "$name/"
           tar czf "$name.tar.gz" "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
@@ -193,6 +195,7 @@ jobs:
           ldd squashfs-root/usr/bin/gputube | grep -i "not found" && exit 1 || true
           ldd squashfs-root/usr/lib/libmpv.so.* | grep -i "not found" && exit 1 || true
           test ! -e squashfs-root/usr/helpers
+          test -x squashfs-root/usr/bin/sabr-probe
           test -f squashfs-root/usr/share/gputube/sponsorblock_minimal.lua
           grep -q GPUTUBE_SPONSORBLOCK squashfs-root/AppRun
           test -f "$appimage.zsync"

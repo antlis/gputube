@@ -447,11 +447,9 @@ impl GpuTube {
                     }
                     let ready = this.loading && state.as_ref().is_some_and(|s| {
                         let url = this.current.as_ref().map(|v| this.media_path(v));
-                        #[cfg(feature = "native-sabr")]
                         let url = this.player.native.as_ref().and_then(|session| session.source.clone()).or(url);
                         playback::load_finished(s, url.as_deref(), this.load_started.elapsed())
                     });
-                    #[cfg(feature = "native-sabr")]
                     let ready = ready || this.player.native.as_ref().is_some_and(|session| session.bootstrap_complete());
                     // Keep the normal cadence for history saves, feeds and other maintenance.
                     if ready || last_tick.elapsed() >= normal {
@@ -743,9 +741,7 @@ impl GpuTube {
         if self.ticks % 15 == 0 {
             self.poll_cast(cx);
         }
-        #[cfg(feature = "native-sabr")]
         let mut state = state;
-        #[cfg(feature = "native-sabr")]
         if self.poll_native(state.as_mut()) {
             cx.notify();
             return;

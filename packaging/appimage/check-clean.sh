@@ -20,6 +20,6 @@ chmod +x /tmp/app
 (cd /tmp && ./app --appimage-extract >/dev/null)
 root=/tmp/squashfs-root
 export LD_LIBRARY_PATH=$root/usr/lib
-missing=$(for f in "$root/usr/bin/gputube" "$root"/usr/lib/*.so*; do ldd "$f" 2>/dev/null | grep 'not found'; done | sed 's/^[[:space:]]*//; s/ => not found//' | sort | uniq -c | sort -rn)
+missing=$(for f in "$root/usr/bin/gputube" "$root/usr/bin/sabr-probe" "$root"/usr/lib/*.so*; do ldd "$f" 2>/dev/null | grep 'not found'; done | sed 's/^[[:space:]]*//; s/ => not found//' | sort | uniq -c | sort -rn)
 if [ -n "$missing" ]; then echo "missing libraries:"; echo "$missing"; exit 1; fi
 echo "no library missing"

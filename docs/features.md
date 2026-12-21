@@ -112,7 +112,7 @@ Everything the app can do today. For installing it see [install.md](install.md);
 
 - mpv **embedded in the window**, with seek bar, chapters (hover for title and time, and a small picture of the video at that moment, like YouTube's, on the bar over the video and the one under it), time
   display, prev/next, ±10 s, fullscreen and speed.
-- **mpv source** appears under Settings → Player in builds with `native-sabr`.
+- **mpv source** appears under Settings → Player.
   Direct is the default. Native SABR (experimental) uses a separate
   [helper](../tools/sabr-probe/README.md) with no WebView. It can add up to
   eight seconds of startup delay before falling back to Direct if the helper

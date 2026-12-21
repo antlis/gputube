@@ -2,13 +2,18 @@
 name = "gputube"
 version = "0.54.0"
 edition = "2024"
+default-run = "gputube"
 description = "Lightweight, configurable YouTube desktop client: GPUI, embedded mpv, yt-dlp"
 license = "AGPL-3.0-only"
 repository = "https://github.com/antlis/gputube"
 
-[features]
-default = []
-native-sabr = []
+[workspace]
+members = ["tools/sabr-probe"]
+default-members = [".", "tools/sabr-probe"]
+resolver = "3"
+
+[profile.release.package.sabr-probe]
+strip = true
 
 [dependencies]
 gpui = "0.2.2"

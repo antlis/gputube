@@ -97,7 +97,6 @@ impl Poller {
 }
 
 pub struct Player {
-    #[cfg(feature = "native-sabr")]
     pub(crate) native: Option<super::native_sabr::Session>,
     active: Option<Mpv>,
     volume: f32,
@@ -106,7 +105,6 @@ pub struct Player {
 impl Player {
     pub fn new(volume: f32) -> Self {
         Self {
-            #[cfg(feature = "native-sabr")]
             native: None,
             active: None, volume
         }
@@ -150,8 +148,7 @@ impl Player {
     }
 
     pub fn stop(&mut self) {
-        #[cfg(feature = "native-sabr")]
-        { self.native = None; }
+        self.native = None;
         if let Some(m) = &mut self.active {
             m.stop();
         }
@@ -159,8 +156,7 @@ impl Player {
 
     /// Stop and drop the backend before the app's window (and the embedded video window) is destroyed.
     pub fn shutdown(&mut self) {
-        #[cfg(feature = "native-sabr")]
-        { self.native = None; }
+        self.native = None;
         self.active = None;
     }
 

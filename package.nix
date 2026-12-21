@@ -41,7 +41,7 @@ let
 
     src = lib.fileset.toSource {
       root = ./.;
-      fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./assets ./packaging ./vendor ];
+      fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./tools/sabr-probe/Cargo.toml ./tools/sabr-probe/src ./assets ./packaging ./vendor ];
     };
 
     # There are no automated tests; running them would also compile the whole test profile.
@@ -56,8 +56,9 @@ let
   # (and with it the compiled dependencies) stays the same derivation until Cargo.lock changes
   # something else.
   depsSrc = runCommand "gputube-deps-src" { } ''
-    mkdir -p $out/src
-    touch $out/src/main.rs
+    mkdir -p $out/src $out/tools/sabr-probe/src
+    touch $out/src/main.rs $out/tools/sabr-probe/src/main.rs
+    cp ${./tools/sabr-probe/Cargo.toml} $out/tools/sabr-probe/Cargo.toml
     cp -r ${./vendor} $out/vendor
     sed '0,/^version = ".*"/s//version = "0.0.0"/' ${./Cargo.toml} > $out/Cargo.toml
     sed '/^name = "gputube"$/{n;s/.*/version = "0.0.0"/}' ${./Cargo.lock} > $out/Cargo.lock
@@ -68,6 +69,8 @@ let
   # the video itself, through libmpv (GPUTUBE_LIBMPV) and EGL (libglvnd). SponsorBlock is a script mpv loads.
   rest = {
     postInstall = ''
+      test -x $out/bin/sabr-probe
+      install -Dm644 packaging/sabr-probe.LICENSE $out/share/licenses/gputube/sabr-probe.LICENSE
       install -Dm644 packaging/gputube.desktop $out/share/applications/gputube.desktop
       install -Dm644 packaging/gputube.svg $out/share/icons/hicolor/scalable/apps/gputube.svg
       wrapProgram $out/bin/gputube \
@@ -91,7 +94,15 @@ let
   };
 in
 if craneLib == null then
-  rustPlatform.buildRustPackage (common // rest // { cargoLock.lockFile = ./Cargo.lock; })
+  rustPlatform.buildRustPackage (common // rest // {
+    cargoLock = {
+      lockFile = ./Cargo.lock;
+      outputHashes = {
+        "innertube-0.0.0" = "sha256-EQNrgtnO2YtcyY6l4djZUoyDviv18pNYA6FdN7NqWVw=";
+        "botguard-rs-0.1.0" = "sha256-HLXRrYWDVs4FuhBD1SA5eP/Em5cnnd7s5AxxcTxz65E=";
+      };
+    };
+  })
 else
   craneLib.buildPackage (common // rest // {
     # Compiled from depsSrc (see above), so it is reused from release to release.

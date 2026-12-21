@@ -17,7 +17,7 @@ from native_sabr import fixture
 
 GPU = os.getenv("TEST_X11_GPU") == "1"
 APP = Path(os.getenv("TEST_APP", "target/debug/gputube")).resolve()
-HELPER = Path("tools/sabr-probe/target/debug/sabr-probe").resolve()
+HELPER = Path("target/debug/sabr-probe").resolve()
 FORMAT = ("bestvideo[height<=?1080][vcodec!^=av01]+bestaudio/"
           "bestvideo[height<=?1080]+bestaudio/best[height<=?1080]/best")
 
@@ -76,7 +76,10 @@ def exercise(root, stack):
     origin = launch([HELPER, "--fixture", *files], stdout=sp.PIPE, stdin=sp.PIPE)
     base = origin.stdout.readline().strip()
     assert base.startswith("http://127.0.0.1:")
-    helper = root / "helper"
+    # Exercise sibling discovery exactly as a packaged install, with no helper override.
+    app = root / "gputube"
+    shutil.copy2(APP, app)
+    helper = root / "sabr-probe"
     pidfile = root / "helper.pid"
     pending = root / "pending.pid"
     helper.write_text(f'#!{shutil.which("sh")}\n'
@@ -100,13 +103,13 @@ def exercise(root, stack):
     resolver.chmod(0o700)
     env["PATH"] = str(root) + os.pathsep + env["PATH"]
     env.pop("WAYLAND_DISPLAY", None)
-    env.update(GPUTUBE_SABR_HELPER=str(helper), GPUTUBE_TIMING="1",
+    env.update(GPUTUBE_TIMING="1",
                LIBGL_ALWAYS_SOFTWARE="1", DBUS_SESSION_BUS_ADDRESS="disabled:",
                I3SOCK=str(root / "i3.sock"))
     folder = root / "XDG_CONFIG_HOME/gputube"
     folder.mkdir()
     (folder / "settings.json").write_text(json.dumps(dict(
-        welcome_seen=True, local_only=True, prefetch=False,
+        welcome_seen=True, local_only=True, prefetch=False, native_sabr=True,
         mpv_args="--ao=null" if GPU else "--ao=null --vo=x11", hwdec=GPU)))
     x = launch(["Xvfb", "-displayfd", "1", "-screen", "0", "1280x900x24",
                 "-nolisten", "tcp"], stdout=sp.PIPE, stderr=sp.DEVNULL)
@@ -120,14 +123,14 @@ def exercise(root, stack):
     wait(Path(env["I3SOCK"]).exists)
     log = root / "app.log"
     out = stack.enter_context(log.open("w"))
-    proc = launch([APP], env=env, stdout=out, stderr=out)
+    proc = launch([app], env=env, stdout=out, stderr=out)
     sock = root / "XDG_RUNTIME_DIR/gputube.sock"
     wait(sock.exists)
 
     def cli(*args):
         if proc.poll() is not None or not sock.exists():
             raise RuntimeError("app exited")
-        return sp.run([APP, *args], capture_output=True, env=env, timeout=6,
+        return sp.run([app, *args], capture_output=True, env=env, timeout=6,
                       check=True, text=True).stdout.strip()
 
     def visible():

@@ -53,6 +53,7 @@ for pat in "${excludes[@]}"; do deploy_args+=(--exclude-library "$pat"); done
 ./linuxdeploy --appimage-extract-and-run "${deploy_args[@]}" \
   --appdir AppDir \
   --library "$libmpv" \
+  --executable "$dir/sabr-probe" \
   --executable "$dir/gputube" \
   --desktop-file "$dir/gputube.desktop" \
   --icon-file "$dir/gputube.png" \
@@ -79,6 +80,7 @@ cp "$dir/LICENSE" AppDir/usr/share/doc-LICENSE 2>/dev/null || true
 # GPUTUBE_SPONSORBLOCK at it. It calls curl from PATH for the SponsorBlock API.
 install -Dm644 "$here/../sponsorblock_minimal.lua" AppDir/usr/share/gputube/sponsorblock_minimal.lua
 install -Dm644 "$here/../sponsorblock_minimal.LICENSE" AppDir/usr/share/gputube/sponsorblock_minimal.LICENSE
+install -Dm644 "$dir/sabr-probe.LICENSE" AppDir/usr/share/gputube/sabr-probe.LICENSE
 
 name="gputube-$version-x86_64.AppImage"
 update_info="gh-releases-zsync|antlis|gputube|latest|$zsync_pattern"

@@ -76,7 +76,7 @@ The full list is in [docs/features.md](docs/features.md).
 | **Windows zip** | the same files without an installer |
 | **Arch (AUR)** | `gputube-bin` |
 | **Nix / NixOS** | `nix run github:antlis/gputube`; a binary cache avoids the long build |
-| **From source** | `cargo build --release` for mpv. See the [native SABR experiment](tools/sabr-probe/README.md) for the optional source |
+| **From source** | `cargo build --release` builds GPUTube and the [experimental SABR helper](tools/sabr-probe/README.md) |
 
 It needs `mpv` and `yt-dlp` at run time (Linux also `libmpv`), except where a package brings them:
 the Windows installer carries everything, and the AppImage carries libmpv (ordinary playback works

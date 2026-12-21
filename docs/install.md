@@ -12,7 +12,8 @@ yt-dlp's JavaScript runtime. At startup the app checks for these programs and sh
 is missing (`deno` is optional).
 
 All builds use mpv. The optional [native SABR source](../tools/sabr-probe/README.md)
-requires a separate helper and a build with `--features native-sabr`.
+uses the bundled `sabr-probe` executable. Keep it beside `gputube` when copying a build.
+Direct is the default. Choose the source under Settings → Player → mpv source.
 The standard packages use Direct playback.
 
 ## Wayland

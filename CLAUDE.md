@@ -8,7 +8,7 @@ every user-visible change).
 ## Build and run
 - Building needs the nix-shell environment (linking fails without it):
   `source .nix-env && cargo build` (debug) or `cargo build --release`. `./run` starts the newest build.
-  All builds use mpv. The optional native SABR source requires `--features native-sabr` and the separate helper.
+  All builds use mpv. The optional native SABR source uses the sabr-probe helper built alongside the app by cargo build.
 - Debug and release are separate binaries: rebuild the one the user runs.
 - `cargo test` runs the unit tests (parsing, cast, platform helpers); there are none for the UI: verify
   UI changes by running the app (see below).

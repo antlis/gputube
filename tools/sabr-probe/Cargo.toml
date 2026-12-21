@@ -10,9 +10,3 @@ tiny_http = "0.12"
 getrandom = "0.3"
 innertube = { git = "https://github.com/moderntube/innertube-rs", rev = "40a419174d39b78838e739107b0a29d12bf1b494" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
-
-[profile.dev]
-debug = 0
-
-[profile.dev.package.rquickjs-sys]
-opt-level = 3

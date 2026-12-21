@@ -30,14 +30,4 @@ source .nix-env
 # Whichever build is newest (cargo run builds debug, cargo build --release builds release).
 bin=$(ls -t target/release/gputube target/debug/gputube 2>/dev/null | head -1 || true)
 [[ -n "$bin" ]] || { echo "Build first: nix-shell --run 'cargo build'" >&2; exit 1; }
-# Discover the local helper without enabling experimental playback.
-selected_helper=
-for helper in tools/sabr-probe/target/{release,debug}/sabr-probe; do
-  if [[ -x "$helper" && ( -z "$selected_helper" || "$helper" -nt "$selected_helper" ) ]]; then
-    selected_helper=$helper
-  fi
-done
-if [[ -n "${selected_helper:-}" ]]; then
-  export GPUTUBE_BUNDLED_SABR_HELPER="$PWD/$selected_helper"
-fi
 exec "$bin" "$@"

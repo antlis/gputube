@@ -50,7 +50,7 @@ def check_ranges(base, files):
 
 
 def main():
-    helper = os.getenv("GPUTUBE_SABR_HELPER", "tools/sabr-probe/target/debug/sabr-probe")
+    helper = os.getenv("GPUTUBE_SABR_HELPER", "target/debug/sabr-probe")
     with tempfile.TemporaryDirectory() as root:
         files = fixture(Path(root))
         with subprocess.Popen([helper, "--fixture", *files], stdin=subprocess.PIPE,

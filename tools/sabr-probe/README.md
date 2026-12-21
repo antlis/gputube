@@ -7,8 +7,8 @@ It does not load the app's account or network configuration. Only use it where
 direct access is intended. It prints timing and format information for one piece
 per track. An index signature alone does not establish a seekable timeline.
 
-The separate Cargo project isolates the upstream QuickJS dependency from the
-app and keeps the default build unchanged. The manifest pins the MIT-licensed
+A separate workspace binary isolates the upstream QuickJS dependency from the
+app. The helper starts only when needed. The manifest pins the MIT-licensed
 [innertube-rs](https://github.com/moderntube/innertube-rs) dependency. Its
 transitive dependencies and source revisions are recorded in Cargo.lock.
 
@@ -38,13 +38,12 @@ offset or length aborts the session so the app can retry with direct playback.
 
 ## Experimental app integration
 
-1. Build the helper as above and build the app with
-   `rtk cargo build --locked --features native-sabr` in the project environment.
-2. Quit the running app and launch `./run`. It discovers the newest local
-   debug or release helper. With another launcher, set `GPUTUBE_SABR_HELPER`
+1. Build both binaries with `rtk cargo build --locked` from the repository root.
+2. Quit the running app and launch `./run`. The app uses the helper beside its
+   own executable. To override that path, set `GPUTUBE_SABR_HELPER`
    to the absolute path of a trusted sabr-probe executable. This variable
    also enables the experiment until you explicitly pick a source.
-3. Select mpv, then Settings → Player → mpv source → Native SABR (experimental).
+3. Open Settings → Player → mpv source → Native SABR (experimental).
    Choose Direct to switch back. Play a public VOD while logged out on a
    Direct network connection.
    The helper runs in a separate process. Its network client does not share

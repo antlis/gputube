@@ -359,22 +359,18 @@ impl GpuTube {
             self.stall_retried = None;
             self.end_retried = None;
         }
-        #[cfg(feature = "native-sabr")]
-        {
-            self.player.native = None;
-            if self.try_native(&video, paused) {
-                self.current = Some(video);
-                self.casting = None;
-                self.state = None;
-                self.loading = true;
-                self.load_started = Instant::now();
-                return;
-            }
+        self.player.native = None;
+        if self.try_native(&video, paused) {
+            self.current = Some(video);
+            self.casting = None;
+            self.state = None;
+            self.loading = true;
+            self.load_started = Instant::now();
+            return;
         }
         self.dispatch(video, paused);
     }
 
-    #[cfg(feature = "native-sabr")]
     fn try_native(&mut self, video: &Video, paused: bool) -> bool {
         if !crate::backend::native_sabr::enabled(&self.settings)
             || video.live || self.cfg.has_auth() || !proxy::is_direct() || self.media_path(video) != video.url()
@@ -393,7 +389,6 @@ impl GpuTube {
         true
     }
 
-    #[cfg(feature = "native-sabr")]
     pub(super) fn poll_native(&mut self, state: Option<&mut player::State>) -> bool {
         use crate::backend::native_sabr::Action;
         let Some(session) = self.player.native.as_mut() else { return false };
@@ -475,7 +470,6 @@ impl GpuTube {
         self.notice = None;
         // Windows has no console: a player that did not take the video has to say so on screen.
         let url = self.media_path(&video);
-        #[cfg(feature = "native-sabr")]
         let url = self.player.native.as_ref().and_then(|session| session.source.clone()).unwrap_or(url);
         let req = player::PlayRequest {
             url: &url,
@@ -811,7 +805,6 @@ impl GpuTube {
             if let Some(st) = self.state.as_mut() {
                 st.paused = !st.paused;
                 // The helper may exit before the next mpv poll confirms this command.
-                #[cfg(feature = "native-sabr")]
                 if let Some(session) = self.player.native.as_mut() {
                     session.paused = st.paused;
                 }
@@ -826,7 +819,6 @@ impl GpuTube {
             None if self.casting.is_none() => {
                 // Show where it is going while mpv fetches the new range.
                 self.seek_target = Some(((self.state.as_ref().map_or(0., |s| s.position) + secs).max(0.), Instant::now()));
-                #[cfg(feature = "native-sabr")]
                 if let (Some(session), Some((target, _))) = (&self.player.native, self.seek_target) {
                     session.update(target, self.settings.speed);
                 }
@@ -846,7 +838,6 @@ impl GpuTube {
             cx.notify();
         } else if self.casting.is_none() {
             self.seek_target = Some((secs.max(0.), Instant::now()));
-            #[cfg(feature = "native-sabr")]
             if let Some(session) = &self.player.native {
                 session.update(secs.max(0.), self.settings.speed);
             }

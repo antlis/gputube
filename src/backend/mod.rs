@@ -13,7 +13,6 @@ pub(crate) mod links;
 pub(crate) mod oauth;
 pub(crate) mod media_preload;
 pub(crate) mod mpv;
-#[cfg(feature = "native-sabr")]
 pub(crate) mod native_sabr;
 pub(crate) mod player;
 pub(crate) mod prefetch;
