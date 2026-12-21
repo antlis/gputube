@@ -189,15 +189,17 @@ impl GpuTube {
                             _ => d.text_color(themed(TEXT)).child(self.picker_filter.clone()),
                         }),
                     )
-                    .when(picker == Picker::Chapters && !self.picker_filter.is_empty(), |d| {
+                    .when(!self.picker_filter.is_empty(), |d| {
                         d.child(
-                            icon_button("clear-chapter-filter", "close", "Clear filter", true)
+                            icon_button("clear-picker-filter", "close", "Clear filter", true)
                                 .flex_none()
                                 .mr_0()
                                 .p(px(2.))
                                 .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
                                     this.picker_filter.clear();
-                                    this.chapter_shown = None;
+                                    if this.picker == Some(Picker::Chapters) {
+                                        this.chapter_shown = None;
+                                    }
                                     window.focus(&this.picker_focus);
                                     cx.notify();
                                 }),

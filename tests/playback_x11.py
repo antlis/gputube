@@ -133,10 +133,24 @@ def exercise_chapters(env, cli, visible):
     click(830, 178)  # First filtered row, originally the third chapter
     wait(lambda: "position: 1:00" in cli("status"))
     wait(visible)
+    def playlist_row():
+        # The local fixture has a single playlist. Look for its title in row one.
+        pixels = sp.check_output(["import", "-window", "root", "-crop", "120x34+732+156",
+                                  "-depth", "8", "gray:-"], env=env, timeout=4)
+        return pixels if max(pixels) - min(pixels) > 50 else None
+
     # Both pickers reserve the top row for the heading and close button.
     for x in (1018, 828):
         click(x, 575)
         wait(lambda: not visible())
+        if x == 828:
+            original = wait(playlist_row)
+            for query in ("missing", "unknown"):
+                send("type", query)
+                wait(lambda: playlist_row() != original)
+                click(1244, 123)
+                wait(lambda: playlist_row() == original)
+                assert not visible(), "clearing the playlist filter closed the picker"
         click(1247, 45)
         wait(visible)
     # Narrow the player until the Chapters action must wrap. Click the icon
