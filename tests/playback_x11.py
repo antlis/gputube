@@ -106,6 +106,11 @@ def exercise_chapters(env, cli, visible):
     wait(lambda: "state: paused" in cli("status"))
     open_panel()
     wait(lambda: thumbnail_colors() == [(False, False, True), (False, True, False), (True, False, False)])
+    # The long second title should wrap within its row at this panel width.
+    pixels = sp.check_output(["import", "-window", "root", "-crop", "420x54+826+202",
+                              "-depth", "8", "gray:-"], env=env, timeout=4)
+    ink = [y for y in range(54) if max(pixels[y*420:(y+1)*420]) - min(pixels[y*420:(y+1)*420]) > 50]
+    assert ink and ink[-1] - ink[0] > 20, "expected two lines of chapter text"
     send("type", "missing")
     send("key", "Return", "Escape")
     wait(visible)
@@ -215,7 +220,7 @@ def exercise(root, stack):
     info = json.loads(answer.read_text())
     if CHAPTERS:
         info["chapters"] = [dict(start_time=t, end_time=t + 30, title=name)
-                            for t, name in [(0, "Introduction"), (30, "Middle"), (60, "Finale")]]
+                            for t, name in [(0, "Introduction"), (30, "Middle — Асинхронность в Python, asyncio, Event Loop и корутины в рабочих проектах"), (60, "Finale")]]
     parts = [("first", 60), ("second", 30)] if CHAPTERS else [("missing", 45), ("second", 45)]
     info["formats"] = [dict(format_id="sb0", width=160, height=90, columns=1, rows=2 if CHAPTERS else 1,
                             fragments=[dict(url=f"http://127.0.0.1:{previews.server_port}/{part}",

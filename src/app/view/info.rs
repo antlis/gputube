@@ -321,6 +321,8 @@ impl GpuTube {
             self.chapters_scroll.scroll_to_item(current.unwrap_or(0), ScrollStrategy::Center);
         }
         let storyboard = self.storyboard(cx);
+        // Reserve only the timestamp width needed by this video, keeping all titles aligned.
+        let time_width = if chapters.last().is_some_and(|(start, _)| *start >= 3600.) { 64. } else { 42. };
         uniform_list(
             "chapters",
             matches.len(),
@@ -334,7 +336,7 @@ impl GpuTube {
                         div()
                             .id(i)
                             .w_full()
-                            .h(px(if storyboard.is_some() { 66. } else { 40. }))
+                            .h(px(if storyboard.is_some() { 66. } else { 48. }))
                             .px_3()
                             .flex()
                             .items_center()
@@ -345,7 +347,7 @@ impl GpuTube {
                             .when_some(storyboard.as_ref(), |d, sb| d.child(this.chapter_preview(sb, start, cx)))
                             .child(
                                 div()
-                                    .w(px(64.))
+                                    .w(px(time_width))
                                     .flex_none()
                                     .text_xs()
                                     .text_color(if is_current { themed(ACCENT) } else { themed(MUTED) })
@@ -355,11 +357,13 @@ impl GpuTube {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .truncate()
+                                    .line_clamp(2)
                                     .text_sm()
+                                    .line_height(relative(1.25))
                                     .text_color(if is_current { themed(TEXT) } else { themed(MUTED) })
-                                    .child(title),
+                                    .child(title.clone()),
                             )
+                            .tooltip(tip(title))
                             .on_click_hinted(&this.hint_reg(), cx, move |this, _, _, cx| {
                                 if picker { this.pick_chapter(start, cx); } else { this.seek_to(start, cx); }
                             })
