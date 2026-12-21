@@ -4,7 +4,7 @@ use super::player::State;
 use crate::platform::process;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::mpsc::{self, SyncSender};
 use std::time::{Duration, Instant};
 
 pub(crate) enum Action {
@@ -16,7 +16,7 @@ pub(crate) enum Action {
 
 pub(crate) struct Session {
     child: Child,
-    ready: Receiver<String>,
+    ready: async_channel::Receiver<String>,
     updates: SyncSender<(i64, f32)>,
     pub id: String,
     pub paused: bool,
@@ -40,7 +40,13 @@ fn edl(base: &str) -> Option<String> {
 }
 
 impl Session {
-    pub fn spawn(id: &str, height: u32, position: f64, paused: bool) -> Option<Self> {
+    pub fn spawn(
+        id: &str,
+        height: u32,
+        position: f64,
+        paused: bool,
+        wake: async_channel::Sender<()>,
+    ) -> Option<Self> {
         let path = std::path::PathBuf::from(std::env::var_os("GPUTUBE_SABR_HELPER")?);
         if !path.is_absolute()
             || height == 0
@@ -53,7 +59,7 @@ impl Session {
         }
         let mut cmd = Command::new(path);
         cmd.arg("--serve").arg(id).arg(height.to_string());
-        Self::launch(cmd, id, height, position, paused)
+        Self::launch(cmd, id, height, position, paused, wake)
     }
 
     fn launch(
@@ -62,6 +68,7 @@ impl Session {
         height: u32,
         position: f64,
         paused: bool,
+        wake: async_channel::Sender<()>,
     ) -> Option<Self> {
         process::die_with_parent(&mut cmd);
         process::no_window(&mut cmd);
@@ -73,7 +80,7 @@ impl Session {
             .ok()?;
         let mut stdin = child.stdin.take()?;
         let stdout = child.stdout.take()?;
-        let (tx, ready) = mpsc::channel();
+        let (tx, ready) = async_channel::bounded(1);
         let (updates, rx) = mpsc::sync_channel::<(i64, f32)>(1);
         std::thread::spawn(move || {
             let mut line = String::new();
@@ -83,8 +90,10 @@ impl Session {
                 && line.ends_with('\n')
                 && let Some(url) = edl(line.trim_end())
             {
-                let _ = tx.send(url);
+                let _ = tx.try_send(url);
             }
+            drop(tx);
+            let _ = wake.try_send(());
         });
         std::thread::spawn(move || {
             while let Ok((ms, speed)) = rx.recv() {
@@ -108,6 +117,10 @@ impl Session {
         })
     }
 
+    pub fn bootstrap_complete(&self) -> bool {
+        self.source.is_none() && self.ready.is_closed()
+    }
+
     pub fn update(&self, position: f64, speed: f32) {
         let _ = self.updates.try_send(((position * 1000.) as i64, speed));
     }
@@ -124,7 +137,9 @@ impl Session {
                     self.update(self.position, speed);
                     Action::Load
                 }
-                Err(TryRecvError::Empty) if self.since.elapsed() < Duration::from_secs(8) => {
+                Err(async_channel::TryRecvError::Empty)
+                    if self.since.elapsed() < Duration::from_secs(8) =>
+                {
                     Action::Waiting
                 }
                 _ => Action::Fallback,
@@ -185,12 +200,16 @@ mod tests {
             "-c",
             "echo http://127.0.0.1:1234/0123456789abcdef0123456789abcdef; cat >/dev/null",
         ]);
-        let mut session = Session::launch(cmd, "video", 720, 5., false).unwrap();
+        let (wake, events) = async_channel::bounded(1);
+        let mut session = Session::launch(cmd, "video", 720, 5., false, wake).unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
-        while matches!(session.poll(None, "watch", 1.), Action::Waiting) {
+        while events.try_recv().is_err() {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(5));
         }
+        assert!(session.bootstrap_complete());
+        assert!(matches!(session.poll(None, "watch", 1.), Action::Load));
+        assert!(!session.bootstrap_complete());
         let mut state = State {
             path: "previous".into(),
             position: 77.,
@@ -220,7 +239,8 @@ mod tests {
     fn dead_helper_returns_to_direct_playback() {
         let mut cmd = Command::new("sh");
         cmd.args(["-c", "exit 1"]);
-        let mut session = Session::launch(cmd, "test", 720, 12., true).unwrap();
+        let mut session =
+            Session::launch(cmd, "test", 720, 12., true, async_channel::bounded(1).0).unwrap();
         session.child.wait().unwrap();
         assert!(matches!(session.poll(None, "url", 1.), Action::Fallback));
         assert_eq!((session.position, session.paused), (12., true));

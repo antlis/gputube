@@ -393,7 +393,7 @@ impl GpuTube {
         let (audio, height) = player::quality_plan(pick, &self.settings);
         if audio { return false; }
         let start = self.link_start.unwrap_or_else(|| self.history.position(&video.id));
-        let Some(session) = crate::backend::native_sabr::Session::spawn(&video.id, height, start, paused) else { return false };
+        let Some(session) = crate::backend::native_sabr::Session::spawn(&video.id, height, start, paused, self.wake_poll.clone()) else { return false };
         self.player.stop();
         self.player.native = Some(session);
         true
