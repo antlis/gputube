@@ -763,7 +763,12 @@ mod tests {
         assert!(invalidate_visitor(&path, &answer).is_none());
         let direct = json!({"gputube_deferred_chapters":true,"http_headers":{"User-Agent":VISION_UA}});
         std::fs::write(&answer, direct.to_string()).unwrap();
-        invalidate_visitor(&path, &answer).unwrap();
+        // A parallel fork can briefly inherit the previous lock descriptor.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while invalidate_visitor(&path, &answer).is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(cache.get(&path, None, || Some("fresh".into())).as_deref(), Some("fresh"));
         std::fs::File::options().write(true).open(&answer).unwrap().set_modified(UNIX_EPOCH).unwrap();
         assert!(invalidate_visitor(&path, &answer).is_none());
