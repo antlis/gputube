@@ -9,6 +9,7 @@ Start with the [README](../README.md) for what the app is and how to install it.
 - [integrations.md](integrations.md): command line, media keys (MPRIS), cast targets
 - [roadmap.md](roadmap.md): what is not done yet, ranked, with the details of each item
 - [Playback performance plan](playback-performance.md) covers mpv startup, seeking and native SABR
+- [Local libmpv benchmarks](research/playback-benchmarks.md) compares startup and seeks
 - [design-notes.md](design-notes.md): why it is built the way it is
 - [opencode-review.md](opencode-review.md): setting up the automated OpenCode Go PR review workflow
 - [../ARCHITECTURE.md](../ARCHITECTURE.md): the map of the code
