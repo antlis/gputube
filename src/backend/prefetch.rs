@@ -107,6 +107,22 @@ pub(super) fn fresh_answer(id: &str, format: &str) -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }
 
+/// A pasted link needs both metadata and playable streams. Resolve once where
+/// possible and publish the exact answer mpv's hook will request.
+pub(crate) fn resolve_link(id: &str, format: &str) -> Option<yt::Video> {
+    let path = file(id, format);
+    let turn = wait_turn(&path, JOIN_BUDGET);
+    if fresh(&path) && let Ok(json) = std::fs::read(&path)
+        && let Some(video) = yt::resolved_video(id, &json) {
+        return Some(video);
+    }
+    let _turn = turn?;
+    let json = super::stream::resolve(id, format)?;
+    let video = yt::resolved_video(id, &json)?;
+    keep(&path, &json);
+    Some(video)
+}
+
 fn remaining(path: &Path) -> Option<Duration> {
     let age = SystemTime::now().duration_since(path.metadata().ok()?.modified().ok()?).ok()?;
     TTL.checked_sub(age).filter(|left| !left.is_zero())

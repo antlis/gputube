@@ -449,14 +449,28 @@ impl GpuTube {
         cx.notify();
     }
 
-    /// Play a video link: yt-dlp looks the video up, then it plays like a picked one.
+    /// Play a video link. A late metadata result must not replace a newer selection.
     pub(crate) fn open_video_link(&mut self, link: yt::VideoLink, cx: &mut Context<Self>) {
         self.notice = Some("Opening the link…".into());
         let (cfg, id) = (self.cfg.clone(), link.id.clone());
-        let task = blocking::unblock(move || { yt::video(&cfg, &id) });
+        let attempt = self.load_attempt;
+        let generation = self.generations.entry("open-link").or_default();
+        *generation += 1;
+        let generation = *generation;
+        let format = (self.player.kind() == BackendKind::Mpv)
+            .then(|| player::format_at(&self.settings, self.settings.quality_override.get(&id).copied()));
+        let task = blocking::unblock(move || {
+            if let Some(video) = format.and_then(|format| prefetch::resolve_link(&id, &format)) {
+                return Ok(video);
+            }
+            yt::video(&cfg, &id)
+        });
         cx.spawn(async move |this, cx| {
             let res = task.await;
             this.update(cx, |this, cx| {
+                if this.load_attempt != attempt || this.generations.get("open-link") != Some(&generation) {
+                    return;
+                }
                 match res {
                     Ok(video) => {
                         this.notice = None;

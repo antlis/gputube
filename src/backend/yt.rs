@@ -441,6 +441,15 @@ pub fn short_error(stderr: &str) -> String {
     line.split(". ").next().unwrap_or(line).to_string()
 }
 
+pub(super) fn resolved_video(id: &str, json: &[u8]) -> Option<Video> {
+    let entry: Entry = serde_json::from_slice(json).ok()?;
+    if entry.id.as_deref() != Some(id) || entry.live_status.as_deref() != Some("not_live")
+        || entry.is_live == Some(true) || entry.title.as_deref().is_none_or(str::is_empty) {
+        return None;
+    }
+    to_video(entry)
+}
+
 fn to_video(e: Entry) -> Option<Video> {
     let id = e.id?;
     // Shorts/channels/playlists also show up in feeds; keep plain 11-char video ids.
@@ -1323,6 +1332,21 @@ pub fn download(_cfg: &Config, url: &str, format: &str, dir: &std::path::Path, m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_metadata_requires_a_matching_finished_video() {
+        let id = "jNQXAC9IVRw";
+        let mut answer = serde_json::json!({"id": id, "title": "Sample", "channel": "Creator",
+            "view_count": 123, "duration": 12.5, "live_status": "not_live"});
+        let parse = |v: &serde_json::Value| resolved_video(id, v.to_string().as_bytes());
+        let video = parse(&answer).unwrap();
+        assert_eq!(video.channel.as_deref(), Some("Creator"));
+        assert_eq!(video.views, Some(123));
+        assert_eq!(video.duration, Some(12.5));
+        assert!(resolved_video("anotherlink", answer.to_string().as_bytes()).is_none());
+        answer["is_live"] = true.into();
+        assert!(parse(&answer).is_none());
+    }
 
     fn video(short: bool, duration: f64) -> Video {
         Video {

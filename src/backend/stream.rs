@@ -646,6 +646,9 @@ fn build(video_id: &str, resp: &Value, c: Choice, ua: &str, audio_pick: Option<&
     let mut out = json!({
         "id": video_id,
         "title": title,
+        "channel": details["author"].as_str(),
+        "channel_url": details["channelId"].as_str().map(|id| format!("{ORIGIN}/channel/{id}")),
+        "view_count": details["viewCount"].as_str().and_then(|n| n.parse::<u64>().ok()),
         "duration": duration,
         "live_status": "not_live",
         "is_live": false,

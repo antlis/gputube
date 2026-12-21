@@ -481,6 +481,7 @@ impl GpuTube {
     pub(crate) fn reload_auth(&mut self, cx: &mut Context<Self>) {
         self.data_generation.fetch_add(1, Ordering::Relaxed);
         prefetch::login_changed();
+        *self.generations.entry("open-link").or_default() += 1;
         self.last_chapters = None;
         self.cfg = Arc::new(Config::load());
         self.account = None;
