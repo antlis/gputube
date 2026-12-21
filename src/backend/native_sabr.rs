@@ -162,6 +162,11 @@ impl Session {
             };
         };
         if let Some(s) = state.filter(|s| &s.path == source) {
+            // mpv can invent a chapter for each EDL stream, using the local
+            // transport URL as its title. These also suppress the chapter fetch.
+            if let Some((video, audio)) = source.strip_prefix("edl://").and_then(|s| s.split_once(";!new_stream;")) {
+                s.chapters.retain(|(_, title)| title != video && title != audio);
+            }
             s.path = canonical.into();
             if s.error.is_some()
                 || s.height.is_some_and(|h| h > self.height)
@@ -238,12 +243,15 @@ mod tests {
         ));
         assert_eq!(session.position, 5.);
         state.path = session.source.clone().unwrap();
+        let base = "http://127.0.0.1:1234/0123456789abcdef0123456789abcdef";
+        state.chapters = vec![(0., format!("{base}/v")), (0., format!("{base}/a")), (0., "Intro".into())];
         state.paused = true;
         assert!(matches!(
             session.poll(Some(&mut state), "watch", 1.),
             Action::Playing
         ));
         assert_eq!(state.path, "watch");
+        assert_eq!(state.chapters, vec![(0., "Intro".to_string())]);
         session.child.kill().unwrap();
         session.child.wait().unwrap();
         assert!(matches!(session.poll(None, "watch", 1.), Action::Fallback));
