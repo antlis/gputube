@@ -322,8 +322,8 @@ impl GpuTube {
 
     /// Where video `ix` sits in `history_rows`: its day's heading comes before it.
     pub(crate) fn history_row_index(&self, ix: usize) -> usize {
-        let (_, videos) = self.history_items();
-        history_rows(&self.visible(&videos))
+        let videos: Vec<_> = self.history_videos().cloned().collect();
+        history_rows(&videos)
             .iter()
             .position(|row| matches!(row, HistoryRow::Video(i) if *i == ix))
             .unwrap_or(0)
@@ -591,7 +591,7 @@ impl GpuTube {
     }
 
     pub(crate) fn video_matches(&self, v: &Video) -> bool {
-        self.filter_match(&format!("{} {}", v.title, v.channel.as_deref().unwrap_or_default()))
+        self.list_filter.trim().is_empty() || self.filter_match(&format!("{} {}", v.title, v.channel.as_deref().unwrap_or_default()))
     }
 
     /// Ctrl+F: focus the filter, where the current list has one.
@@ -747,15 +747,16 @@ impl GpuTube {
     }
 
     /// The streams that are live now across all subscriptions (in the active group and not
-    /// muted); `filtered`: also by the text in the list filter.
-    pub(crate) fn live_videos(&self, filtered: bool) -> Vec<Video> {
-        self.live
-            .items()
-            .iter()
-            .filter(|v| v.live && self.in_active_group(v) && !self.is_muted(v))
-            .filter(|v| !filtered || self.video_matches(v))
+    /// muted), narrowed by the text in the list filter.
+    pub(crate) fn live_videos(&self) -> Vec<Video> {
+        self.live_streams()
+            .filter(|v| self.video_matches(v))
             .cloned()
             .collect()
+    }
+
+    pub(crate) fn live_streams(&self) -> impl Iterator<Item = &Video> {
+        self.live.items().iter().filter(|v| v.live && self.in_active_group(v) && !self.is_muted(v))
     }
 
     /// Ask each subscribed channel's Live tab for its current streams.
@@ -788,45 +789,64 @@ impl GpuTube {
         );
     }
 
-    /// The left column's list in display order (same order the views render).
-    pub(crate) fn left_items(&self) -> Vec<Item> {
-        let videos = |list: Vec<Video>| -> Vec<Item> {
-            let list: Arc<[Video]> = self.visible(&list).into();
-            list.iter().map(|v| Item::Video(v.clone(), list.clone())).collect()
-        };
-        match self.tab {
-            Tab::Settings => Vec::new(),
-            Tab::Search => videos(self.wanted(self.search.items().to_vec())),
-            Tab::Downloads => videos(self.library_videos()),
-            Tab::History => {
-                let (partial, all) = self.history_items();
-                let mut items = videos(partial);
-                items.extend(videos(all));
-                items
+    /// Share the visible row order with Vim and prefetch. A group list has no
+    /// videos to prefetch. Building the playback queue can wait until activation.
+    pub(crate) fn left_videos(&self) -> Option<Box<dyn Iterator<Item = &Video> + '_>> {
+        let tab = self.tab;
+        let rows: Box<dyn Iterator<Item = &Video> + '_> = match tab {
+            Tab::Settings => return Some(Box::new(std::iter::empty())),
+            Tab::Search => Box::new(self.search.items().iter()),
+            Tab::Downloads => Box::new(self.library.iter().map(|s| &s.video).filter(|v| self.video_matches(v))),
+            Tab::History => return Some(Box::new(self.continuing().chain(self.history_videos()))),
+            _ => {
+                let browser = self.browser_ref(tab);
+                if browser.open.is_some() {
+                    let feed = browser.open.as_ref().is_some_and(|g| g.id == FEED_ID);
+                    Box::new(browser.videos.items().iter()
+                        .filter(move |v| !feed || (self.in_active_group(v) && !self.is_muted(v)))
+                        .filter(|v| self.video_matches(v)))
+                } else if !self.cfg.has_auth() && !self.local_data() {
+                    Box::new(self.anon.items().iter())
+                } else if tab == Tab::Subscriptions && self.subs_live {
+                    Box::new(self.live_streams().filter(|v| self.video_matches(v)))
+                } else {
+                    return None;
+                }
             }
-            tab => match &self.browser_ref(tab).open {
-                Some(_) if tab == Tab::Playlists => videos(self.browser_videos(tab)),
-                Some(_) => videos(self.wanted(self.browser_videos(tab))),
-                // Logged out: the anonymous home list.
-                None if !self.cfg.has_auth() && !self.local_data() => videos(self.wanted(self.anon.items().to_vec())),
-                None if tab == Tab::Subscriptions && self.subs_live => videos(self.wanted(self.live_videos(true))),
-                None => self.group_items(tab, &self.unseen_counts()).into_iter().map(Item::Group).collect(),
-            },
+        };
+        let own = tab == Tab::Downloads || (tab == Tab::Playlists && self.playlists.open.is_some());
+        let words = if own { Vec::new() } else { self.hide_words() };
+        Some(Box::new(rows.filter(move |v| (self.settings.shorts || !v.short)
+            && (words.is_empty() || !says_any(&v.title, &words)))))
+    }
+
+    pub(crate) fn left_count(&self) -> usize {
+        match self.left_videos() {
+            Some(rows) => rows.count(),
+            None => self.group_items(self.tab, &self.unseen_counts()).len(),
         }
+    }
+
+    pub(crate) fn left_item(&self, mut index: usize) -> Option<Item> {
+        let queue: Arc<[Video]> = if self.tab == Tab::History {
+            let count = self.continuing().count();
+            if index < count {
+                self.continuing().cloned().collect()
+            } else {
+                index -= count;
+                self.history_videos().cloned().collect()
+            }
+        } else if let Some(rows) = self.left_videos() {
+            rows.cloned().collect()
+        } else {
+            return self.group_items(self.tab, &self.unseen_counts()).into_iter().nth(index).map(Item::Group);
+        };
+        Some(Item::Video(queue.get(index)?.clone(), queue))
     }
 
     /// Settings → Hide videos with words, lower-cased.
     pub(crate) fn hide_words(&self) -> Vec<String> {
         self.settings.hide_words.split(',').map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).collect()
-    }
-
-    /// `videos` without the ones whose title says a hidden word.
-    pub(crate) fn wanted(&self, videos: Vec<Video>) -> Vec<Video> {
-        let words = self.hide_words();
-        if words.is_empty() {
-            return videos;
-        }
-        videos.into_iter().filter(|v| !says_any(&v.title, &words)).collect()
     }
 
     /// Videos as lists show them (Shorts hidden when turned off).
@@ -839,42 +859,42 @@ impl GpuTube {
         self.settings.shorts && self.history_view == ChannelView::Shorts
     }
 
-    /// History tab: Continue watching (started, not finished), then local or YouTube history.
-    pub(crate) fn history_items(&self) -> (Vec<Video>, Vec<Video>) {
-        let all: Vec<Video> = if self.history_local() {
-            self.history.items.iter().map(|w| w.video.clone()).collect()
-        } else {
-            self.yt_history.items().to_vec()
-        };
+    pub(crate) fn continuing(&self) -> impl Iterator<Item = &Video> {
         let shorts = self.history_shorts();
-        let all: Vec<Video> = all.into_iter().filter(|v| self.video_matches(v) && v.short == shorts).collect();
-        let partial = self
-            .history
-            .items
-            .iter()
-            .filter(|w| w.position > 30. && !w.finished && self.video_matches(&w.video) && w.video.short == shorts)
+        self.history.items.iter()
+            .filter(move |w| w.position > 30. && !w.finished && w.video.short == shorts && self.video_matches(&w.video))
             .take(50)
-            .map(|w| w.video.clone())
-            .collect();
-        (partial, all)
+            .map(|w| &w.video)
+    }
+
+    pub(crate) fn history_videos(&self) -> impl Iterator<Item = &Video> {
+        let shorts = self.history_shorts();
+        let local = self.history_local();
+        let history = if local { &self.history.items[..] } else { &[] };
+        let remote = if local { &[][..] } else { self.yt_history.items() };
+        history.iter().map(|w| &w.video).chain(remote.iter())
+            .filter(move |v| v.short == shorts && self.video_matches(v))
     }
 
     /// A browser tab's groups in display order. Subscriptions: New uploads first, then channels
     /// with new videos, then the rest (each part A–Z).
     pub(crate) fn group_items(&self, tab: Tab, counts: &HashMap<String, usize>) -> Vec<Group> {
-        let mut g: Vec<Group> = self.browser_ref(tab).groups.items().to_vec();
-        let filtering = !self.list_filter.trim().is_empty();
-        g.retain(|c| self.filter_match(&c.title));
-        if !self.local_data() {
-            if let (Tab::Playlists, Some(owner)) = (tab, self.playlist_owner) {
-                g.retain(|c| (c.privacy.is_some() || matches!(c.id.as_str(), "WL" | "LL")) == (owner == Owner::Mine));
+        let query = self.list_filter.trim().to_lowercase();
+        let filtering = !query.is_empty();
+        let members = (tab == Tab::Subscriptions).then(|| self.active_group()).flatten()
+            .map(|group| group.channels.iter().collect::<HashSet<_>>());
+        let mut g: Vec<Group> = self.browser_ref(tab).groups.items().iter().filter(|c| {
+            if let (false, Tab::Playlists, Some(owner)) = (self.local_data(), tab, self.playlist_owner) {
+                if (c.privacy.is_some() || matches!(c.id.as_str(), "WL" | "LL")) != (owner == Owner::Mine) {
+                    return false;
+                }
             }
-        }
+            members.as_ref().is_none_or(|ids| ids.contains(&c.id)) && (!filtering || c.title.to_lowercase().contains(&query))
+        }).cloned().collect();
         if tab == Tab::Subscriptions {
-            if let Some(group) = self.active_group() {
-                g.retain(|c| group.channels.contains(&c.id));
+            if !counts.is_empty() {
+                g.sort_by_cached_key(|g| !counts.contains_key(&g.id));
             }
-            g.sort_by_key(|g| !counts.contains_key(&g.id));
             if !filtering && !self.local_data() {
                 g.insert(0, Group { id: FEED_ID.into(), title: "New uploads".into(), url: ":ytsubs".into(), thumb: None, subscribers: None, privacy: None });
             }

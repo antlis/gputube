@@ -213,7 +213,6 @@ impl GpuTube {
             return true;
         }
         let active = self.state.is_some() || self.casting.is_some();
-        let len = self.left_items().len();
         let page = 10;
         // Prefix chords (g, y, C-w) are structural; their second key is configurable.
         let chord_action = if pending_g {
@@ -277,15 +276,15 @@ impl GpuTube {
             "copy_link_time" => self.copy_link_at_time(cx),
             "open_browser" => self.open_in_browser(cx),
             "watch_later" => self.watch_later(cx),
-            "move_down" => self.vim_move(1, len, window),
-            "move_up" => self.vim_move(-1, len, window),
-            "page_down" => self.vim_move(page, len, window),
-            "page_up" => self.vim_move(-page, len, window),
+            "move_down" => self.vim_move(1, window),
+            "move_up" => self.vim_move(-1, window),
+            "page_down" => self.vim_move(page, window),
+            "page_up" => self.vim_move(-page, window),
             "filter" => {
                 self.focus_filter(window);
             }
-            "go_first" => self.vim_move(isize::MIN, len, window),
-            "go_last" => self.vim_move(isize::MAX, len, window),
+            "go_first" => self.vim_move(isize::MIN, window),
+            "go_last" => self.vim_move(isize::MAX, window),
             "open" | "open_alt" => self.vim_activate(cx),
             "back" => {
                 if self.saving {
@@ -299,7 +298,8 @@ impl GpuTube {
             "tab_prev" => self.vim_tab(-1, cx),
             "tab_next" => self.vim_tab(1, cx),
             "enqueue" => {
-                if let Some(Item::Video(v, _)) = self.left_items().get(self.vim_cursor).cloned() {
+                let selected = self.left_videos().and_then(|mut rows| rows.nth(self.vim_cursor).cloned());
+                if let Some(v) = selected {
                     self.enqueue(v, cx);
                 }
             }
@@ -433,7 +433,8 @@ impl GpuTube {
     }
 
     /// Move the selection, scrolling only when it would leave the visible rows.
-    pub(crate) fn vim_move(&mut self, by: isize, len: usize, window: &Window) {
+    pub(crate) fn vim_move(&mut self, by: isize, window: &Window) {
+        let len = self.left_count();
         if len == 0 {
             return;
         }
@@ -441,7 +442,7 @@ impl GpuTube {
         self.vim_cursor = cursor;
         // History shows Continue watching rows above its scrolling list.
         let (offset, row_h) = match self.tab {
-            Tab::History => (self.history_items().0.len(), ROW_H),
+            Tab::History => (self.continuing().count(), ROW_H),
             Tab::Subscriptions | Tab::Playlists if self.browser_ref(self.tab).open.is_none() && !(self.tab == Tab::Subscriptions && self.subs_live) => (0, 44.),
             _ => (0, ROW_H),
         };
@@ -468,7 +469,7 @@ impl GpuTube {
     }
 
     pub(crate) fn vim_activate(&mut self, cx: &mut Context<Self>) {
-        match self.left_items().get(self.vim_cursor).cloned() {
+        match self.left_item(self.vim_cursor) {
             Some(Item::Group(g)) => self.open_group(self.tab, g, cx),
             Some(Item::Video(v, queue)) => self.play(v, Some(queue), cx),
             None => {}

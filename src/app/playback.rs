@@ -321,7 +321,9 @@ impl GpuTube {
         }
         let mut ids: Vec<String> = self.up_next.first().map(|v| v.id.clone()).into_iter().collect();
         // Leave a worker slot free for a hovered/next row to start at once.
-        ids.extend(self.left_items().into_iter().filter_map(|i| if let Item::Video(v, _) = i { Some(v.id) } else { None }).take(2));
+        if let Some(rows) = self.left_videos() {
+            ids.extend(rows.take(2).map(|v| v.id.clone()));
+        }
         for id in ids {
             self.prefetch_with(&id, 3, cx);
         }
@@ -334,8 +336,8 @@ impl GpuTube {
             cx.background_executor().timer(Duration::from_millis(150)).await;
             this.update(cx, |this, cx| {
                 if this.vim_cursor == cursor && this.settings.vim {
-                    if let Some(Item::Video(v, _)) = this.left_items().get(cursor) {
-                        let id = v.id.clone();
+                    let id = this.left_videos().and_then(|mut rows| rows.nth(cursor).map(|v| v.id.clone()));
+                    if let Some(id) = id {
                         this.prefetch_with(&id, 1, cx);
                     }
                 }

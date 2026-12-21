@@ -476,7 +476,7 @@ impl Render for GpuTube {
             self.vim_list = key;
             self.list_filter.clear();
             let history_row = (self.tab == Tab::History)
-                .then(|| self.vim_cursor.checked_sub(self.history_items().0.len()))
+                .then(|| self.vim_cursor.checked_sub(self.continuing().count()))
                 .flatten()
                 .map(|ix| self.history_row_index(ix));
             match history_row {

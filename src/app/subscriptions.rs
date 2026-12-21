@@ -105,6 +105,7 @@ pub(crate) fn local_channel_group(v: &Video, st: Option<&VideoStatus>) -> Option
 /// Whether `title` says one of `words` (lower-case) as a word of its own: "art" hides "Art
 /// school" but not "start".
 pub(crate) fn says_any(title: &str, words: &[String]) -> bool {
+    if words.is_empty() { return false; }
     let title = title.to_lowercase();
     let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
     words.iter().any(|w| {
@@ -272,6 +273,7 @@ impl GpuTube {
     /// Per channel id, feed videos you haven't seen in its list or played; total under FEED_ID.
     /// One pass over the feed, so it's cheap enough to compute on every render.
     pub(crate) fn unseen_counts(&self) -> HashMap<String, usize> {
+        if self.feed.items().is_empty() { return HashMap::new(); }
         let played: HashSet<&str> = self.history.items.iter().map(|w| w.video.id.as_str()).collect();
         let words = self.hide_words();
         let mut counts = HashMap::new();
@@ -360,8 +362,8 @@ impl GpuTube {
 
     /// Group size as the list shows it: members that are still subscriptions and match the filter.
     /// A group can hold channels you later unfollow, and `group_items` only lists subscriptions.
-    pub(crate) fn group_size(&self, group: &ChannelGroup) -> usize {
-        count_group(group, self.subs.groups.items(), &self.list_filter.trim().to_lowercase())
+    pub(crate) fn group_sizes(&self) -> Vec<usize> {
+        group_counts(&self.groups, self.subs.groups.items(), &self.list_filter.trim().to_lowercase())
     }
 
     /// Whether a feed video's channel is in the active group (always true without one).
@@ -515,10 +517,19 @@ impl GpuTube {
 }
 
 /// Group members that are still subscriptions and match the list filter: what opening it shows.
-fn count_group(group: &ChannelGroup, subs: &[Group], filter: &str) -> usize {
-    subs.iter()
-        .filter(|c| group.channels.contains(&c.id) && (filter.is_empty() || c.title.to_lowercase().contains(filter)))
-        .count()
+fn group_counts(groups: &[ChannelGroup], subs: &[Group], filter: &str) -> Vec<usize> {
+    if groups.is_empty() { return Vec::new(); }
+    let mut visible = HashMap::with_capacity(subs.len());
+    for sub in subs {
+        if filter.is_empty() || sub.title.to_lowercase().contains(filter) {
+            *visible.entry(&sub.id).or_insert(0usize) += 1;
+        }
+    }
+    let mut seen = HashSet::new();
+    groups.iter().map(|group| {
+        seen.clear();
+        group.channels.iter().filter(|id| seen.insert(*id)).filter_map(|id| visible.get(id)).sum()
+    }).collect()
 }
 
 #[cfg(test)]
@@ -533,9 +544,20 @@ mod tests {
     fn group_count_is_what_the_list_shows() {
         let group = ChannelGroup { name: "Games".into(), channels: vec!["UC1".into(), "UC2".into(), "UC3".into()] };
         let subs = vec![sub("UC1", "Alpha"), sub("UC3", "Gamma")];
-        assert_eq!(count_group(&group, &subs, ""), 2);
-        assert_eq!(count_group(&group, &subs, "alpha"), 1);
-        assert_eq!(count_group(&group, &subs, "beta"), 0);
+        assert_eq!(group_counts(std::slice::from_ref(&group), &subs, ""), [2]);
+        assert_eq!(group_counts(std::slice::from_ref(&group), &subs, "alpha"), [1]);
+        assert_eq!(group_counts(std::slice::from_ref(&group), &subs, "beta"), [0]);
+    }
+
+    #[test]
+    fn group_counts_share_the_filter_and_ignore_duplicate_members() {
+        let groups = [
+            ChannelGroup { name: "One".into(), channels: vec!["UC1".into(), "UC1".into(), "UC2".into()] },
+            ChannelGroup { name: "Two".into(), channels: vec!["UC2".into(), "UC3".into()] },
+        ];
+        let subs = [sub("UC1", "Alpha"), sub("UC2", "Gamma")];
+        assert_eq!(group_counts(&groups, &subs, ""), [2, 1]);
+        assert_eq!(group_counts(&groups, &subs, "gam"), [1, 1]);
     }
 
     #[test]

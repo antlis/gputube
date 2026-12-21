@@ -252,9 +252,8 @@ impl GpuTube {
                 self.chip("group-all", "All", active.is_none())
                     .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.select_group(None, cx)),
             );
-        for (i, g) in self.groups.iter().enumerate() {
+        for (i, (g, shown)) in self.groups.iter().zip(self.group_sizes()).enumerate() {
             let name = g.name.clone();
-            let shown = self.group_size(g);
             let saved = g.channels.len();
             let note = if saved > shown {
                 format!("{shown} of {saved} channels in this group are in your subscriptions.\nThe other {} aren't in your subscription list right now.", saved - shown)
@@ -301,10 +300,9 @@ impl GpuTube {
         if self.groups.is_empty() {
             row = row.child(div().text_xs().text_color(themed(MUTED)).mr_2().child("No groups yet:"));
         }
-        for (i, g) in self.groups.iter().enumerate() {
+        for (i, (g, shown)) in self.groups.iter().zip(self.group_sizes()).enumerate() {
             let member = g.channels.iter().any(|c| c == channel);
             let (name, ch) = (g.name.clone(), channel.to_string());
-            let shown = self.group_size(g);
             let saved = g.channels.len();
             let note = if saved > shown {
                 format!("{shown} of {saved} channels in this group are in your subscriptions.\nThe other {} aren't in your subscription list right now.", saved - shown)
@@ -352,13 +350,13 @@ impl GpuTube {
         if let Some(p) = self.placeholder(&self.watch_later, "Watch later is empty.", Rows::Videos) {
             return p;
         }
-        let v = self.watch_later.items().to_vec();
-        let list = self.video_list("watch-later", &v, None, cx);
+        let v = self.watch_later.items();
+        let list = self.video_list("watch-later", v, None, cx);
         if !self.cfg.has_auth() && !self.local_data() {
             return list;
         }
         let watched = self.watched_ids();
-        let n = v.iter().filter(|x| watched.contains(&x.id)).count();
+        let n = v.iter().filter(|x| watched.contains(x.id.as_str())).count();
         let label = if self.confirm_clear_watched { format!("Remove {n} watched?") } else { "Remove watched".to_string() };
         div()
             .flex()
@@ -566,8 +564,7 @@ impl GpuTube {
 
     /// History, with a heading before each watched day. Headings are not selectable; `left` is
     /// still the video index the Vim selection starts at.
-    pub(crate) fn render_history_list(&mut self, videos: &[Video], left: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
-        let videos: Arc<[Video]> = self.visible(videos).into();
+    pub(crate) fn render_history_list(&mut self, videos: Arc<[Video]>, left: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
         let rows: Arc<[HistoryRow]> = history_rows(&videos).into();
         let old = self.history_list.item_count();
         if rows.len() > old {
@@ -604,7 +601,12 @@ impl GpuTube {
         // With Shorts turned off, they're hidden from every list; hidden words from all but
         // your own lists (what you put there stays).
         let own = matches!(list_id, "history" | "up-next" | "watch-later" | "downloads") || (list_id == "group" && self.tab == Tab::Playlists);
-        let videos: Arc<[Video]> = if own { self.visible(videos) } else { self.visible(&self.wanted(videos.to_vec())) }.into();
+        let words = if own { Vec::new() } else { self.hide_words() };
+        let videos: Arc<[Video]> = videos.iter()
+            .filter(|v| self.settings.shorts || !v.short)
+            .filter(|v| words.is_empty() || !says_any(&v.title, &words))
+            .cloned()
+            .collect();
         let in_up_next = list_id == "up-next";
         let in_history = list_id == "history";
         let playlist = if list_id == "group" && self.tab == Tab::Playlists {
@@ -615,14 +617,15 @@ impl GpuTube {
             None
         };
         // Watched: finished here, or in your YouTube history. Not dimmed in History itself.
-        let watched: Arc<HashSet<String>> = Arc::new(if list_id == "history" { HashSet::new() } else { self.watched_ids() });
+        let watched = if in_history { HashSet::new() } else { self.watched_ids() };
+        let seen: Vec<bool> = videos.iter().map(|v| watched.contains(v.id.as_str())).collect();
         uniform_list(
             list_id,
             videos.len(),
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                 range
                     .map(|i| {
-                        let seen = watched.contains(&videos[i].id);
+                        let seen = seen[i];
                         let selected = left.is_some_and(|o| this.vim_selected(o + i));
                         this.video_row(i, videos[i].clone(), videos.clone(), seen, in_up_next, selected, playlist.clone(), in_history, cx)
                     })
@@ -736,7 +739,8 @@ impl GpuTube {
     }
 
     pub(crate) fn render_history(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let (partial, videos) = self.history_items();
+        let partial: Vec<_> = self.continuing().cloned().collect();
+        let videos: Arc<[Video]> = self.history_videos().cloned().collect();
         if videos.is_empty() && !self.list_filter.trim().is_empty() {
             return self.status("No matches.");
         }
@@ -752,7 +756,7 @@ impl GpuTube {
             }
         }
         if partial.is_empty() {
-            return self.render_history_list(&videos, Some(0), cx);
+            return self.render_history_list(videos, Some(0), cx);
         }
         let label = |text: &'static str| div().px_3().pt_3().pb_1().text_xs().text_color(themed(MUTED)).child(text);
         let queue: Arc<[Video]> = partial.into();
@@ -781,7 +785,7 @@ impl GpuTube {
             .child(rows)
             .child(div().pt_2().child(divider("split-continue", Split::Continue, cx)))
             .child(label("HISTORY"))
-            .child(div().flex().flex_col().flex_1().min_h_0().child(self.render_history_list(&videos, Some(offset), cx)))
+            .child(div().flex().flex_col().flex_1().min_h_0().child(self.render_history_list(videos, Some(offset), cx)))
             .into_any_element()
     }
 
@@ -984,8 +988,6 @@ impl GpuTube {
         if let Some(p) = self.placeholder(groups, "Nothing here.", Rows::Groups) {
             return p;
         }
-        let counts = Arc::new(if tab == Tab::Subscriptions { self.unseen_counts() } else { HashMap::new() });
-        let g: Arc<[Group]> = self.group_items(tab, &counts).into();
         let bar = if tab == Tab::Subscriptions {
             self.render_group_bar(window, cx)
         } else {
@@ -1000,7 +1002,42 @@ impl GpuTube {
                 }
             })
         };
-        let list = uniform_list(
+        // Subscriptions: the channel list, or what is live now (one click from the top).
+        if tab == Tab::Subscriptions {
+            let live_count = self.live_streams().count();
+            let tabs = div()
+                .flex()
+                .px_2()
+                .border_b_1()
+                .border_color(themed(BORDER))
+                .child(
+                    tab_button("Channels", !self.subs_live)
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.set_subs_live(false, cx)),
+                )
+                .child(
+                    tab_button(if live_count > 0 { format!("Live ({live_count})") } else { "Live".to_string() }, self.subs_live)
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.set_subs_live(true, cx)),
+                );
+            let body = if self.subs_live {
+                let live = self.live_videos();
+                match self.placeholder(&self.live, "No live streams right now.", Rows::Videos) {
+                    Some(p) => p,
+                    None if live.is_empty() && live_count > 0 => self.status("No matches."),
+                    None if live.is_empty() => self.status("No live streams right now."),
+                    None => self.video_list("live", &live, Some(0), cx),
+                }
+            } else {
+                self.channel_or_playlist_list(tab, list_id, cx)
+            };
+            return div().flex().flex_col().flex_1().min_h_0().child(tabs).child(bar).child(body).into_any_element();
+        }
+        div().flex().flex_col().flex_1().min_h_0().child(bar).child(self.channel_or_playlist_list(tab, list_id, cx)).into_any_element()
+    }
+
+    fn channel_or_playlist_list(&self, tab: Tab, list_id: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let counts = Arc::new(if tab == Tab::Subscriptions { self.unseen_counts() } else { HashMap::new() });
+        let g: Arc<[Group]> = self.group_items(tab, &counts).into();
+        uniform_list(
             list_id,
             g.len(),
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
@@ -1124,37 +1161,8 @@ impl GpuTube {
             }),
         )
         .track_scroll(self.vim_scroll.clone())
-        .flex_1();
-        // Subscriptions: the channel list, or what is live now (one click from the top).
-        if tab == Tab::Subscriptions {
-            let live_count = self.live_videos(false).len();
-            let tabs = div()
-                .flex()
-                .px_2()
-                .border_b_1()
-                .border_color(themed(BORDER))
-                .child(
-                    tab_button("Channels", !self.subs_live)
-                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.set_subs_live(false, cx)),
-                )
-                .child(
-                    tab_button(if live_count > 0 { format!("Live ({live_count})") } else { "Live".to_string() }, self.subs_live)
-                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.set_subs_live(true, cx)),
-                );
-            let body = if self.subs_live {
-                let live = self.live_videos(true);
-                match self.placeholder(&self.live, "No live streams right now.", Rows::Videos) {
-                    Some(p) => p,
-                    None if live.is_empty() && !self.live_videos(false).is_empty() => self.status("No matches."),
-                    None if live.is_empty() => self.status("No live streams right now."),
-                    None => self.video_list("live", &live, Some(0), cx),
-                }
-            } else {
-                list.into_any_element()
-            };
-            return div().flex().flex_col().flex_1().min_h_0().child(tabs).child(bar).child(body).into_any_element();
-        }
-        div().flex().flex_col().flex_1().min_h_0().child(bar).child(list).into_any_element()
+        .flex_1()
+        .into_any_element()
     }
 
     pub(crate) fn render_recs(&mut self, cx: &mut Context<Self>) -> AnyElement {

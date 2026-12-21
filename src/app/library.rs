@@ -91,7 +91,7 @@ impl GpuTube {
 
     /// The Downloads tab's videos, as the list filter narrows them.
     pub(crate) fn library_videos(&self) -> Vec<Video> {
-        self.library.iter().map(|s| s.video.clone()).filter(|v| self.video_matches(v)).collect()
+        self.library.iter().filter(|s| self.video_matches(&s.video)).map(|s| s.video.clone()).collect()
     }
 
     /// What mpv plays for `video`: its downloaded file when there is one, else its page.

@@ -238,12 +238,12 @@ impl GpuTube {
     }
 
     /// The videos you have watched: finished here, or in your YouTube history.
-    pub(crate) fn watched_ids(&self) -> HashSet<String> {
-        let finished = self.history.items.iter().filter(|w| w.finished).map(|w| w.video.id.clone());
+    pub(crate) fn watched_ids(&self) -> HashSet<&str> {
+        let finished = self.history.items.iter().filter(|w| w.finished).map(|w| w.video.id.as_str());
         if self.local_data() {
             return finished.collect();
         }
-        finished.chain(self.yt_history.items().iter().map(|v| v.id.clone())).collect()
+        finished.chain(self.yt_history.items().iter().map(|v| v.id.as_str())).collect()
     }
 
     /// Take the watched videos out of Watch later; asks for a second click first.
@@ -251,7 +251,7 @@ impl GpuTube {
         let watched = self.watched_ids();
         let local_later = self.local_data().then(|| self.local_playlists.watch_later());
         let source = local_later.as_deref().unwrap_or_else(|| self.watch_later.items());
-        let gone: HashSet<String> = source.iter().filter(|v| watched.contains(&v.id)).map(|v| v.id.clone()).collect();
+        let gone: HashSet<String> = source.iter().filter(|v| watched.contains(v.id.as_str())).map(|v| v.id.clone()).collect();
         if gone.is_empty() {
             self.notice = Some("No watched videos in Watch later".into());
         } else if !self.confirm_clear_watched {
