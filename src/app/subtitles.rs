@@ -23,13 +23,16 @@ impl GpuTube {
     pub(crate) fn fetch_subtitles(&mut self, id: String, cx: &mut Context<Self>) {
         let (cfg, (langs, auto)) = (self.cfg.clone(), self.video_sub_langs());
         let dir = store::cache_dir().join("captions");
-        // The first version cached the captions as YouTube writes them, in a "subs" folder.
-        let _ = std::fs::remove_dir_all(store::cache_dir().join("subs"));
         self.subs_loading = Some(id.clone());
         self.subs_none = None;
         let task = {
             let id = id.clone();
-            blocking::unblock(move || { yt::subtitles(&cfg, &id, &langs, auto, &dir) })
+            blocking::unblock(move || {
+                // Remove the obsolete caption cache once, off the UI thread.
+                static CLEANUP: std::sync::Once = std::sync::Once::new();
+                CLEANUP.call_once(|| { let _ = std::fs::remove_dir_all(store::cache_dir().join("subs")); });
+                yt::subtitles(&cfg, &id, &langs, auto, &dir)
+            })
         };
         cx.spawn(async move |this, cx| {
             let res = task.await;
