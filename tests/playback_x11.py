@@ -64,7 +64,10 @@ def exercise(root, stack):
     assert base.startswith("http://127.0.0.1:")
     helper = root / "helper"
     pidfile = root / "helper.pid"
+    pending = root / "pending.pid"
     helper.write_text(f'#!{shutil.which("sh")}\n'
+                      f'if [ "$2" = "bbbbbbbbbbb" ]; then echo $$ > {shlex.quote(str(pending))}; exec sleep 20; fi\n'
+                      'if [ "$2" = "ccccccccccc" ]; then exit 1; fi\n'
                       f'echo $$ > {shlex.quote(str(pidfile))}\n'
                       f'exec {shlex.join([str(HELPER), "--fixture", *map(str, files)])}\n')
     helper.chmod(0o700)
@@ -124,14 +127,33 @@ def exercise(root, stack):
     wait(lambda: "state: paused" in cli("status"))
     before = cli("status")
     pid = int(pidfile.read_text())
-    assert Path(f"/proc/{pid}/exe").resolve() == HELPER
-    os.kill(pid, signal.SIGTERM)
+    with os.fdopen(os.pidfd_open(pid), "rb") as child:
+        if Path(f"/proc/{pid}/exe").resolve() != HELPER:
+            raise RuntimeError("expected fixture helper")
+        signal.pidfd_send_signal(child.fileno(), signal.SIGTERM)
     wait(lambda: "result=paused" in log.read_text().split("native SABR fallback")[-1]
          and "native SABR fallback" in log.read_text())
     wait(visible)
     after = cli("status")
     assert before == after, (before, after)
     assert log.read_text().count("native SABR fallback") == 1
+    # Replace a blocked bootstrap, then fail before the first frame.
+    for other in ("bbbbbbbbbbb", "ccccccccccc"):
+        seed(cache / "ytdl", other, base)
+    cli("open", "https://www.youtube.com/watch?v=bbbbbbbbbbb")
+
+    blocked = Path("/proc") / wait(lambda: pending.exists() and pending.read_text().strip())
+    assert blocked.exists()
+    cli("open", "https://www.youtube.com/watch?v="+video)
+    wait(lambda: not blocked.exists())
+    wait(lambda: int(pidfile.read_text() or 0) not in (0, pid))
+    wait(lambda: "state: playing" in cli("status"))
+    assert log.read_text().count("native SABR fallback") == 1
+    cli("open", "https://www.youtube.com/watch?v=ccccccccccc")
+    wait(lambda: log.read_text().count("native SABR fallback") == 2)
+    wait(lambda: "state: playing\ntitle: Fixture ccccccccccc" in cli("status"))
+    wait(visible)
+    assert log.read_text().count("native SABR fallback") == 2
     assert "starting the mpv program" not in log.read_text()
     assert "using mpv's own window" not in log.read_text()
     if env.get("GPUTUBE_MPV_LOG") == "1":
@@ -140,7 +162,7 @@ def exercise(root, stack):
         assert not (cache / "mpv.log").exists()
     cli("quit")
     proc.wait(timeout=6)
-    print("embedded playback and paused fallback passed")
+    print("embedded playback, paused fallback, cancellation and bootstrap failure passed")
 
 
 if __name__ == "__main__":
