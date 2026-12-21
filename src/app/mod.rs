@@ -66,7 +66,7 @@ pub(crate) struct GpuTube {
     /// YouTube's token for the history page after the one on screen; None when there is none.
     pub(crate) yt_history_next: Option<String>,
     /// Auto-request each continuation once. A failed request can still be retried by scrolling.
-    pub(crate) history_auto_requested: bool,
+    pub(crate) history_more_requested: bool,
     /// Video id → the day it was posted ("Dec 6, 2026"), fetched one watch page at a time.
     pub(crate) posted: HashMap<String, String>,
     /// Videos whose upload date was already asked for (asked once per session, even on failure).
@@ -480,7 +480,7 @@ impl GpuTube {
             subs: Browser::new(),
             yt_history: Load::Idle,
             yt_history_next: None,
-            history_auto_requested: false,
+            history_more_requested: false,
             posted: store::load_data::<HashMap<String, String>>("posted").unwrap_or_default(),
             posted_asked: HashSet::new(),
             yt_history_asked: None,

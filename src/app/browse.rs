@@ -299,6 +299,7 @@ impl GpuTube {
 
     /// YouTube's watch history (cached; the cache shows until the fresh one is complete).
     pub(crate) fn load_yt_history(&mut self, cx: &mut Context<Self>) {
+        self.history_more_requested = false;
         self.yt_history_asked = Some(Instant::now());
         let account = self.account.clone();
         self.fetch_done(
@@ -310,7 +311,7 @@ impl GpuTube {
             move |cfg, on| yt::history(cfg, account, HISTORY_PAGE, on),
             |this, next| {
                 this.yt_history_next = next;
-                this.history_auto_requested = false;
+                this.history_more_requested = false;
             },
         );
     }
@@ -318,13 +319,13 @@ impl GpuTube {
     /// GPUI's wheel handler doesn't fire for scrollbar drags, keyboard navigation
     /// or a first page short enough to fit. Request more when the last row is laid out.
     pub(crate) fn history_end_visible(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.history_local() || self.history_auto_requested || self.yt_history_next.is_none()
+        if self.history_local() || self.history_more_requested || self.yt_history_next.is_none()
             || !matches!(self.yt_history, Load::Ready(_)) || !self.list_filter.trim().is_empty() {
             return;
         }
-        self.history_auto_requested = true;
+        self.history_more_requested = true;
         cx.defer_in(window, |this, _, cx| {
-            if this.tab == Tab::History && this.history_auto_requested {
+            if this.tab == Tab::History && this.history_more_requested {
                 this.load_more_history(cx);
             }
         });
@@ -352,6 +353,7 @@ impl GpuTube {
             return;
         }
         let Some(token) = self.yt_history_next.clone() else { return };
+        self.history_more_requested = true;
         let account = self.account.clone();
         // The next page can repeat an entry that was already on screen; keep the list unique.
         let seen: HashSet<String> = self.yt_history.items().iter().map(|v| v.id.clone()).collect();
@@ -370,7 +372,7 @@ impl GpuTube {
             },
             |this, next| {
                 this.yt_history_next = next.filter(|token| Some(token) != this.yt_history_next.as_ref());
-                this.history_auto_requested = false;
+                this.history_more_requested = false;
             },
         );
     }

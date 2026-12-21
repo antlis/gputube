@@ -612,7 +612,37 @@ impl GpuTube {
                 }
             }
         })).flex_1();
-        history_scrollbar(list, self.settings.scrollbars, self.history_list.clone(), starts).into_any_element()
+        let list = history_scrollbar(list, self.settings.scrollbars, self.history_list.clone(), starts);
+        // Keep the footer outside the virtual list so it stays visible at the old
+        // scroll limit and never counts as a video or changes the row indices.
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(list)
+            .when(!self.history_local() && self.history_more_requested && matches!(self.yt_history, Load::Loading(_)), |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .h(px(32.))
+                        .border_t_1()
+                        .border_color(themed(BORDER))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(themed(MUTED))
+                        .child(svg().path(icons::path("refresh")).size(px(14.)).text_color(themed(MUTED)).with_animation(
+                            "history-more-spin", Animation::new(Duration::from_millis(900)).repeat(), |s, t| {
+                                s.with_transformation(Transformation::rotate(radians(t * std::f32::consts::TAU)))
+                            },
+                        ))
+                        .child("Loading older videos…"),
+                )
+            })
+            .into_any_element()
     }
 
     /// `left`: this is the left column's list, whose rows start at that index for Vim selection.
