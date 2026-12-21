@@ -98,7 +98,7 @@ def exercise_chapters(env, cli, visible):
     def thumbnail_colors():
         # Sample the center of each chapter thumbnail, including the second
         # cell of the first sheet and the first cell of the partial sheet.
-        pixels = sp.check_output(["import", "-window", "root", "-crop", "1x133+700+164",
+        pixels = sp.check_output(["import", "-window", "root", "-crop", "1x133+700+179",
                                   "-depth", "8", "rgb:-"], env=env, timeout=4)
         return [tuple(channel > 180 for channel in pixels[i:i+3]) for i in (0, 198, 396)]
 
@@ -107,7 +107,7 @@ def exercise_chapters(env, cli, visible):
     open_panel()
     wait(lambda: thumbnail_colors() == [(False, False, True), (False, True, False), (True, False, False)])
     # The long second title should wrap within its row at this panel width.
-    pixels = sp.check_output(["import", "-window", "root", "-crop", "420x54+826+202",
+    pixels = sp.check_output(["import", "-window", "root", "-crop", "420x54+826+217",
                               "-depth", "8", "gray:-"], env=env, timeout=4)
     ink = [y for y in range(54) if max(pixels[y*420:(y+1)*420]) - min(pixels[y*420:(y+1)*420]) > 50]
     assert ink and ink[-1] - ink[0] > 20, "expected two lines of chapter text"
@@ -122,10 +122,16 @@ def exercise_chapters(env, cli, visible):
     open_panel()
     send("type", "final")
     wait(lambda: thumbnail_colors()[0] == (True, False, False))
-    click(830, 150)  # First filtered row, originally the third chapter
+    click(830, 178)  # First filtered row, originally the third chapter
     wait(lambda: "position: 1:00" in cli("status"))
     wait(visible)
-    print("Chapter thumbnails, filtering, dismissal, Enter and click seeking passed")
+    # Both pickers reserve the top row for the heading and close button.
+    for x in (1018, 828):
+        click(x, 575)
+        wait(lambda: not visible())
+        click(1247, 45)
+        wait(visible)
+    print("Chapter previews, wrapping, filtering, seeking and both picker close buttons passed")
 
 
 def exercise(root, stack):
@@ -219,6 +225,8 @@ def exercise(root, stack):
     answer = next((cache / "ytdl").glob(f"{video}-*.json"))
     info = json.loads(answer.read_text())
     if CHAPTERS:
+        info["title"] = ("A long video title that wraps below the heading in the Chapters and Save to playlist "
+                         "panels without getting clipped by the close button")
         info["chapters"] = [dict(start_time=t, end_time=t + 30, title=name)
                             for t, name in [(0, "Introduction"), (30, "Middle — Асинхронность в Python, asyncio, Event Loop и корутины в рабочих проектах"), (60, "Finale")]]
     parts = [("first", 60), ("second", 30)] if CHAPTERS else [("missing", 45), ("second", 45)]

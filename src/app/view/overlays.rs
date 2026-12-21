@@ -149,18 +149,24 @@ impl GpuTube {
                     .flex()
                     .items_center()
                     .px_4()
-                    .pt_4()
-                    .pb_2()
+                    .pt_2()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().text_color(themed(TEXT)).child(heading))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(div().text_color(themed(TEXT)).child(heading))
-                            .child(div().text_xs().text_color(themed(MUTED)).truncate().child(title)),
-                    )
-                    .child(icon_button("picker-close", "close", "Close (Esc)", true).mr_0().on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.close_picker(cx))),
+                        icon_button("picker-close", "close", "Close (Esc)", true)
+                            .flex_none()
+                            .mr_0()
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.close_picker(cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .px_4()
+                    .mb_2()
+                    .text_xs()
+                    .text_color(themed(MUTED))
+                    .line_clamp(2)
+                    .child(title),
             )
             .child(
                 div()
