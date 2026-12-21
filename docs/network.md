@@ -170,3 +170,22 @@ Then, in order:
 Live streams are the one known gap with Bypass and Proxy: their video comes in pieces listed in a
 playlist file whose links mpv fetches itself, so they may not play where only OpenSSL gets
 through.
+
+## Optional next-video media preload
+
+With `GPUTUBE_MEDIA_PRELOAD=1` and prefetch enabled, the main mpv player can
+stage up to 1 MiB per track for the next unstarted video. This runs during
+the last 30 seconds of ordinary playback, only when logged out on a Direct
+connection. Leave it off on metered networks. It is off by default.
+
+The staged response lives in memory for up to 60 seconds. Navigation, buffering,
+pausing or a route change discards pending work. A request already in flight
+may finish. Only tracks with matching signed URLs can reuse data through the
+app's loopback server. Later ranges redirect to the original host. A working
+mpv range configuration is required. Custom mpv arguments can disable reuse.
+`GPUTUBE_TIMING=1` reports the number of bytes served per hit.
+
+To run the offline regression with FFmpeg and mpv installed, use
+`rtk cargo test --locked media_preload -- --include-ignored`. It checks playback
+through the last second of a generated 10-second video and verifies that the
+origin receives no requests overlapping the preloaded first MiB.

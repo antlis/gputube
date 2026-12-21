@@ -140,6 +140,7 @@ impl Mpv {
                 // mpv's yt-dlp is this program, which answers from what was resolved ahead of time.
                 .args(ytdl_hook_arg())
                 .envs(crate::backend::prefetch::environment())
+                .envs(super::media_preload::environment())
                 .envs(crate::backend::proxy::url().map(|_| (crate::backend::prefetch::RELAY_ENV, "1")))
                 .args(options)
                 .args(["--volume-max=100".to_string(), format!("--volume={}", self.volume)])
@@ -209,7 +210,7 @@ impl Mpv {
         // SAFETY: set before mpv starts; nothing here reads these concurrently.
         unsafe {
             std::env::set_var("PYCRYPTODOME_DISABLE_GMP", "1");
-            for (k, v) in crate::backend::prefetch::environment() {
+            for (k, v) in crate::backend::prefetch::environment().into_iter().chain(super::media_preload::environment()) {
                 std::env::set_var(k, v);
             }
             match crate::backend::proxy::url() {

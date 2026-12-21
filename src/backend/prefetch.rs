@@ -80,6 +80,12 @@ fn fresh(path: &Path) -> bool {
     remaining(path).is_some()
 }
 
+pub(super) fn fresh_answer(id: &str, format: &str) -> Option<Vec<u8>> {
+    let path = file(id, format);
+    if remaining(&path)? < Duration::from_secs(60) { return None; }
+    std::fs::read(path).ok()
+}
+
 fn remaining(path: &Path) -> Option<Duration> {
     let age = SystemTime::now().duration_since(path.metadata().ok()?.modified().ok()?).ok()?;
     TTL.checked_sub(age).filter(|left| !left.is_zero())
@@ -118,6 +124,8 @@ pub fn ytdlp() -> Command {
         }
         None => tools::ytdlp(),
     };
+    // Never persist an ephemeral loopback URL in a background lookup.
+    cmd.env_remove(super::media_preload::PORT_ENV);
     // Settings → Network: through the app's proxy.
     if let Some(proxy) = crate::backend::proxy::url() {
         cmd.args(["--proxy", &proxy]);
@@ -406,6 +414,9 @@ fn for_mpv(json: Vec<u8>) -> Vec<u8> {
         }
     }
     if std::env::var_os(RELAY_ENV).is_none() {
+        if std::env::var_os(SEPARATE_ENV).is_none() && super::media_preload::enabled() {
+            return super::media_preload::rewrite(json);
+        }
         return json;
     }
     // One JSON document per line (a list prints one per entry).

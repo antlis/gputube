@@ -84,6 +84,7 @@ pub fn parse_upstream(url: &str) -> Result<Upstream, String> {
 /// Pick the route; the listener starts the first time one other than Direct is picked. The
 /// app's HTTP client follows right away; yt-dlp and mpv with their next start (`url`).
 pub fn set_route(route: Route) {
+    super::media_preload::cancel();
     if route != Route::Direct {
         PORT.get_or_init(start);
     }
@@ -96,7 +97,6 @@ pub fn set_route(route: Route) {
     }
 }
 
-#[cfg(feature = "native-sabr")]
 pub(crate) fn is_direct() -> bool {
     *ROUTE.read().unwrap() == Route::Direct
 }

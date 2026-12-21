@@ -223,6 +223,22 @@ impl GpuTube {
         self.prefetch_with(id, 2, cx);
     }
 
+    pub(super) fn preload_next_media(&self, state: Option<&player::State>) {
+        use crate::backend::media_preload;
+        if !self.settings.prefetch || self.loading || self.cfg.has_auth() || self.casting.is_some()
+            || self.player.kind() != BackendKind::Mpv || !proxy::is_direct()
+            || self.current.as_ref().is_none_or(|v| v.live)
+            || !state.is_some_and(|s| s.playing && !s.idle && !s.paused && !s.seeking && !s.paused_for_cache
+                && s.position > 2. && s.duration > s.position && s.duration - s.position <= 30.) {
+            return media_preload::cancel();
+        }
+        if self.ticks % 4 != 0 { return; }
+        let Some(next) = self.next_video().filter(|v| !v.live && self.history.position(&v.id) == 0.
+            && self.media_path(v) == v.url()) else { return media_preload::cancel() };
+        let format = player::format_at(&self.settings, self.settings.quality_override.get(&next.id).copied());
+        media_preload::schedule(next.id, format);
+    }
+
     /// Queue a lookup; lower priorities run first (1: next/hovered, 2: other, 3: list warming).
     pub(crate) fn prefetch_with(&mut self, id: &str, priority: u8, cx: &mut Context<Self>) {
         if !self.settings.prefetch || self.current.as_ref().is_some_and(|c| c.id == id) {
@@ -339,6 +355,7 @@ impl GpuTube {
         }
         self.load_attempt += 1;
         self.load_requested = Instant::now();
+        crate::backend::media_preload::promote(&video.id);
         let _ = self.wake_poll.try_send(());
         // Another video: what failed for the last one says nothing about this one.
         if self.current.as_ref().is_none_or(|c| c.id != video.id) {

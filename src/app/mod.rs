@@ -751,6 +751,9 @@ impl GpuTube {
         if self.ticks % 8 == 0 {
             self.prefetch_top(cx);
         }
+        if crate::backend::media_preload::enabled() {
+            self.preload_next_media(state.as_ref());
+        }
         self.load_status(cx);
         self.load_votes(cx);
         // The seek bar's pictures, found once the lookup of the video is kept: not left to a redraw,
