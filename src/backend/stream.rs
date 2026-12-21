@@ -129,8 +129,12 @@ impl VisitorCache {
         let valid = |(value, at): &(String, u64)| {
             Some(value.as_str()) != rejected && now.saturating_sub(*at) < VISITOR_TTL.as_secs()
         };
-        if let Some((value, _)) = cached.as_ref().filter(|v| valid(v)) {
-            return Some(value.clone());
+        // The mpv shim and app are separate processes. A rejected stream can
+        // invalidate the disk entry while this process still holds a copy.
+        if let Some(entry) = cached.as_ref().filter(|v| valid(v))
+            && read_cached_visitor(path).as_ref() == Some(entry)
+        {
+            return Some(entry.0.clone());
         }
         // Coordinate the read and invalidation with other app and shim processes.
         // Never hold a filesystem lock during the network request.
@@ -156,6 +160,33 @@ impl VisitorCache {
         *cached = Some((value.clone(), at));
         Some(value)
     }
+}
+
+/// A successful player response can contain streams the CDN rejects. Only
+/// expire the anonymous visitor associated with the failed direct answer.
+/// Never wait for another worker on the UI thread.
+pub(super) fn reject_direct_answer(answer: &Path) {
+    let path = crate::backend::store::cache_dir().join("visitor.json");
+    let _ = invalidate_visitor(&path, answer);
+}
+
+fn invalidate_visitor(path: &Path, answer: &Path) -> Option<()> {
+    let lock = std::fs::File::options().create(true).truncate(false).write(true)
+        .open(path.with_extension("lock")).ok()?;
+    lock.try_lock().ok()?;
+    let visitor_time = path.metadata().ok()?.modified().ok()?;
+    let mut file = std::fs::File::open(answer).ok()?;
+    let metadata = file.metadata().ok()?;
+    if visitor_time > metadata.modified().ok()? || metadata.len() > 2 << 20 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut bytes).ok()?;
+    let json: Value = serde_json::from_slice(&bytes).ok()?;
+    if json["gputube_deferred_chapters"] != true || json["http_headers"]["User-Agent"] != VISION_UA {
+        return None;
+    }
+    std::fs::remove_file(path).ok()
 }
 
 /// The anonymous visitor id YouTube's player requests like to carry. Kept in memory and on disk
@@ -720,6 +751,24 @@ mod tests {
 
     fn visitor_path(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("gputube-visitor-{}-{name}-{}", std::process::id(), now_secs())).join("visitor.json")
+    }
+
+    #[test]
+    fn rejected_media_refreshes_the_shared_visitor_but_preserves_newer_sessions() {
+        let path = visitor_path("media");
+        let answer = path.with_file_name("answer.json");
+        let cache = VisitorCache::default();
+        cache.get(&path, None, || Some("old".into())).unwrap();
+        std::fs::write(&answer, b"{}").unwrap();
+        assert!(invalidate_visitor(&path, &answer).is_none());
+        let direct = json!({"gputube_deferred_chapters":true,"http_headers":{"User-Agent":VISION_UA}});
+        std::fs::write(&answer, direct.to_string()).unwrap();
+        invalidate_visitor(&path, &answer).unwrap();
+        assert_eq!(cache.get(&path, None, || Some("fresh".into())).as_deref(), Some("fresh"));
+        std::fs::File::options().write(true).open(&answer).unwrap().set_modified(UNIX_EPOCH).unwrap();
+        assert!(invalidate_visitor(&path, &answer).is_none());
+        assert_eq!(read_cached_visitor(&path).unwrap().0, "fresh");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

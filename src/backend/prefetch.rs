@@ -288,6 +288,15 @@ pub(crate) fn login_changed() {
     super::media_preload::cancel();
 }
 
+/// Refresh both halves of a failed direct lookup. Limit visitor invalidation
+/// to the active account, route, language and quality.
+pub(crate) fn reject_media(id: &str, format: &str) {
+    if super::proxy::is_direct() {
+        super::stream::reject_direct_answer(&file(id, format));
+    }
+    forget(id);
+}
+
 /// Drop the kept answers for a video (every format): the app found their streams unplayable.
 pub fn forget(id: &str) {
     for entry in std::fs::read_dir(dir()).into_iter().flatten().flatten() {

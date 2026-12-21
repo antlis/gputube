@@ -171,6 +171,9 @@ impl GpuTube {
 
     /// Play `video`; `queue` is the list it was picked from (None keeps the current one).
     pub(crate) fn play(&mut self, video: Video, queue: Option<Arc<[Video]>>, cx: &mut Context<Self>) {
+        // A deliberate replay gets a new retry budget, even for the same ID.
+        self.stall_retried = None;
+        self.end_retried = None;
         // The old video's text is gone; a selection over it means nothing now.
         self.text_sel = None;
         if let Some(queue) = queue {
@@ -536,7 +539,7 @@ impl GpuTube {
                 }
                 _ => {
                     self.end_retried = Some((video.id.clone(), false));
-                    prefetch::forget(&video.id);
+                    prefetch::reject_media(&video.id, &player::format_at(&self.settings, self.picked_quality()));
                     self.link_start = Some(s.position);
                     self.start(video, false);
                     cx.notify();
@@ -566,7 +569,7 @@ impl GpuTube {
                         }
                         _ => {
                             self.stall_retried = Some((video.id.clone(), false));
-                            prefetch::forget(&video.id);
+                            prefetch::reject_media(&video.id, &player::format_at(&self.settings, self.picked_quality()));
                             self.link_start = Some(s.position);
                             self.start(video, false);
                             cx.notify();
@@ -585,7 +588,7 @@ impl GpuTube {
             ) {
                 if self.stall_retried.as_ref().is_none_or(|(id, _)| id != &video.id) {
                     self.stall_retried = Some((video.id.clone(), true));
-                    prefetch::forget(&video.id);
+                    prefetch::reject_media(&video.id, &player::format_at(&self.settings, self.picked_quality()));
                     self.link_start = Some(s.position);
                     self.start(video, false);
                     cx.notify();
@@ -595,7 +598,8 @@ impl GpuTube {
                 // stream that ended). Hide the black mpv window and keep the thumbnail on screen.
                 // Wait for the retry itself: mpv still says idle until the new load starts.
                 if self.load_started.elapsed() > STALL {
-                    self.notice = Some("Can't play this video — it may have been removed, made private, or its live stream ended.".into());
+                    prefetch::forget(&video.id);
+                    self.notice = Some("Playback failed after refreshing the stream links. Select the video to retry.".into());
                     self.player.stop();
                     cx.notify();
                     return;
@@ -634,7 +638,7 @@ impl GpuTube {
             ) {
                 if self.stall_retried.as_ref().is_none_or(|(id, _)| id != &video.id) {
                     self.stall_retried = Some((video.id.clone(), true));
-                    prefetch::forget(&video.id);
+                    prefetch::reject_media(&video.id, &player::format_at(&self.settings, self.picked_quality()));
                     self.link_start = Some(s.position);
                     self.start(video, false);
                     cx.notify();
@@ -659,7 +663,7 @@ impl GpuTube {
                     }
                     _ => {
                         self.stall_retried = Some((video.id.clone(), false));
-                        prefetch::forget(&video.id);
+                        prefetch::reject_media(&video.id, &player::format_at(&self.settings, self.picked_quality()));
                         self.link_start = Some(s.position);
                         self.start(video, false);
                         cx.notify();
