@@ -472,7 +472,10 @@ pub fn load_list<T: DeserializeOwned>(key: &str) -> Option<Vec<T>> {
 
 pub fn save_list<T: Serialize>(key: &str, items: &[T]) {
     if let Ok(json) = serde_json::to_vec(items) {
-        let _ = std::fs::write(list_path(key), json);
+        let dir = cache_dir().join("lists");
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let _ = std::fs::write(list_path(key), json);
+        }
     }
 }
 
