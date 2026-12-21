@@ -1,0 +1,148 @@
+"""Embedded GPUI playback, seek and fallback using disposable X11 and cache directories."""
+from contextlib import ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import signal
+import subprocess as sp
+import tempfile
+import time
+
+from native_sabr import fixture
+
+APP = Path(os.getenv("TEST_APP", "target/debug/gputube")).resolve()
+HELPER = Path("tools/sabr-probe/target/debug/sabr-probe").resolve()
+FORMAT = ("bestvideo[height<=?1080][vcodec!^=av01]+bestaudio/"
+          "bestvideo[height<=?1080]+bestaudio/best[height<=?1080]/best")
+
+
+def wait(check):
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        if result := check():
+            return result
+        time.sleep(.08)
+    raise TimeoutError(check)
+
+
+def stop(proc):
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=4)
+        except sp.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def seed(cache, video, base):
+    def digest(data):
+        return hashlib.sha256(data).hexdigest()[:24]
+
+    scope = digest((cache / "network").read_bytes() + bytes(1))
+    path = cache / f"{video}-{scope}-{digest(FORMAT.encode())}.json"
+    path.write_text(json.dumps(dict(
+        id=video, title="Fixture " + video, live_status="not_live", duration=90,
+        url=base+"/v", ext="webm", format_id="1", requested_formats=[
+            dict(url=base+"/v", format_id="1", vcodec="vp9", acodec="none", ext="webm"),
+            dict(url=base+"/a", format_id="2", vcodec="none", acodec="aac", ext="mp4")],
+        webpage_url="https://www.youtube.com/watch?v="+video)))
+
+
+def exercise(root, stack):
+    def launch(args, **opts):
+        p = sp.Popen(args, text=True, **opts)
+        stack.callback(stop, p)
+        return p
+
+    files = fixture(root)
+    origin = launch([HELPER, "--fixture", *files], stdout=sp.PIPE, stdin=sp.PIPE)
+    base = origin.stdout.readline().strip()
+    assert base.startswith("http://127.0.0.1:")
+    helper = root / "helper"
+    pidfile = root / "helper.pid"
+    helper.write_text(f'#!{shutil.which("sh")}\n'
+                      f'echo $$ > {shlex.quote(str(pidfile))}\n'
+                      f'exec {shlex.join([str(HELPER), "--fixture", *map(str, files)])}\n')
+    helper.chmod(0o700)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GPUTUBE_") or k in ("GPUTUBE_LIBMPV", "GPUTUBE_MPV_LOG")}
+    for name in ("HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME",
+                 "XDG_STATE_HOME", "XDG_RUNTIME_DIR"):
+        (root / name).mkdir(mode=0o700)
+        env[name] = str(root / name)
+    env.pop("WAYLAND_DISPLAY", None)
+    env.update(GPUTUBE_SABR_HELPER=str(helper), GPUTUBE_TIMING="1",
+               LIBGL_ALWAYS_SOFTWARE="1", DBUS_SESSION_BUS_ADDRESS="disabled:",
+               I3SOCK=str(root / "i3.sock"))
+    folder = root / "XDG_CONFIG_HOME/gputube"
+    folder.mkdir()
+    (folder / "settings.json").write_text(json.dumps(dict(
+        welcome_seen=True, local_only=True, prefetch=False,
+        mpv_args="--ao=null --vo=x11", hwdec=False)))
+    x = launch(["Xvfb", "-displayfd", "1", "-screen", "0", "1280x900x24",
+                "-nolisten", "tcp"], stdout=sp.PIPE, stderr=sp.DEVNULL)
+    display = x.stdout.readline().strip()
+    if not display.isdigit():
+        raise RuntimeError("Xvfb failed")
+    env["DISPLAY"] = ":" + display
+    conf = root / "i3.conf"
+    conf.write_text("font pango:monospace 10\nfocus_follows_mouse no\n")
+    launch(["i3", "-c", conf], env=env, stdout=sp.DEVNULL)
+    wait(Path(env["I3SOCK"]).exists)
+    log = root / "app.log"
+    out = stack.enter_context(log.open("w"))
+    proc = launch([APP], env=env, stdout=out, stderr=out)
+    sock = root / "XDG_RUNTIME_DIR/gputube.sock"
+    wait(sock.exists)
+
+    def cli(*args):
+        if proc.poll() is not None or not sock.exists():
+            raise RuntimeError("app exited")
+        return sp.run([APP, *args], capture_output=True, env=env, timeout=6,
+                      check=True, text=True).stdout.strip()
+
+    def visible():
+        # testsrc2 fills much of the surface with highly saturated primary colours.
+        data = sp.check_output(["import", "-window", "root", "-resize", "80x60!",
+                                "-depth", "8", "rgb:-"], env=env, timeout=4)
+        return sum(max(rgb)-min(rgb) > 160 for rgb in zip(*[iter(data)]*3)) > 500
+
+    video = "abcdefghijk"
+    cache = root / "XDG_CACHE_HOME/gputube"
+    seed(cache / "ytdl", video, base)
+    start = time.monotonic()
+    cli("open", "https://www.youtube.com/watch?v="+video)
+    wait(visible)
+    print(f"open to screen sample {(time.monotonic()-start)*1000:.0f} ms")
+    wait(lambda: "state: playing" in cli("status"))
+    cli("seek", "70")
+    wait(lambda: "position: 1:1" in cli("status"))
+    cli("pause")
+    wait(lambda: "state: paused" in cli("status"))
+    before = cli("status")
+    pid = int(pidfile.read_text())
+    assert Path(f"/proc/{pid}/exe").resolve() == HELPER
+    os.kill(pid, signal.SIGTERM)
+    wait(lambda: "result=paused" in log.read_text().split("native SABR fallback")[-1]
+         and "native SABR fallback" in log.read_text())
+    wait(visible)
+    after = cli("status")
+    assert before == after, (before, after)
+    assert log.read_text().count("native SABR fallback") == 1
+    assert "starting the mpv program" not in log.read_text()
+    assert "using mpv's own window" not in log.read_text()
+    if env.get("GPUTUBE_MPV_LOG") == "1":
+        assert (cache / "mpv.log").stat().st_size > 0
+    else:
+        assert not (cache / "mpv.log").exists()
+    cli("quit")
+    proc.wait(timeout=6)
+    print("embedded playback and paused fallback passed")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+        exercise(Path(tmp), stack)

@@ -53,3 +53,10 @@ back to the normal resolver at the last confirmed position. A video that fails
 bootstrap can therefore start later than ordinary mpv. Use GPUTUBE_TIMING=1
 to see fallback. This fixed-representation path cannot switch quality seamlessly.
 The helper is built separately and is not included in release packages.
+
+On Linux with Xvfb, i3, ImageMagick, libmpv and the two debug builds, run
+`rtk python3 -B tests/playback_x11.py`. This starts a disposable GPUI instance
+and checks for visible test colours, a seek and paused recovery after the helper
+exits. It uses generated media for both sources and seeds the resolver cache.
+The app can still make background requests. Use TEST_APP to select another
+app build. Set GPUTUBE_MPV_LOG=1 to also check diagnostic logging.
