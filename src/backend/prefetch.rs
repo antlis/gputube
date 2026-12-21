@@ -204,22 +204,42 @@ pub fn fetch(cfg: &Config, id: &str, format: &str, expected: u64) -> Result<Dura
 /// Keep an answer, if it is for a video that is not live (a live stream's links are only good
 /// for what is on now). Whole before it has its name: mpv may ask at any moment.
 fn keep(path: &Path, json: &[u8]) {
-    if !finished(json) {
-        return;
-    }
+    let now = SystemTime::now();
+    let Ok(age) = now.duration_since(SystemTime::UNIX_EPOCH) else { return };
+    let Some(left) = cache_lifetime(json, age.as_secs()) else { return };
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    if std::fs::create_dir_all(dir()).is_ok() && std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, path)).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
+    let publish = || -> std::io::Result<()> {
+        std::fs::create_dir_all(dir())?;
+        std::fs::write(&tmp, json)?;
+        // All readers already check the file age. Backdate short-lived answers
+        // before publication so a hit never extends a signed link's lifetime.
+        if left < TTL {
+            File::options().write(true).open(&tmp)?.set_modified(now - (TTL - left))?;
+        }
+        std::fs::rename(&tmp, path)
+    };
+    if publish().is_err() { let _ = std::fs::remove_file(&tmp); }
 }
 
-/// An ordinary finished video: not live, not upcoming, with a length and streams to play.
-fn finished(json: &[u8]) -> bool {
-    let Ok(v) = serde_json::from_slice::<serde_json::Value>(json) else { return false };
-    v["live_status"].as_str() == Some("not_live")
-        && v["is_live"].as_bool() != Some(true)
-        && v["duration"].as_f64().is_some_and(|d| d > 0.)
-        && (v["requested_formats"].as_array().is_some_and(|f| !f.is_empty()) || v["url"].as_str().is_some())
+/// Ordinary finished videos only. Stop using the answer a minute before
+/// the earliest expiry among its chosen streams, including separate audio.
+fn cache_lifetime(json: &[u8], now: u64) -> Option<Duration> {
+    let v: serde_json::Value = serde_json::from_slice(json).ok()?;
+    let tracks = v["requested_formats"].as_array().map_or(&[][..], Vec::as_slice);
+    if v["live_status"].as_str() != Some("not_live") || v["is_live"].as_bool() == Some(true)
+        || v["duration"].as_f64()? <= 0. || (tracks.is_empty() && v["url"].as_str().is_none()) {
+        return None;
+    }
+    let mut left = TTL.as_secs();
+    for stream in std::iter::once(&v).chain(tracks) {
+        let Some(url) = stream["url"].as_str() else { continue };
+        let Ok(url) = url::Url::parse(url) else { continue };
+        for (_, value) in url.query_pairs().filter(|(k,_)| k == "expire") {
+            let expires = value.parse::<u64>().ok()?;
+            left = left.min(expires.saturating_sub(now).saturating_sub(60));
+        }
+    }
+    (left > 0).then(|| Duration::from_secs(left))
 }
 
 /// A shared marker lets the app and mpv's resolver subprocesses agree on
@@ -867,7 +887,20 @@ mod tests {
     }
 
     #[test]
+    fn signed_audio_limits_video_cache_lifetime() {
+        let data = br#"{"live_status":"not_live","duration":12,
+          "url":"https://example.org/v?expire=3000",
+          "requested_formats":[{"url":"https://example.org/a?x=1&expire=1170"}]}"#;
+        assert_eq!(cache_lifetime(data,1000),Some(Duration::from_secs(110)));
+        assert_eq!(cache_lifetime(data,1110),None);
+        assert_eq!(cache_lifetime(data,1200),None);
+        let unsigned = br#"{"live_status":"not_live","duration":12,"url":"https://example.org/v"}"#;
+        assert_eq!(cache_lifetime(unsigned,1000),Some(TTL));
+    }
+
+    #[test]
     fn only_an_ordinary_finished_video_counts() {
+        let finished = |json: &[u8]| cache_lifetime(json, 0).is_some();
         assert!(finished(&video(r#","live_status":"not_live","is_live":false,"duration":19"#)));
         // Live, upcoming, over-but-still-processing, no length, nothing to play, not even JSON.
         assert!(!finished(&video(r#","live_status":"is_live","is_live":true"#)));
