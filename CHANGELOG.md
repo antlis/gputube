@@ -6,7 +6,7 @@ may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
 ## Unreleased
 
-- Open Chapters beside Open in browser to filter by title or timestamp. Click a chapter or press Enter to jump to the first match. The seek bar keeps its thumbnail previews and no longer shows chapter markers.
+- Open Chapters beside Open in browser to filter by title or timestamp. Click a chapter to seek or press Enter for the first match. Removed the extra seek bar beneath the channel details.
 
 ## 0.55.0 - 2026-12-21
 

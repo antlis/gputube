@@ -31,4 +31,3 @@ pub(crate) const ROW_H: f32 = 64.;
 
 /// Height of the column headers (tabs on the left, window buttons on the right), border included.
 pub(crate) const HEADER_H: f32 = 41.;
-pub(crate) const SEEK_SEGMENTS: usize = 80;
