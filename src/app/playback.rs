@@ -139,7 +139,7 @@ impl GpuTube {
         let can_overlay = self.embed.as_ref().is_some_and(|e| e.borrow().can_overlay());
         let visible = self.player.alive()
             && !(self.loading && self.hide_while_loading)
-            && !self.saving
+            && self.picker.is_none()
             && !self.show_keys
             && !self.pip
             // On X11 the menu cuts its rectangle out of the video window instead, so the video
@@ -468,7 +468,7 @@ impl GpuTube {
             }
         }
         let quality = self.picked_quality();
-        self.saving = false;
+        self.picker = None;
         self.notice = None;
         // Windows has no console: a player that did not take the video has to say so on screen.
         let url = self.media_path(&video);

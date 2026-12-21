@@ -307,22 +307,29 @@ impl GpuTube {
     }
 
     /// Clickable chapters; the current one is highlighted and scrolled into view when it changes.
-    pub(crate) fn render_chapters(&mut self, chapters: Arc<[(f64, String)]>, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_chapters(&mut self, chapters: Arc<[(f64, String)]>, picker: bool, cx: &mut Context<Self>) -> AnyElement {
+        let filter = if picker { self.picker_filter.trim() } else { "" };
+        let matches = chapter_matches(&chapters, filter);
+        if matches.is_empty() {
+            return self.status(if chapters.is_empty() { "No chapters." } else { "No matching chapters." });
+        }
         let position = self.state.as_ref().map_or(0., |s| s.position);
-        let current = chapters.iter().rposition(|(t, _)| *t <= position).unwrap_or(0);
-        if self.chapter_shown != Some(current) {
-            self.chapter_shown = Some(current);
-            self.chapters_scroll.scroll_to_item(current, ScrollStrategy::Center);
+        let current = chapters.iter().rposition(|(t, _)| *t <= position);
+        // Keep the search results still while playback advances.
+        if filter.is_empty() && self.chapter_shown != current {
+            self.chapter_shown = current;
+            self.chapters_scroll.scroll_to_item(current.unwrap_or(0), ScrollStrategy::Center);
         }
         uniform_list(
             "chapters",
-            chapters.len(),
+            matches.len(),
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                 range
-                    .map(|i| {
+                    .map(|row| {
+                        let i = matches[row];
                         let (start, title) = &chapters[i];
-                        let (start, is_current) = (*start, i == current);
-                        let title = if title.is_empty() { format!("Chapter {}", i + 1) } else { title.clone() };
+                        let (start, is_current) = (*start, Some(i) == current);
+                        let title = chapter_title(i, title);
                         div()
                             .id(i)
                             .w_full()
@@ -351,7 +358,9 @@ impl GpuTube {
                                     .text_color(if is_current { themed(TEXT) } else { themed(MUTED) })
                                     .child(title),
                             )
-                            .on_click_hinted(&this.hint_reg(), cx, move |this, _, _, cx| this.seek_to(start, cx))
+                            .on_click_hinted(&this.hint_reg(), cx, move |this, _, _, cx| {
+                                if picker { this.pick_chapter(start, cx); } else { this.seek_to(start, cx); }
+                            })
                     })
                     .collect()
             }),

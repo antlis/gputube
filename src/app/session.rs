@@ -37,8 +37,7 @@ impl GpuTube {
     }
 
     pub(crate) fn open_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.saving = true;
-        self.save_filter.clear();
+        self.open_picker(Picker::Playlists, window, cx);
         self.save_editable = None;
         if self.local_data() {
             self.refresh_local_playlists();
@@ -49,7 +48,7 @@ impl GpuTube {
                 let id = video.clone();
                 self.with_account(cx, move |a| a.save_options(&id), move |this, res, cx| {
                     // Ignore an answer for a video the list has moved on from.
-                    if this.saving && this.current.as_ref().is_some_and(|c| c.id == video) {
+                    if this.picker == Some(Picker::Playlists) && this.current.as_ref().is_some_and(|c| c.id == video) {
                         this.save_editable = Some(res.ok().map(|o| o.into_iter().map(|o| o.id).collect()));
                         cx.notify();
                     }
@@ -61,13 +60,23 @@ impl GpuTube {
                 self.fetch(cx, "playlists", |s| &mut s.playlists.groups, Some("playlists".into()), |cfg, on| yt::playlists(cfg, on));
             }
         }
-        window.focus(&self.save_focus);
+    }
+
+    pub(crate) fn open_picker(&mut self, picker: Picker, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker = Some(picker);
+        self.picker_filter.clear();
+        if picker == Picker::Chapters {
+            self.chapter_shown = None;
+        }
+        window.focus(&self.picker_focus);
         self.sync_embed();
         cx.notify();
     }
 
-    pub(crate) fn close_save(&mut self, cx: &mut Context<Self>) {
-        self.saving = false;
+    pub(crate) fn close_picker(&mut self, cx: &mut Context<Self>) {
+        if self.picker.take() == Some(Picker::Chapters) {
+            self.chapter_shown = None;
+        }
         self.sync_embed();
         cx.notify();
     }
@@ -81,7 +90,7 @@ impl GpuTube {
         } else {
             self.playlists.groups.items()
         };
-        filter_save_targets(groups, &self.save_filter, &self.save_editable)
+        filter_save_targets(groups, &self.picker_filter, &self.save_editable)
     }
 
     /// Apply a local playlist change in memory and persist it on the background writer.
@@ -139,17 +148,31 @@ impl GpuTube {
         cx.notify();
     }
 
-    /// Type to filter, Enter saves to the first match, Esc closes.
-    pub(crate) fn save_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        match edit_text(&mut self.caret, "save", &mut self.save_filter, ev, cx) {
+    pub(crate) fn pick_chapter(&mut self, start: f64, cx: &mut Context<Self>) {
+        self.close_picker(cx);
+        self.seek_to(start, cx);
+    }
+
+    /// Type to filter, Enter selects the first match, Esc closes.
+    pub(crate) fn picker_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        match edit_text(&mut self.caret, "picker", &mut self.picker_filter, ev, cx) {
+            Edit::Submit if self.picker == Some(Picker::Chapters) => {
+                let chapters = self.chapter_list();
+                if let Some(&i) = chapter_matches(&chapters, &self.picker_filter).first() {
+                    self.pick_chapter(chapters[i].0, cx);
+                }
+            }
             Edit::Submit => {
                 if let Some(g) = self.save_targets().into_iter().next() {
                     self.save_to(g, cx);
                 }
             }
-            Edit::Cancel => self.close_save(cx),
-            Edit::Changed => {}
-            Edit::Moved => {}
+            Edit::Cancel => self.close_picker(cx),
+            Edit::Changed if self.picker == Some(Picker::Chapters) => {
+                self.chapter_shown = None;
+                self.chapters_scroll.scroll_to_item(0, ScrollStrategy::Top);
+            }
+            Edit::Changed | Edit::Moved => {}
             Edit::Ignored => {
                 cx.stop_propagation();
                 return;
@@ -464,7 +487,7 @@ impl GpuTube {
         self.playlists.open = None;
         self.watch_later = Load::Idle;
         self.playlist_owner = None;
-        self.saving = false;
+        self.picker = None;
         self.save_editable = None;
         self.menu_lists = None;
         self.video_menu = None;
@@ -966,7 +989,7 @@ impl GpuTube {
 
     pub(crate) fn save_to(&mut self, playlist: Group, cx: &mut Context<Self>) {
         let Some(video) = self.current.clone() else { return };
-        self.close_save(cx);
+        self.close_picker(cx);
         self.save_video_to(video, playlist, cx);
     }
 

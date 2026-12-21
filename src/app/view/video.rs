@@ -19,7 +19,8 @@ impl GpuTube {
             (None, None) => (resume, video.duration.unwrap_or(0.), true, false),
         };
         let filled = if dur > 0. { ((pos / dur) * SEEK_SEGMENTS as f64) as usize } else { 0 };
-        let chapters = self.state.as_ref().filter(|_| self.casting.is_none()).map(|s| s.chapters.clone()).unwrap_or_default();
+        let has_chapters = self.settings.chapters && self.casting.is_none()
+            && self.state.as_ref().is_some_and(|s| !s.chapters.is_empty());
         // Pictures of the video over the bar: the storyboard's sheets that are on disk.
         let storyboard = self.storyboard(cx);
         let sheets: Vec<Option<PathBuf>> = storyboard.as_ref().map_or_else(Vec::new, |sb| (0..sb.sheets.len()).map(|i| self.sheet_path(i)).collect());
@@ -131,14 +132,7 @@ impl GpuTube {
                     .children((0..SEEK_SEGMENTS).map(|i| {
                         let step = dur / SEEK_SEGMENTS as f64;
                         let at = step * i as f64;
-                        // Hover shows the time there and the chapter it falls in; chapter starts
-                        // get a small gap so the bar shows where chapters begin.
-                        let chapter = chapters.iter().rev().find(|(t, _)| *t <= at).map(|(_, title)| title.clone());
-                        let starts_chapter = i > 0 && chapters.iter().any(|(t, _)| *t > 0. && *t >= at && *t < at + step);
-                        let tooltip = match chapter.filter(|c| !c.is_empty()) {
-                            Some(c) => format!("{} · {c}", fmt_duration(at)),
-                            None => fmt_duration(at),
-                        };
+                        let tooltip = fmt_duration(at);
                         let frame = storyboard.as_ref().filter(|_| dur > 0.).map(|sb| (sb.frame(at), sb.w, sb.h));
                         let picture = frame.and_then(|(f, w, h)| sheets.get(f.sheet)?.clone().map(|sheet| (sheet, (f.x, f.y, w, h))));
                         div()
@@ -146,7 +140,6 @@ impl GpuTube {
                             .flex_1()
                             .h_full()
                             .py(px(3.))
-                            .when(starts_chapter, |d| d.ml(px(3.)))
                             .cursor_pointer()
                             .child(div().size_full().bg(if i < filled { themed(ACCENT) } else { themed(BORDER) }))
                             // Pointing at a moment asks for its sheet, so it is there for the next one.
@@ -310,6 +303,14 @@ impl GpuTube {
                                         .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.copy_link_at_time(cx)),
                                 )
                             })
+                            .when(has_chapters, |d| {
+                                d.child(
+                                    icon_button("chapters-button", "chapters", "Chapters", true)
+                                        .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
+                                            this.open_picker(Picker::Chapters, window, cx);
+                                        }),
+                                )
+                            })
                             .when(self.settings.browser_button, |d| {
                                 d.child(
                                     icon_button("browser", "browser", if self.settings.vim { "Open in browser (o)" } else { "Open in browser (O)" }, true)
@@ -373,7 +374,7 @@ impl GpuTube {
         if set.save_button {
             out.push(icon_button("save", "save", "Save to playlist", save_ready).when(save_ready, |d| {
                 d.on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
-                    if this.saving { this.close_save(cx) } else { this.open_save(window, cx) }
+                    if this.picker == Some(Picker::Playlists) { this.close_picker(cx) } else { this.open_save(window, cx) }
                 })
             }));
         }

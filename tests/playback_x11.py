@@ -15,6 +15,8 @@ import time
 
 from native_sabr import fixture
 
+# TEST_CHAPTERS=1 runs the picker scenario instead, with xdotool on the 1280x900 Xvfb display.
+CHAPTERS = os.getenv("TEST_CHAPTERS") == "1"
 GPU = os.getenv("TEST_X11_GPU") == "1"
 APP = Path(os.getenv("TEST_APP", "target/debug/gputube")).resolve()
 HELPER = Path("target/debug/sabr-probe").resolve()
@@ -80,6 +82,37 @@ class RejectedAudio(BaseHTTPRequestHandler):
         pass
 
 
+def exercise_chapters(env, cli, visible):
+    def send(*args):
+        sp.run(["xdotool", *args], env=env, check=True, timeout=4)
+
+    def click(x, y):
+        send("mousemove", str(x), str(y), "click", "1")
+
+    def open_panel():
+        wait(visible)
+        click(1018, 575)  # Chapters beside Open in browser
+        wait(lambda: not visible())
+
+    cli("pause")
+    wait(lambda: "state: paused" in cli("status"))
+    open_panel()
+    send("type", "missing")
+    send("key", "Return", "Escape")
+    wait(visible)
+    assert "position: 0:0" in cli("status")
+    open_panel()
+    send("type", "mid")
+    send("key", "Return")
+    wait(lambda: "position: 0:30" in cli("status"))
+    open_panel()
+    send("type", "final")
+    click(830, 150)  # First filtered row, originally the third chapter
+    wait(lambda: "position: 1:00" in cli("status"))
+    wait(visible)
+    print("Chapter filtering, dismissal, Enter and click seeking passed")
+
+
 def exercise(root, stack):
     def launch(args, **opts):
         p = sp.Popen(args, text=True, **opts)
@@ -123,7 +156,7 @@ def exercise(root, stack):
     folder = root / "XDG_CONFIG_HOME/gputube"
     folder.mkdir()
     (folder / "settings.json").write_text(json.dumps(dict(
-        welcome_seen=True, local_only=True, prefetch=False, native_sabr=True,
+        welcome_seen=True, local_only=True, prefetch=False, native_sabr=not CHAPTERS,
         mpv_args="--ao=null" if GPU else "--ao=null --vo=x11", hwdec=GPU)))
     x = launch(["Xvfb", "-displayfd", "1", "-screen", "0", "1280x900x24",
                 "-nolisten", "tcp"], stdout=sp.PIPE, stderr=sp.DEVNULL)
@@ -164,6 +197,9 @@ def exercise(root, stack):
     stack.callback(previews.shutdown)
     answer = next((cache / "ytdl").glob(f"{video}-*.json"))
     info = json.loads(answer.read_text())
+    if CHAPTERS:
+        info["chapters"] = [dict(start_time=t, end_time=t + 30, title=name)
+                            for t, name in [(0, "Introduction"), (30, "Middle"), (60, "Finale")]]
     info["formats"] = [dict(format_id="sb0", width=160, height=90, columns=1, rows=1,
                             fragments=[dict(url=f"http://127.0.0.1:{previews.server_port}/{part}",
                                             duration=45) for part in ("missing", "second")])]
@@ -173,6 +209,11 @@ def exercise(root, stack):
     wait(visible)
     print(f"open to screen sample {(time.monotonic()-start)*1000:.0f} ms")
     wait(lambda: "state: playing" in cli("status"))
+    if CHAPTERS:
+        exercise_chapters(env, cli, visible)
+        cli("quit")
+        proc.wait(timeout=6)
+        return
     second = cache / "sb-raw/1.bgra"
     wait(lambda: second.exists() and second.stat().st_size == 160 * 90 * 4)
     assert not (cache / "sb-raw/0.bgra").exists()

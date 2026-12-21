@@ -110,11 +110,11 @@ pub(crate) struct GpuTube {
     /// Bumped when the query changes, so a slow suggestion response for an old query is dropped.
     pub(crate) suggest_generation: u64,
     pub(crate) search_focus: FocusHandle,
-    pub(crate) save_filter: String,
+    pub(crate) picker_filter: String,
     /// Ids of the playlists the open Save list may offer (YouTube's own list of ones you can add to):
     /// None while it loads, Some(None) when YouTube didn't say (then every playlist is shown).
     pub(crate) save_editable: Option<Option<HashSet<String>>>,
-    pub(crate) save_focus: FocusHandle,
+    pub(crate) picker_focus: FocusHandle,
     /// Focused when no text field is, so keyboard shortcuts work.
     pub(crate) root_focus: FocusHandle,
     /// Videos queued with "+", played before the list's next video.
@@ -354,8 +354,8 @@ pub(crate) struct GpuTube {
     pub(crate) status_requested: Option<String>,
     /// Video whose end already triggered autoplay.
     pub(crate) ended: Option<String>,
-    /// The "Save to playlist" overlay is open.
-    pub(crate) saving: bool,
+    /// Full-height picker over the right column.
+    pub(crate) picker: Option<Picker>,
     /// Result of the last account action, shown next to its buttons.
     pub(crate) notice: Option<String>,
     /// The notice as last seen by `tick`, and when it appeared; it's cleared after a few seconds.
@@ -507,9 +507,9 @@ impl GpuTube {
             suggest_pick: None,
             suggest_generation: 0,
             search_focus: cx.focus_handle(),
-            save_filter: String::new(),
+            picker_filter: String::new(),
             save_editable: None,
-            save_focus: cx.focus_handle(),
+            picker_focus: cx.focus_handle(),
             root_focus,
             up_next: store::load_data("up_next").unwrap_or_default(),
             lower: Lower::Recommended,
@@ -641,7 +641,7 @@ impl GpuTube {
             status: None,
             status_requested: None,
             ended: None,
-            saving: false,
+            picker: None,
             notice: None,
             notice_seen: None,
             downloads: HashMap::new(),

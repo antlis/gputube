@@ -10,7 +10,7 @@ pub(crate) const TOGGLES: &[Toggle] = &[
     ("Local only", "Keep subscriptions, playlists and history on this device; don't sync or write them to YouTube", |s| &mut s.local_only),
     ("Tab counters", "Counts next to the Subscriptions, Playlists and History tabs", |s| &mut s.tab_counts),
     ("Recommendations", "Your YouTube home feed under the player", |s| &mut s.recommendations),
-    ("Chapters", "Chapters tab under the player, for videos that have them", |s| &mut s.chapters),
+    ("Chapters", "Chapters button and tab for videos that have chapters", |s| &mut s.chapters),
     ("Description", "Description tab under the player, loaded when you open it", |s| &mut s.description),
     ("Transcript", "Transcript tab under the player: the captions as text, searchable; click a line to jump there", |s| &mut s.transcript),
     ("Comments", "Comments tab under the player, loaded when you open it", |s| &mut s.comments),

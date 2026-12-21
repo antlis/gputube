@@ -65,7 +65,7 @@ impl GpuTube {
         self.status = None;
         self.status_requested = None;
         self.playlist_owner = None;
-        self.saving = false;
+        self.picker = None;
         self.save_editable = None;
         self.menu_lists = None;
         self.video_menu = None;

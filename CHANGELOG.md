@@ -6,6 +6,8 @@ may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
 ## Unreleased
 
+- Open Chapters beside Open in browser to filter by title or timestamp. Click a chapter or press Enter to jump to the first match. The seek bar keeps its thumbnail previews and no longer shows chapter markers.
+
 ## 0.55.0 - 2026-12-21
 
 - All packages include the experimental native SABR helper. Switch between Direct (default) and Native SABR under Settings → Player → mpv source. Public SABR playback can still fall back to Direct.
