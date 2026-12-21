@@ -1,5 +1,40 @@
 use super::*;
 
+enum Refresh<T> {
+    Replace,
+    Append,
+    Preview(fn(&mut Vec<T>, &[T])),
+}
+
+// Update cached rows in place so the user's selection stays stable during the scan.
+// Only the confirmed results are kept and persisted when the scan finishes.
+fn preview_live(rows: &mut Vec<Video>, batch: &[Video]) {
+    for video in batch {
+        if let Some(old) = rows.iter_mut().find(|old| old.id == video.id) {
+            old.clone_from(video);
+        } else {
+            rows.push(video.clone());
+        }
+    }
+}
+
+fn live_channels(subs: &[Group], feed: &[Video], previous: &[Video], group: Option<&ChannelGroup>, muted: &HashSet<String>) -> Vec<String> {
+    let likely: HashSet<_> = feed.iter().chain(previous).filter(|v| v.live).filter_map(channel_of).collect();
+    let members = group.map(|g| g.channels.iter().collect::<HashSet<_>>());
+    let mut seen = HashSet::new();
+    let mut channels: Vec<_> = subs.iter()
+        .filter(|g| g.id != FEED_ID)
+        .map(|g| if g.id.starts_with("UC") { &g.id } else { &g.url })
+        .filter(|id| seen.insert(*id))
+        .collect();
+    // Hints only affect order. A channel omitted from the feed can still be live.
+    channels.sort_by_key(|id| {
+        let hidden = muted.contains(*id) || members.as_ref().is_some_and(|m| !m.contains(*id));
+        (hidden, !likely.contains(id.as_str()))
+    });
+    channels.into_iter().cloned().collect()
+}
+
 impl GpuTube {
     /// Stream a yt-dlp listing into `slot` in the background. New entries appear as they arrive,
     /// unless the slot already shows a list (cached or a refresh), which stays until the new one
@@ -13,25 +48,26 @@ impl GpuTube {
         cache: Option<String>,
         f: impl FnOnce(&Config, &mut dyn FnMut(T)) -> Result<(), String> + Send + 'static,
     ) {
-        self.fetch_done(cx, key, slot, cache, false, f, |_, _| {});
+        self.fetch_done(cx, key, slot, cache, Refresh::Replace, f, |_, _| {});
     }
 
     /// `fetch`, for a fetch that also returns something: `append` adds its items to the list on
     /// screen instead of replacing it, and `done` gets what `f` returned (only when it succeeded).
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn fetch_done<T, R>(
+    fn fetch_done<T, R>(
         &mut self,
         cx: &mut Context<Self>,
         key: &'static str,
         slot: fn(&mut Self) -> &mut Load<T>,
         cache: Option<String>,
-        append: bool,
+        refresh: Refresh<T>,
         f: impl FnOnce(&Config, &mut dyn FnMut(T)) -> Result<R, String> + Send + 'static,
         mut done: impl FnMut(&mut Self, R) + 'static,
     ) where
         T: Clone + Send + Serialize + DeserializeOwned + 'static,
         R: Send + 'static,
     {
+        let append = matches!(refresh, Refresh::Append);
         let generation = self.generations.get(key).map_or(0, |g| g + 1);
         self.generations.insert(key, generation);
         if let (Some(name), Load::Idle) = (&cache, slot(self)) {
@@ -73,6 +109,12 @@ impl GpuTube {
                         return false;
                     }
                     if keep_old {
+                        if !new.is_empty() && !is_finished {
+                            if let (Refresh::Preview(merge), Load::Loading(rows)) = (&refresh, slot(this)) {
+                                merge(rows, &new);
+                                cx.notify();
+                            }
+                        }
                         fresh.extend(new);
                     } else if let Load::Loading(v) = slot(this) {
                         if !new.is_empty() {
@@ -249,7 +291,7 @@ impl GpuTube {
             "history",
             |s| &mut s.yt_history,
             Some("history".into()),
-            false,
+            Refresh::Replace,
             move |cfg, on| yt::history(cfg, account, HISTORY_PAGE, on),
             |this, next| this.yt_history_next = next,
         );
@@ -285,7 +327,7 @@ impl GpuTube {
             "history",
             |s| &mut s.yt_history,
             Some("history".into()),
-            true,
+            Refresh::Append,
             move |cfg, on| {
                 yt::history_more(cfg, account, &token, HISTORY_PAGE, &mut |v| {
                     if !seen.contains(&v.id) {
@@ -713,20 +755,22 @@ impl GpuTube {
         if self.live_at.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) && !matches!(self.live, Load::Failed(_)) {
             return;
         }
-        let channels: Vec<String> = self
-            .subs
-            .groups
-            .items()
-            .iter()
-            .filter(|g| g.id != FEED_ID)
-            .map(|g| if g.id.starts_with("UC") { g.id.clone() } else { g.url.clone() })
-            .collect();
-        if channels.is_empty() && !matches!(self.subs.groups, Load::Ready(_)) {
+        let subs = self.subs.groups.items();
+        if !subs.iter().any(|g| g.id != FEED_ID) && !matches!(self.subs.groups, Load::Ready(_)) {
             // Subscriptions are still on their way; `after_load("subs")` calls back.
             return;
         }
+        // Read the same cache used for display before scheduling the first wave of requests.
+        if self.cfg.has_auth() && matches!(self.live, Load::Idle) {
+            self.live = Load::Ready(store::load_list("subs.live").unwrap_or_default());
+        }
+        let channels = live_channels(subs, self.feed.items(), self.live.items(), self.active_group(), &self.flags.muted);
         self.live_at = Some(Instant::now());
-        self.fetch(cx, "subs.live", |s| &mut s.live, Some("subs.live".into()), move |cfg, on| yt::live_subscriptions(cfg, &channels, on));
+        self.fetch_done(
+            cx, "subs.live", |s| &mut s.live, Some("subs.live".into()), Refresh::Preview(preview_live),
+            move |cfg, on| yt::live_subscriptions(cfg, &channels, on),
+            |_, _| {},
+        );
     }
 
     /// The left column's list in display order (same order the views render).
@@ -832,5 +876,42 @@ impl GpuTube {
             }
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn live(id: &str) -> Video {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "title": id, "channel_url": format!("https://www.youtube.com/channel/{id}"), "live": true
+        })).unwrap()
+    }
+
+    #[test]
+    fn large_live_scan_checks_feed_and_previous_hits_in_first_wave() {
+        let mut subs: Vec<Group> = (0..1000).map(|i| Group {
+            id: format!("UC{i}"), title: String::new(), url: String::new(), thumb: None, subscribers: None, privacy: None,
+        }).collect();
+        subs.push(subs[999].clone());
+        let feed = [live("UC999"), live("UC998"), live("UC997"), live("UCother")];
+        let group = ChannelGroup { name: "Group".into(), channels: vec!["UC999".into(), "UC998".into(), "UC900".into(), "UC901".into()] };
+        let queue = live_channels(&subs, &feed, &[live("UC901")], Some(&group), &HashSet::from(["UC998".into()]));
+        assert_eq!(&queue[..3], ["UC901", "UC999", "UC900"]);
+        assert_eq!(queue.len(), 1000);
+        let all: HashSet<_> = queue.iter().collect();
+        assert!(subs.iter().all(|g| all.contains(&g.id)));
+    }
+
+    #[test]
+    fn live_refresh_previews_new_streams_and_updates_existing_rows_once() {
+        let mut rows = vec![live("old"), live("ongoing")];
+        let mut current = live("ongoing");
+        current.views = Some(42);
+        let batch = [current.clone(), live("new")];
+        preview_live(&mut rows, &batch);
+        preview_live(&mut rows, &batch);
+        assert_eq!(rows, [live("old"), current, live("new")]);
     }
 }
