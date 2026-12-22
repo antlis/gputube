@@ -383,7 +383,7 @@ class Session:
         try:
             res = sp.run([
                 "ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0",
-                "-i", str(frames_dir / "frames.txt"), "-vf", "fps=8,format=yuv420p",
+                "-i", str(frames_dir / "frames.txt"), "-vf", "fps=8,pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p",
                 "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
                 "-movflags", "+faststart", str(video),
             ], env=self.env, capture_output=True, text=True, timeout=30)

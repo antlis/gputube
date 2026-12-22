@@ -32,7 +32,7 @@ jobs:
             libasound2-dev libfontconfig-dev libfreetype-dev \
             libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libssl-dev libzstd-dev libvulkan-dev \
-            xvfb i3 xdotool imagemagick ffmpeg mesa-vulkan-drivers \
+            xvfb i3 xdotool imagemagick ffmpeg yt-dlp mesa-vulkan-drivers \
             libx11-6 libxcb-shape0 libxcb-xkb1 libxcb-randr0 libxcb-xfixes0 libxcb-render0 \
             libxcb-render-util0 libxcb-image0 libxcb-keysyms1 libxcb-icccm4 libxcb-xinerama0 \
             libxkbcommon-x11-0 libgl1 libegl1 libfontconfig1 libfreetype6 libasound2 \
