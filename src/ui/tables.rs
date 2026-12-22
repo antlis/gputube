@@ -110,11 +110,11 @@ pub(crate) const BUTTON_TOGGLES: [Toggle; 13] = [
     ("Dislike", "Dislike the video, or remove your dislike", |s| &mut s.dislike_button),
     ("Volume", "Mute button and volume bar on the player controls", |s| &mut s.volume_control),
     ("Subtitles", "CC button: subtitles on / off for the video (V); on the hover bar over the video, or under the player without it (hover controls off, picture-in-picture, casting); language and size are under Subtitles", |s| &mut s.subtitles_button),
-    ("Cast", "Send the video to another device (T); the button shows once a Cast command (Settings) or a [cast] target (config.toml) exists", |s| &mut s.cast_button),
-    ("Share", "Copy the video's link", |s| &mut s.share_button),
-    ("Share at current time", "Copy the video's link so it opens at the current time", |s| &mut s.share_time_button),
-    ("Open in browser", "Open the video's page in your default browser", |s| &mut s.browser_button),
-    ("Download", "Save the video to your Downloads folder", |s| &mut s.download_button),
+    ("Cast", "Show Cast targets in the video's right-click menu (T casts to the first); appears once a Cast command (Settings) or a [cast] target (config.toml) exists", |s| &mut s.cast_button),
+    ("Share", "Show Copy link in the video's right-click menu", |s| &mut s.share_button),
+    ("Share at current time", "Show Copy link at current time in the video's right-click menu", |s| &mut s.share_time_button),
+    ("Open in browser", "Show Open in browser in the video's right-click menu", |s| &mut s.browser_button),
+    ("Download", "Show Download in the video's right-click menu", |s| &mut s.download_button),
 ];
 
 pub(crate) const INFO_TOGGLES: [Toggle; 4] = [

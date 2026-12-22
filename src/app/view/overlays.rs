@@ -122,7 +122,7 @@ impl GpuTube {
     }
 
     /// Overflow chooser for header tabs that do not fit in the current left pane.
-    pub(crate) fn render_tab_overflow_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(crate) fn render_tab_overflow_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
         if !self.tab_overflow {
             return None;
         }
@@ -130,6 +130,7 @@ impl GpuTube {
         let left_px = if self.right_collapsed { win_w } else { win_w * self.column_fraction() };
         let (_, hidden, _) = self.header_tabs_layout(left_px);
         if hidden.is_empty() {
+            self.tab_overflow = false;
             return None;
         }
         let left = (left_px - 212.).max(8.);

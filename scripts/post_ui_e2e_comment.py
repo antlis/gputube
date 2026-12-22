@@ -107,6 +107,12 @@ def read_results(path):
         return None
 
 
+def case_media_names(case):
+    names = list(case.get("screenshots") or [])
+    names += [case[key] for key in ("video_preview", "video") if case.get(key)]
+    return names
+
+
 def build_comment(results, media_urls, failures_note, run_url):
     lines = [MARKER, ""]
     if results is None:
@@ -128,7 +134,8 @@ def build_comment(results, media_urls, failures_note, run_url):
         "Comfortable densities, semantic row states, thumbnail-only watched dimming, duration "
         "overlays, focusable More/menu navigation, focus restoration, History Undo, Clear filter "
         "recovery, Play-all Keep/Replace/Cancel prompts, narrow tab overflow, direct search "
-        "filters, restore rails, reversible Cinematic focus/scroll layout, and an mp4 recording per case.",
+        "filters, restore rails, reversible Cinematic focus/scroll layout, and inline "
+        "screen-recording previews with full mp4 downloads for the density cases.",
         "",
     ]
     if failures_note:
@@ -140,20 +147,27 @@ def build_comment(results, media_urls, failures_note, run_url):
         if case.get("error"):
             lines.append(f"`{case['error']}`")
         video = case.get("video")
+        preview = case.get("video_preview")
+        if preview and preview in media_urls:
+            lines += ["", f"![Screen recording preview]({media_urls[preview]})", ""]
         if video and video in media_urls:
-            lines.append(f"[▶ Screen recording ({video})]({media_urls[video]})")
+            if preview and preview in media_urls:
+                lines.append(f"[▶ Full screen recording ({video})]({media_urls[video]})")
+            else:
+                lines.append(f"[▶ Screen recording ({video})]({media_urls[video]})")
         shots = case.get("screenshots") or []
         if shots:
             failed_case = case.get("status") != "passed"
             if not failed_case:
-                lines.append("<details><summary>Screenshots</summary>")
+                lines += ["", "<details>", "<summary>Screenshots</summary>", ""]
             for shot in shots:
                 if shot in media_urls:
                     lines.append(f"![{shot}]({media_urls[shot]})")
                 else:
                     lines.append(f"- `{shot}` (see `ui-e2e-media` artifact)")
+                lines.append("")
             if not failed_case:
-                lines.append("</details>")
+                lines += ["</details>", ""]
         lines.append("")
     if not media_urls:
         lines.append("_Inline media is unavailable for this run (media branch upload failed or token is read-only). "
@@ -205,7 +219,9 @@ def main():
     media = []
     if out_dir.exists():
         for case in (results or {}).get("cases", []):
-            for name in (case.get("screenshots") or []) + ([case["video"]] if case.get("video") else []):
+            if not isinstance(case, dict):
+                continue
+            for name in case_media_names(case):
                 path = contained_file(out_dir, name)
                 if path is not None and path not in media:
                     media.append(path)

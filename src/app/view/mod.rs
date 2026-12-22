@@ -581,6 +581,9 @@ impl Render for GpuTube {
                 None => self.vim_scroll.scroll_to_item(self.vim_cursor, ScrollStrategy::Center),
             }
         }
+        if self.picker.is_some() || self.channel_menu.is_some() || self.playlist_menu.is_some() {
+            self.kb_focus = None;
+        }
         // The ring follows its element if the layout moved it since the last frame. A layout
         // just restored by Cinematic already put it back, so skip the stale target once.
         if self.kb_focus.is_some() && !self.kb_hold {
@@ -589,12 +592,17 @@ impl Render for GpuTube {
         }
         self.kb_hold = false;
         let kb_ring = self.kb_focus.map(|b| {
+            let win = window.viewport_size();
+            let x = (b.origin.x - px(2.)).max(px(0.));
+            let y = (b.origin.y - px(2.)).max(px(0.));
+            let right = (b.origin.x + b.size.width + px(2.)).min(win.width);
+            let bottom = (b.origin.y + b.size.height + px(2.)).min(win.height);
             div()
                 .absolute()
-                .left(b.origin.x - px(2.))
-                .top(b.origin.y - px(2.))
-                .w(b.size.width + px(4.))
-                .h(b.size.height + px(4.))
+                .left(x)
+                .top(y)
+                .w((right - x).max(px(0.)))
+                .h((bottom - y).max(px(0.)))
                 .rounded_md()
                 .border_2()
                 .border_color(themed(FOCUS))
@@ -672,11 +680,11 @@ impl Render for GpuTube {
                         .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_right_collapsed(cx)),
                 )
             })
-            .children(kb_ring)
             .children(self.render_tab_overflow_menu(window, cx))
             .children(self.render_channel_menu(window, cx))
             .children(self.render_video_menu(window, cx))
             .children(self.render_playlist_menu(window, cx))
+            .children(kb_ring)
             .children(self.render_queue_prompt(window, cx))
             .children(self.render_quit_prompt(cx))
             .children(self.render_toasts(cx))
@@ -690,7 +698,7 @@ impl Render for GpuTube {
                 // the press is down (text_press); a plain move after release must not extend.
                 this.text_drag(e.position, cx);
                 let Some(split) = this.dragging else { return };
-                if this.cinematic {
+                if this.cinematic && !matches!(split, Split::Continue) {
                     this.dragging = None;
                     return;
                 }

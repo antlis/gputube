@@ -272,7 +272,7 @@ impl GpuTube {
                 self.chip(("group", i), g.name.clone(), active.as_deref() == Some(g.name.as_str()))
                     // Channel count, dimmer than the name.
                     .child(div().ml(px(6.)).opacity(0.6).child(shown.to_string()))
-                    .tooltip(tip(note))
+                    .tooltip(tip_left(note))
                     .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.select_group(Some(name.clone()), cx)),
             );
         }
@@ -285,7 +285,7 @@ impl GpuTube {
             bar = bar.child(
                 self.chip("delete-group", if confirming { "Delete group?" } else { "Delete" }, confirming)
                     .when(!confirming, |d| d.text_color(themed(MUTED)))
-                    .tooltip(tip("Click twice to delete this group (channels stay subscribed)"))
+                    .tooltip(tip_left("Click twice to delete this group (channels stay subscribed)"))
                     .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.delete_group(name.clone(), cx)),
             );
         }
@@ -321,7 +321,7 @@ impl GpuTube {
                 self.chip(("member", i), g.name.clone(), member)
                     // Channel count, as in the group bar of the list.
                     .child(div().ml(px(6.)).opacity(0.6).child(shown.to_string()))
-                    .tooltip(tip(note))
+                    .tooltip(tip_left(note))
                     .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.toggle_membership(&name, &ch, cx)),
             );
         }
@@ -573,7 +573,7 @@ impl GpuTube {
                             .when(compact, |d| d.truncate())
                             .when(!compact, |d| d.whitespace_normal().line_clamp(2))
                             .child(title)
-                            .tooltip(tip(title_tip)),
+                            .tooltip(tip_left(title_tip)),
                     )
                     .child(
                         div()
@@ -1233,7 +1233,7 @@ impl GpuTube {
                         .border_color(themed(BORDER))
                         .hover(|d| d.bg(themed(HOVER)))
                         .child(svg().path(icons::path("arrow-left")).size(px(16.)).mr_3().flex_none().text_color(themed(MUTED)))
-                        .tooltip(tip(back.trim_start_matches("← ").to_string()))
+                        .tooltip(tip_left(back.trim_start_matches("← ").to_string()))
                         .items_center()
                         .child(div().flex_1().min_w_0().text_color(themed(TEXT)).truncate().child(open.title.clone()))
                         .children(flag_chips)
@@ -1391,6 +1391,7 @@ impl GpuTube {
                                         this.channel_menu = None;
                                         this.video_menu = None;
                                         this.confirm_delete_playlist = None;
+                                        this.kb_focus = None;
                                         this.playlist_menu = Some((g.clone(), ev.position, Instant::now()));
                                         this.menu_hovered = false;
                                         cx.notify();
@@ -1403,6 +1404,7 @@ impl GpuTube {
                                     cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                                         this.confirm_unsub = None;
                                         this.video_menu = None;
+                                        this.kb_focus = None;
                                         this.channel_menu = Some((g.clone(), ev.position, Instant::now()));
                                         this.menu_hovered = false;
                                         cx.notify();
@@ -1429,7 +1431,7 @@ impl GpuTube {
                                     .truncate()
                                     .when(muted, |d| d.text_color(themed(MUTED)))
                                     .child(group.title.clone())
-                                    .tooltip(tip(group.title.clone())),
+                                    .tooltip(tip_left(group.title.clone())),
                             )
                             .when_some(group.privacy.clone(), |d, p| {
                                 let icon = match p.as_str() { "Private" => "lock", "Unlisted" => "link", _ => "globe" };

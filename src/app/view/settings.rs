@@ -226,7 +226,7 @@ impl GpuTube {
             .when(label == "Cast command", |d| {
                 d.child(div().text_xs().text_color(themed(MUTED)).child(self.selectable(
                     "settings-cast-command-hint",
-                    "Casts the video with this command (T or the Cast button) and replaces the [cast] targets in config.toml; empty uses those. \
+                    "Casts the video with this command (T or the Cast row in the video's right-click menu) and replaces the [cast] targets in config.toml; empty uses those. \
                      {url} is the video's link; {start} (seconds), {id} and {title} work too. Quote arguments that contain spaces. \
                      It is not run through a shell, and it only sends the video: control of the receiver needs a target in config.toml.",
                     cx,

@@ -35,5 +35,35 @@ class ContainedFileTests(unittest.TestCase):
         self.assertIsNone(post.contained_file(self.out, "dir.png"))
 
 
+class CommentRenderingTests(unittest.TestCase):
+    def test_media_names_include_preview_and_video(self):
+        case = {"screenshots": ["a.png", "b.png"], "video_preview": "clip-preview.gif", "video": "clip.mp4"}
+        self.assertEqual(post.case_media_names(case), ["a.png", "b.png", "clip-preview.gif", "clip.mp4"])
+
+    def test_passed_case_renders_inline_preview_and_markdown_details(self):
+        results = {"passed": 1, "failed": 0, "cases": [{
+            "status": "passed", "title": "Case", "duration_ms": 1234,
+            "screenshots": ["shot.png"], "video_preview": "preview.gif", "video": "clip.mp4",
+        }]}
+        urls = {
+            "shot.png": "https://example.test/shot.png",
+            "preview.gif": "https://example.test/preview.gif",
+            "clip.mp4": "https://example.test/clip.mp4",
+        }
+        body = post.build_comment(results, urls, "", "https://example.test/run")
+        self.assertIn("![Screen recording preview](https://example.test/preview.gif)", body)
+        self.assertIn("[▶ Full screen recording (clip.mp4)](https://example.test/clip.mp4)", body)
+        self.assertIn("<details>\n<summary>Screenshots</summary>\n\n![shot.png](https://example.test/shot.png)\n\n</details>", body)
+
+    def test_failed_case_shows_images_without_details(self):
+        results = {"passed": 0, "failed": 1, "cases": [{
+            "status": "failed", "title": "Broken", "error": "boom",
+            "screenshots": ["failed.png"],
+        }]}
+        body = post.build_comment(results, {"failed.png": "https://example.test/failed.png"}, "", "https://example.test/run")
+        self.assertNotIn("<details>", body)
+        self.assertIn("![failed.png](https://example.test/failed.png)", body)
+
+
 if __name__ == "__main__":
     unittest.main()

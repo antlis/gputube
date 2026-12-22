@@ -40,10 +40,10 @@ session bus the app runs as before.
 
 ## Cast targets
 
-The **Cast** button (or **T**) sends the playing video's page link and position to another device,
-and pauses the video here. The app knows no device itself: you tell it what to run. The button shows
-only when a target exists (one button per target; **T** casts to the first, in name order), and
-Settings → Player buttons → Cast hides it.
+The **Cast** entries in a video's right-click menu (or **T**) send that video's page link and
+position to another device, and pause the local video when it is the one playing. The app knows no
+device itself: you tell it what to run. The entries show only when a target exists (one entry per
+target; **T** casts to the first, in name order), and Settings → Player buttons → Cast hides them.
 
 **A Chromecast or Google TV** (the common case) works through [`catt`](https://github.com/skorokithakis/catt)
 ("Cast All The Things"), a small command-line tool; no account or token is needed. Install it
@@ -123,7 +123,7 @@ the field is emptied. A `url` target needs `config.toml`, because the field only
   title, and the main video area (picture, title, channel, details) follows the receiver to the video
   playing there. **Previous** / **Next** (also **N** and **P**, and the player's own buttons) move
   through the receiver's queue. A `command` target casts only the first video of a list. T and
-  the Cast button still send just the playing video.
+  the Cast entry for the current video still send just the playing video.
 
   **History:** when you are logged in, each video that starts on a `url` receiver is put in your
   YouTube history (the app asks YouTube to mark it watched, through yt-dlp and your browser login,

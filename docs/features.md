@@ -134,20 +134,23 @@ stay saved on this device whichever mode you choose.
   only the ones you saved from other people.
 - **Add a whole playlist to Up next** with one button in the playlist header.
 - **Right-click any video or use its ⋯ More button** (Recommended, History, a channel's videos,
-  New uploads, up next, Watch later, search results): **Copy link**, **Add to Up next** (or remove
-  it), **Save to Watch later**, and below a divider your own playlists in a scrolling list (the
-  ones YouTube's Save menu offers), ticked where the video already is; a filter field narrows
-  the playlists, and clicking one adds the video or a ticked one removes it. History rows also
-  offer **Remove from history**; open playlists offer **Remove from …**. Logged out you get
-  Copy link and Up next only. Escape or a click elsewhere closes it, and while it is open Tab
-  moves the focus ring through its actions.
+  New uploads, up next, Watch later, search results): **Cast** targets (when configured), **Open
+  in browser**, **Download** (or **Delete downloaded file** once saved), **Copy link** and **Copy
+  link at current time** together, **Play in separate window**, **Add to Up next** (or remove it),
+  **Save to Watch later**, and below a divider your own playlists in a scrolling list (the ones
+  YouTube's Save menu offers), ticked where the video already is; a filter field narrows the
+  playlists, and clicking one adds the video or a ticked one removes it. History rows also offer
+  **Remove from history**; open playlists offer **Remove from …**. Cast, Open in browser, Download,
+  Copy link and Copy link at current time follow their toggles under Settings → Player buttons (all
+  on by default). Escape or a click elsewhere closes the menu, and while it is open Tab moves the
+  focus ring through its actions.
 - **Player menus**: the hover-bar gear (also in fullscreen) opens the settings panel anchored to
   the video's bottom-right: quality, playback speed, audio track (when there are several), Audio
-  only, loop and sleep timer. Right-clicking the playing video opens a separate context menu at
-  the pointer with Loop, **Stats**, copy link at current time, casting, separate window, copy link,
-  Up next, downloaded-file and Watch later actions. On X11 the menus open over the still-playing
-  video; they stay open until an outside click or Escape (which closes the menu first, then leaves
-  fullscreen on mpv).
+  only, loop and sleep timer. Right-clicking the playing video opens the same video context menu
+  at the pointer with Loop and **Stats** first, then Cast, Open in browser, Download, Copy link,
+  Copy link at current time, Play in separate window, Up next, history and Watch later actions. On
+  X11 the menus open over the still-playing video; they stay open until an outside click or Escape
+  (which closes the menu first, then leaves fullscreen on mpv).
 - A notice confirms every action (or says why YouTube refused it, e.g. for playlists you
   saved from someone else, which you can't edit).
 
@@ -239,9 +242,10 @@ stay saved on this device whichever mode you choose.
   (or `z` again) returns the previous split, tab, focus ring and list scroll position. It never
   writes the Cinematic sizes to settings or interrupts playback.
 - **Player actions**: below the playback row, library actions carry labels
-  (**Subscribe**, **Save**, **Watch later**) beside grouped utility buttons (download, cast,
-  share, refresh, player settings, history, subtitles, chapters and browser) as enabled in
-  Settings. Groups wrap as units in a narrow player column, and the title scales up in Cinematic.
+  (**Subscribe**, **Save**, **Watch later**) beside grouped utility buttons (refresh, player
+  settings, history, subtitles and chapters) as enabled in Settings. Cast, Download, Open in
+  browser, Copy link and Copy link at current time live in the video's right-click menu instead.
+  Groups wrap as units in a narrow player column, and the title scales up in Cinematic.
 - **Resizable player**: drag the divider between the video and the lower pane anywhere, up to
   the top; `E` gives the lower pane the whole right column and back; `⇧E` does the same for the player. The left column collapses too
   (`B`, or drag its divider to the edge), and so does the right one (`⇧B`, or drag the divider
@@ -285,7 +289,7 @@ Everything is a toggle or a field on the Settings page, which has its own search
 | Account | **Sign in with Google** (TV device-code sign-in; add or switch saved accounts), or **Use browser cookies instead** and import a `cookies.txt` (see [Login](login.md)) |
 | Tabs & lists | Subscriptions, Playlists, History, Downloads, Description, Comments and Watch later tabs (the last two off by default), **Compact video rows** (off gives 84 px Comfortable rows), **Shorts** (everywhere), **Local only** (keep subscriptions, playlists and history on this device) |
 | Recommendations | Source, comma-separated topics, **Mix topics evenly**, **Hide watched videos** |
-| Buttons | Back / forward, Subscribe, Save to playlist, Watch later, Like, Dislike, Volume, Subtitles, Cast, Share, Share at current time, Open in browser, Download |
+| Buttons | Back / forward, Subscribe, Save to playlist, Watch later, Like, Dislike, Volume, Subtitles (under-player buttons), plus Cast, Share, Share at current time, Open in browser and Download as entries in the video's right-click menu |
 | Subtitles | On/off, language(s), auto-generated captions, size |
 | Player | Max quality (480p–4K), autoplay, **audio only**, prefer hardware-friendly codecs (skip AV1), hardware decoding, hover controls on the video, mpv's own controls and hotkeys, speed |
 | SponsorBlock | **Skip sponsored segments**, choosing which: sponsor, self-promotion, like/subscribe reminders, intro, credits, preview, filler, non-music |

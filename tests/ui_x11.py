@@ -23,8 +23,9 @@ Run with the project's Nix environment (or an equivalent system setup):
 
     source .nix-env && python3 tests/ui_x11.py
 
-Set E2E_MEDIA=on to also record an mp4 per theme with ffmpeg; screenshots
-and results.json are always written to E2E_OUT_DIR (default e2e-artifacts/ui).
+Set E2E_MEDIA=on to also record an mp4 and inline GIF preview per density with
+ffmpeg; screenshots and results.json are always written to E2E_OUT_DIR
+(default e2e-artifacts/ui).
 """
 from contextlib import ExitStack
 import json
@@ -184,6 +185,7 @@ class Session:
         self.sock = root / "XDG_RUNTIME_DIR/gputube.sock"
         self.recorder = None
         self.video = None
+        self.video_preview = None
         self.lock = threading.Lock()
         self.record_stop = None
         self.record_thread = None
@@ -337,6 +339,7 @@ class Session:
         if not MEDIA:
             return
         self.video = f"{self.label}-theme.mp4"
+        self.video_preview = f"{self.label}-preview.gif"
         self.record_dir = self.root / f"rec-{self.label}"
         self.record_dir.mkdir()
         stop = self.record_stop = threading.Event()
@@ -375,9 +378,11 @@ class Session:
         stop = self.record_stop
         thread = self.record_thread
         name = self.video
+        preview_name = self.video_preview
         self.record_stop = None
         self.record_thread = None
         self.video = None
+        self.video_preview = None
         stop.set()
         if thread:
             thread.join(timeout=12)
@@ -407,6 +412,25 @@ class Session:
             return
         if res.returncode == 0 and video.exists():
             self.video = name
+            if preview_name:
+                preview = self.out_dir / preview_name
+                preset = "fps=5,scale=560:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=bayer:bayer_scale=3"
+                try:
+                    gif = sp.run([
+                        "ffmpeg", "-y", "-loglevel", "error", "-i", str(video),
+                        "-vf", preset, "-loop", "0", str(preview),
+                    ], env=self.env, capture_output=True, text=True, timeout=30)
+                except (OSError, sp.TimeoutExpired) as e:
+                    gif = None
+                    print(f"warning: screen preview encode failed: {e}")
+                if gif is not None and gif.returncode == 0 and preview.exists():
+                    self.video_preview = preview_name
+                else:
+                    print(f"warning: screen preview encode failed: {gif.stderr.strip() if gif else 'timeout'}")
+                    try:
+                        preview.unlink()
+                    except OSError:
+                        pass
             shutil.rmtree(frames_dir, ignore_errors=True)
         else:
             print(f"warning: screen recording encode failed: {res.stderr.strip()}")
@@ -628,7 +652,10 @@ def exercise_theme(session, theme, palette, screenshots, compact):
 
     bounds = wait(lambda: find_menu_bounds(session.capture()), timeout=3)
     menu_top, menu_left = bounds
-    session.click_client(menu_left + 120, menu_top + 176)
+    shot("history-menu")
+    # Row-menu height: title, browser, download, both copy actions, separate-window and Up next
+    # rows precede Remove from history (36 px rows after the 32 px title and menu padding).
+    session.click_client(menu_left + 120, menu_top + 290)
     wait(lambda: row_has(session.capture(), palette["SELECTED"], 1), timeout=8)
     shot("history-removed")
     session.key("ctrl+z")
@@ -678,7 +705,7 @@ def run_theme(theme, root, out_dir, compact):
     density = "compact" if compact else "comfortable"
     screenshots = []
     case = dict(name=f"{theme}-{density}", title=f"{theme.capitalize()} {density} rows and controls",
-                status="passed", duration_ms=0, screenshots=screenshots, video=None)
+                status="passed", duration_ms=0, screenshots=screenshots, video=None, video_preview=None)
     session = Session(root, theme, out_dir, compact)
     try:
         with session:
@@ -695,6 +722,7 @@ def run_theme(theme, root, out_dir, compact):
                         pass
             session.stop_recording()
             case["video"] = session.video
+            case["video_preview"] = session.video_preview
     except Exception as e:
         if case["status"] == "passed":
             case["status"] = "failed"

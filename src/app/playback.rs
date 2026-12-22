@@ -155,7 +155,7 @@ impl GpuTube {
             && self.picked_quality() != Some(0);
         if let Some(e) = &self.embed {
             let mut e = e.borrow_mut();
-            if !menu_over_player {
+            if self.video_menu.is_none() {
                 e.set_hole(None);
             }
             // While a menu is over the video, the app gets the pointer so the backdrop closes it.

@@ -176,12 +176,12 @@ impl GpuTube {
             return;
         }
         if k.key == "escape" {
-            if self.tab_overflow {
+            if self.picker.is_some() {
+                self.close_picker(window, cx);
+            } else if self.tab_overflow {
                 self.tab_overflow = false;
             } else if self.searching && self.search_filters_open {
                 self.search_filters_open = false;
-            } else if self.picker.is_some() {
-                self.close_picker(window, cx);
             } else if self.searching {
                 self.close_search(window, cx);
             } else if matches!(self.tab, Tab::Subscriptions | Tab::Playlists) {
@@ -323,12 +323,12 @@ impl GpuTube {
                 return true;
             }
             if token == "escape" || token == "backspace" {
-                if self.tab_overflow {
+                if self.picker.is_some() {
+                    self.close_picker(window, cx);
+                } else if self.tab_overflow {
                     self.tab_overflow = false;
                 } else if self.searching && self.search_filters_open {
                     self.search_filters_open = false;
-                } else if self.picker.is_some() {
-                    self.close_picker(window, cx);
                 } else if self.searching {
                     self.close_search(window, cx);
                 } else if matches!(self.tab, Tab::Subscriptions | Tab::Playlists) {
@@ -510,6 +510,9 @@ impl GpuTube {
 
     /// Enter / Space on the focus ring: do what clicking that thing does.
     pub(crate) fn kb_activate(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.show_keys || self.picker.is_some() || self.channel_menu.is_some() || self.playlist_menu.is_some() || self.hints.is_some() {
+            return false;
+        }
         let targets = self.kb_targets(window);
         let Some(i) = self.kb_current(&targets) else { return false };
         let action = targets[i].1.clone();

@@ -130,6 +130,11 @@ impl GpuTube {
         let show_save = can_save && !self.player_menu;
         let queued = self.up_next.iter().any(|v| v.id == video.id);
         let downloaded = self.library.iter().any(|s| s.video.id == video.id);
+        let download_progress = self.downloads.get(&video.id).and_then(|d| match d {
+            Download { result: None, .. } => Some(d.progress),
+            _ => None,
+        });
+        let show_download = self.settings.download_button && !downloaded;
         let icon_cell = |icon: &'static str| {
             div()
                 .size(px(16.))
@@ -370,44 +375,53 @@ impl GpuTube {
             })
             .collect();
 
-        // One row per cast target: this video and the ones after it in its list.
-        let rest: Option<Vec<Video>> = self
+        // One row per cast target: the player's video or the clicked row and those after it.
+        let cast_rest: Vec<Video> = self
             .menu_queue
             .as_ref()
-            .filter(|_| self.cast_available())
             .map(|q| q.iter().skip_while(|v| v.id != video.id).cloned().collect::<Vec<_>>())
-            .filter(|r| !r.is_empty());
-        let cast_rows: Vec<_> = rest
-            .map(|rest| {
-                let targets = self.cast_targets();
-                let many = targets.len() > 1;
-                let label = if rest.len() > 1 { "from here" } else { "this video" };
-                targets
-                    .into_keys()
-                    .enumerate()
-                    .map(|(i, name)| {
-                        let (rest, target) = (rest.clone(), name.clone());
-                        div()
-                            .id(("video-menu-cast", i))
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_3()
-                            .py_2()
-                            .text_sm()
-                            .cursor_pointer()
-                            .text_color(themed(TEXT))
-                            .hover(|d| d.bg(themed(BORDER)))
-                            .child(icon_cell("cast"))
-                            .child(if many { format!("Cast {label} to {name}") } else { format!("Cast {label}") })
-                            .on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
-                                this.close_video_menu(cx);
-                                this.cast_list(Some(target.clone()), rest.clone(), cx);
-                            })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| vec![video.clone()]);
+        let cast_rows: Vec<_> = if self.cast_available() && !cast_rest.is_empty() {
+            let targets = self.cast_targets();
+            let many = targets.len() > 1;
+            let from_here = cast_rest.len() > 1;
+            targets
+                .into_keys()
+                .enumerate()
+                .map(|(i, name)| {
+                    let (rest, target) = (cast_rest.clone(), name.clone());
+                    let label = if from_here {
+                        if many { format!("Cast from here to {name}") } else { "Cast from here".to_string() }
+                    } else if self.player_menu {
+                        if many { format!("Cast to {name}") } else { "Cast".to_string() }
+                    } else if many {
+                        format!("Cast this video to {name}")
+                    } else {
+                        "Cast this video".to_string()
+                    };
+                    div()
+                        .id(("video-menu-cast", i))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .text_sm()
+                        .cursor_pointer()
+                        .text_color(themed(TEXT))
+                        .hover(|d| d.bg(themed(BORDER)))
+                        .child(icon_cell("cast"))
+                        .child(label)
+                        .on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
+                            this.close_video_menu(cx);
+                            this.cast_list(Some(target.clone()), rest.clone(), cx);
+                        })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         const MENU_W: f32 = 280.;
         const ROW_H: f32 = 36.;
@@ -426,7 +440,15 @@ impl GpuTube {
         let title_h = if self.player_menu { 0. } else { TITLE_H };
         let save_h = if can_save { ROW_H + if show_save { DIVIDER_H + 24. + SEARCH_H + 4. } else { 0. } } else { 0. };
         let gear_rows = 4 + usize::from(streaming) + usize::from(audio_pickable);
-        let context_rows = 3;
+        let context_rows = 2;
+        let share_rows = f32::from(self.settings.share_button) + f32::from(self.settings.share_time_button);
+        let action_rows = 2.
+            + f32::from(self.settings.browser_button)
+            + f32::from(show_download)
+            + f32::from(downloaded)
+            + share_rows
+            + f32::from(self.menu_history)
+            + f32::from(self.menu_playlist.is_some());
         let fixed_h = if page.is_some() {
             ROW_H * (1 + option_rows) as f32
         } else if gear {
@@ -434,7 +456,7 @@ impl GpuTube {
         } else {
             let player_h = if self.player_menu { ROW_H * context_rows as f32 + DIVIDER_H } else { 0. };
             let cast_h = cast_rows.len() as f32 * ROW_H;
-            let actions_h = ROW_H * (3. + if downloaded { 1. } else { 0. } + f32::from(self.menu_history) + f32::from(self.menu_playlist.is_some()));
+            let actions_h = ROW_H * action_rows;
             title_h + player_h + cast_h + actions_h + save_h
         };
         let win = window.viewport_size();
@@ -452,7 +474,7 @@ impl GpuTube {
         } else {
             let player_h = if self.player_menu { ROW_H * context_rows as f32 + DIVIDER_H } else { 0. };
             let cast_h = cast_rows.len() as f32 * ROW_H;
-            let actions_h = ROW_H * (3. + if downloaded { 1. } else { 0. } + f32::from(self.menu_history) + f32::from(self.menu_playlist.is_some()));
+            let actions_h = ROW_H * action_rows;
             title_h + player_h + cast_h + actions_h + save_h
         };
         let anchor_list_max = (ROW_H * 5.5).min((avail - anchor_fixed - PAD).max(ROW_H));
@@ -667,26 +689,74 @@ impl GpuTube {
                                 this.player.toggle_stats();
                             }),
                         )
-                        .child(
-                            row("video-menu-time", Some("recent"), "Copy link at current time".into()).on_click_hinted(&self.menu_hint_reg(), cx, |this, _, _, cx| {
-                                this.close_video_menu(cx);
-                                this.copy_link_at_time(cx);
-                            }),
-                        )
                         .child(div().my_1().h(px(1.)).bg(themed(BORDER)));
                 }
                 body = body
                 .children(cast_rows)
+                .when(self.settings.browser_button, |d| {
+                    let v_browser = video.clone();
+                    d.child(
+                        row("video-menu-browser", Some("browser"), "Open in browser".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
+                            this.close_video_menu(cx);
+                            this.open_video_in_browser(&v_browser, cx);
+                        }),
+                    )
+                })
+                .when(show_download, |d| {
+                    if let Some(progress) = download_progress {
+                        d.child(
+                            div()
+                                .id("video-menu-download")
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .px_3()
+                                .py_2()
+                                .text_sm()
+                                .text_color(themed(MUTED))
+                                .child(icon_cell("download"))
+                                .child(format!("Downloading… {progress:.0}%")),
+                        )
+                    } else {
+                        let v_download = video.clone();
+                        d.child(
+                            row("video-menu-download", Some("download"), "Download".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
+                                this.close_video_menu(cx);
+                                this.download(v_download.clone(), cx);
+                            }),
+                        )
+                    }
+                })
+                .when(downloaded, |d| {
+                    let id = video.id.clone();
+                    d.child(
+                        row("video-menu-delete-download", Some("trash"), "Delete downloaded file".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
+                            this.close_video_menu(cx);
+                            this.delete_download(&id, cx);
+                        }),
+                    )
+                })
+                .when(self.settings.share_button, |d| {
+                    d.child(
+                        row("video-menu-copy", Some("link"), "Copy link".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
+                            this.close_video_menu(cx);
+                            this.copy_video_link(&v_copy, cx);
+                        }),
+                    )
+                    .when(self.settings.share_time_button, |d| {
+                        let v_time = video.clone();
+                        d.child(
+                            row("video-menu-time", Some("recent"), "Copy link at current time".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
+                                this.close_video_menu(cx);
+                                this.copy_video_link_at_time(&v_time, cx);
+                            }),
+                        )
+                    })
+                })
                 .child(
                     row("video-menu-separate", Some("pip"), "Play in separate window".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
                         this.close_video_menu(cx);
                         this.play_separate(&v_separate, cx);
-                    }),
-                )
-                .child(
-                    row("video-menu-copy", Some("link"), "Copy link".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
-                        this.close_video_menu(cx);
-                        this.copy_video_link(&v_copy, cx);
                     }),
                 )
                 .child(
@@ -700,15 +770,6 @@ impl GpuTube {
                             }
                         }),
                 )
-                .when(downloaded, |d| {
-                    let id = video.id.clone();
-                    d.child(
-                        row("video-menu-delete-download", Some("trash"), "Delete downloaded file".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
-                            this.close_video_menu(cx);
-                            this.delete_download(&id, cx);
-                        }),
-                    )
-                })
                 .when_some(menu_history.then(|| video.id.clone()), |d, id| {
                     d.child(
                         row("video-menu-forget", Some("trash"), "Remove from history".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
@@ -784,13 +845,9 @@ impl GpuTube {
         } else {
             (pos, gpui::Corner::TopLeft)
         };
-        let cut_hole = self.player_menu && over_player;
         let hole_embed = self.embed.clone();
         let hole = canvas(
             move |b, window, _| {
-                if !cut_hole {
-                    return;
-                }
                 let Some(embed) = &hole_embed else { return };
                 let s = window.scale_factor();
                 let px = |v: gpui::Pixels| (f32::from(v) * s).round() as i32;

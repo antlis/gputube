@@ -66,6 +66,7 @@ impl GpuTube {
         if self.picker.is_none() && self.video_menu.is_none() && self.queue_prompt.is_none() {
             self.focus_return = self.kb_focus;
         }
+        self.kb_focus = None;
         self.picker = Some(picker);
         if picker == Picker::Chapters {
             self.chapter_tab = if self.chapter_list().is_empty() { ChapterTab::Transcript } else { ChapterTab::Chapters };
@@ -1151,15 +1152,11 @@ impl GpuTube {
         if !self.local_data() && self.cfg.has_auth() {
             let remote_pos = self.yt_history.items().iter().position(|v| v.id == id);
             if let Some(pos) = remote_pos {
-                let video = match &mut self.yt_history {
-                    Load::Ready(v) | Load::Loading(v) => v.remove(pos),
-                    _ => {
-                        debug_assert!(false, "yt_history.items() was not empty");
-                        return;
-                    }
-                };
-                store::save_list("history", self.yt_history.items());
-                remote = Some((pos, video));
+                if let Load::Ready(v) | Load::Loading(v) = &mut self.yt_history {
+                    let video = v.remove(pos);
+                    store::save_list("history", self.yt_history.items());
+                    remote = Some((pos, video));
+                }
             }
         }
         if local.is_none() && remote.is_none() {
@@ -1199,9 +1196,9 @@ impl GpuTube {
                 if !v.iter().any(|x| x.id == u.id) {
                     let pos = pos.min(v.len());
                     v.insert(pos, video);
+                    store::save_list("history", self.yt_history.items());
                 }
             }
-            store::save_list("history", self.yt_history.items());
         }
         self.notice = Some("Restored to history".into());
         self.notice_seen = None;
@@ -1265,8 +1262,14 @@ impl GpuTube {
     }
 
     pub(crate) fn open_in_browser(&mut self, cx: &mut Context<Self>) {
-        let Some(url) = self.current.as_ref().map(|v| v.url()) else { return };
-        self.open_url(&url, cx);
+        if let Some(video) = self.current.clone() {
+            self.open_video_in_browser(&video, cx);
+        }
+    }
+
+    /// Open `video`'s page in the default browser.
+    pub(crate) fn open_video_in_browser(&mut self, video: &Video, cx: &mut Context<Self>) {
+        self.open_url(&video.url(), cx);
     }
 
     /// Open a link in the default browser.
@@ -1279,8 +1282,20 @@ impl GpuTube {
 
     /// Copy a link that opens at the current playback position (the resume position when not playing).
     pub(crate) fn copy_link_at_time(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.current.as_ref().map(|v| v.id.clone()) else { return };
-        let secs = self.state.as_ref().map_or_else(|| self.history.position(&id), |s| s.position) as u64;
+        if let Some(video) = self.current.clone() {
+            self.copy_video_link_at_time(&video, cx);
+        }
+    }
+
+    /// Copy a link to `video` at its live position when playing, otherwise its saved resume position.
+    pub(crate) fn copy_video_link_at_time(&mut self, video: &Video, cx: &mut Context<Self>) {
+        let id = video.id.as_str();
+        let playing = self.current.as_ref().is_some_and(|c| c.id == id);
+        let secs = if playing {
+            self.state.as_ref().map_or_else(|| self.history.position(id), |s| s.position) as u64
+        } else {
+            self.history.position(id) as u64
+        };
         let link = if secs > 0 { format!("https://youtu.be/{id}?t={secs}") } else { format!("https://youtu.be/{id}") };
         cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
         self.notice = Some(format!("Link copied at {}: {link}", fmt_duration(secs as f64)));

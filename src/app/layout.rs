@@ -101,6 +101,7 @@ impl GpuTube {
     pub(crate) fn toggle_cinematic_queue(&mut self, cx: &mut Context<Self>) {
         if self.cinematic {
             self.cinematic_queue_open = !self.cinematic_queue_open;
+            self.sync_embed();
             cx.notify();
         }
     }

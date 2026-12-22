@@ -268,50 +268,7 @@ impl GpuTube {
             // Each group wraps as a unit so a narrow player column never strands one icon.
             .child({
                 let rule = || div().flex_none().w(px(1.)).h(px(18.)).mx_1().bg(themed(BORDER));
-                let mut library: Vec<AnyElement> = self.account_buttons_els(cx).into_iter().map(IntoElement::into_any_element).collect();
-                if self.settings.download_button {
-                    let saved = self.library.iter().find(|s| s.video.id == video.id).map(|s| s.path.clone());
-                    let (tip_text, enabled) = match self.downloads.get(&video.id) {
-                        _ if saved.is_some() => (format!("Downloaded to {}", saved.unwrap_or_default()), false),
-                        Some(Download { result: None, progress, .. }) => (format!("Downloading {progress:.0}%"), false),
-                        Some(Download { result: Some(Ok(f)), .. }) => (format!("Downloaded to {f}"), false),
-                        _ => ("Download".to_string(), true),
-                    };
-                    let v = video.clone();
-                    library.push(
-                        icon_button("download", "download", tip_text, enabled)
-                            .when(enabled, |d| d.on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.download(v.clone(), cx)))
-                            .into_any_element(),
-                    );
-                }
-                if self.cast_available() {
-                    let targets = self.cast_targets();
-                    let many = targets.len() > 1;
-                    for (i, name) in targets.into_keys().enumerate() {
-                        let target = name.clone();
-                        library.push(
-                            icon_button(("cast", i), "cast", format!("Cast to {name}{}", if i == 0 && !many { " (T)" } else { "" }), true)
-                                .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.cast_to(Some(target.clone()), cx))
-                                .into_any_element(),
-                        );
-                    }
-                }
-                if self.settings.share_button {
-                    let key = if self.settings.vim { "yy" } else { "C" };
-                    library.push(
-                        icon_button("share", "share", format!("Copy link ({key})"), true)
-                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.copy_link(cx))
-                            .into_any_element(),
-                    );
-                }
-                if self.settings.share_time_button {
-                    let key = if self.settings.vim { "yt" } else { "⇧C" };
-                    library.push(
-                        icon_button("share-time", "recent", format!("Copy link at the current time ({key})"), true)
-                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.copy_link_at_time(cx))
-                            .into_any_element(),
-                    );
-                }
+                let library: Vec<AnyElement> = self.account_buttons_els(cx).into_iter().map(IntoElement::into_any_element).collect();
                 let mut tools: Vec<AnyElement> = Vec::new();
                 let ready = self.casting.is_none() && self.state.is_some();
                 tools.push(
@@ -376,13 +333,6 @@ impl GpuTube {
                             .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
                                 this.open_picker(Picker::Chapters, window, cx);
                             }))
-                            .into_any_element(),
-                    );
-                }
-                if self.settings.browser_button {
-                    tools.push(
-                        icon_button("browser", "browser", if self.settings.vim { "Open in browser (o)" } else { "Open in browser (O)" }, true)
-                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.open_in_browser(cx))
                             .into_any_element(),
                     );
                 }
