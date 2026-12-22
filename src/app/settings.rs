@@ -26,9 +26,14 @@ pub(crate) fn apply_network(s: &Settings) -> Result<(), String> {
 impl GpuTube {
     pub(crate) fn toggle(&mut self, field: fn(&mut Settings) -> &mut bool, cx: &mut Context<Self>) {
         let was_local = self.local_data();
+        let mix = self.settings.mix_topics;
         let on = field(&mut self.settings);
         *on = !*on;
         self.settings.save();
+        if mix != self.settings.mix_topics {
+            self.reset_recs(cx);
+            return;
+        }
         LIGHT.store(self.settings.light_theme, std::sync::atomic::Ordering::Relaxed);
         if self.settings.recommendations && matches!(self.recs, Load::Idle) {
             self.load_recs(cx);

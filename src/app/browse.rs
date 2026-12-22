@@ -201,7 +201,9 @@ impl GpuTube {
                 // later makes yt-dlp mark it watched on YouTube.
                 self.preloaded = true;
                 // Recommended then shows that video's channel instead of repeating the home list.
-                self.load_recs(cx);
+                if !self.settings.custom_recs {
+                    self.load_recs(cx);
+                }
             }
             "feed" => {
                 if !self.seen.baseline && matches!(self.feed, Load::Ready(_)) {
@@ -740,8 +742,34 @@ impl GpuTube {
         }
     }
 
+    /// Discard in-flight rows before switching between sources or editing topics.
+    pub(crate) fn reset_recs(&mut self, cx: &mut Context<Self>) {
+        self.topics_changed = false;
+        *self.generations.entry("recs").or_insert(0) += 1;
+        self.recs = Load::Idle;
+        self.load_recs(cx);
+        cx.notify();
+    }
+
     /// Home feed when logged in; otherwise more uploads from the current video's channel.
     pub(crate) fn load_recs(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.recommendations {
+            return;
+        }
+        if self.settings.custom_recs {
+            let topics = yt::parse_topics(&self.settings.rec_topics);
+            if topics.is_empty() {
+                self.recs = Load::Ready(Vec::new());
+                return;
+            }
+            // Share the request generation so a source change invalidates stale rows.
+            // None disables both reads and writes to the YouTube home cache.
+            let mix = self.settings.mix_topics;
+            self.fetch(cx, "recs", |s| &mut s.recs, None, move |cfg, on| {
+                yt::topic_recommendations(cfg, topics, mix, on)
+            });
+            return;
+        }
         // Sponsored tiles used to be cached with their 16-character ad id instead of the video id.
         if store::load_list::<Video>("recs").is_some_and(|items| items.iter().any(|v| v.id.len() != 11)) {
             store::clear_list("recs");

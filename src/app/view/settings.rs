@@ -69,12 +69,23 @@ impl GpuTube {
                     .cursor_pointer()
                     .hover(|d| d.opacity(0.85))
                     .child(text)
-                    .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                    // Keep the Topics field focused until the click applies the new source.
+                    .when(label == "Source" && self.topics_changed, |d| {
+                        d.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    })
+                    .on_click_hinted(&self.hint_reg(), cx, move |this, _, window, cx| {
+                        let editing_topics = label == "Source" && this.topics_changed;
+                        let recs = (this.settings.recommendations, this.settings.custom_recs);
                         let previous = this.settings.native_sabr;
                         let scrollbars = this.settings.scrollbars;
                         set(&mut this.settings, i);
                         this.settings.save();
-                        if scrollbars != this.settings.scrollbars {
+                        if editing_topics || recs != (this.settings.recommendations, this.settings.custom_recs) {
+                            this.reset_recs(cx);
+                            if editing_topics {
+                                window.blur();
+                            }
+                        } else if scrollbars != this.settings.scrollbars {
                             cx.notify();
                         } else {
                             this.apply_player_settings_with_source(previous != this.settings.native_sabr, cx);
@@ -185,12 +196,23 @@ impl GpuTube {
                     })
                     .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                         match edit_text(&mut this.caret, label, field(&mut this.settings), ev, cx) {
+                            Edit::Submit | Edit::Cancel if label == "Topics" => {
+                                if this.topics_changed {
+                                    this.reset_recs(cx);
+                                }
+                                window.blur();
+                            }
                             Edit::Submit | Edit::Cancel => {
                                 window.blur();
                                 // Apply once editing is done, not on every keystroke.
                                 this.apply_player_settings(cx);
                             }
-                            Edit::Changed => this.settings.save(),
+                            Edit::Changed => {
+                                this.settings.save();
+                                if label == "Topics" {
+                                    this.topics_changed = true;
+                                }
+                            }
                             Edit::Moved => {}
                             Edit::Ignored => {
                 cx.stop_propagation();
@@ -970,7 +992,10 @@ impl GpuTube {
         };
         let local = self.local_data();
         let show_account = self.cfg.has_auth() || local;
+        let custom = self.settings.recommendations && self.settings.custom_recs;
+        let show_recs = matches("Recommendations", "source youtube home feed under the player custom topics interests disabled mix evenly hide watched videos");
         let mut toggle_row = |i: usize, &(label, hint, field): &Toggle, cx: &mut Context<Self>| {
+            let editing_topics = label == "Mix topics evenly" && self.topics_changed;
             let on = *field(&mut self.settings);
             let switch = div()
                 .w(px(34.))
@@ -1002,11 +1027,17 @@ impl GpuTube {
                         .child(div().text_xs().text_color(themed(MUTED)).child(self.selectable(format!("settings-toggle-hint-{i}"), hint, cx))),
                 )
                 .child(switch.flex_none().ml_3())
-                .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                .when(editing_topics, |d| {
+                    d.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                })
+                .on_click_hinted(&self.hint_reg(), cx, move |this, _, window, cx| {
                     if this.text_sel.as_ref().is_some_and(|s| !s.range().is_empty()) {
                         return;
                     }
-                    this.toggle(field, cx)
+                    this.toggle(field, cx);
+                    if editing_topics {
+                        window.blur();
+                    }
                 })
                 .into_any_element()
         };
@@ -1034,6 +1065,28 @@ impl GpuTube {
                 .collect();
             offset += toggles.len();
             sections.push((title, rows));
+        }
+        let mut rec_rows = Vec::new();
+        if show_recs && custom {
+            rec_rows.extend(REC_TOGGLES.iter().enumerate().map(|(i, t)| toggle_row(offset + i, t, cx)));
+        }
+        if show_recs {
+            let enabled = self.settings.recommendations;
+            if custom {
+                let field = TEXT_FIELDS.iter().position(|t| t.0 == "Topics").unwrap();
+                rec_rows.insert(0, self.text_field(field, window, cx).into_any_element());
+                rec_rows.insert(1, div().px_4().text_xs().text_color(themed(MUTED))
+                    .child("Separate topics with commas. Each refresh searches YouTube for up to five topics.").into_any_element());
+            }
+            rec_rows.insert(0, self.choice_row(
+                "Source",
+                vec![((if self.cfg.has_auth() { "YouTube" } else { "Default" }).into(), enabled && !custom),
+                     ("Custom topics".into(), custom), ("Disabled".into(), !enabled)],
+                |s, i| {
+                    s.recommendations = i != 2;
+                    s.custom_recs = i == 1;
+                }, cx,
+            ).into_any_element());
         }
         if matches("Scrollbars", "hidden on hover always visible") {
             use store::ScrollbarMode::*;
@@ -1097,7 +1150,7 @@ impl GpuTube {
         let mut sub_rows: Vec<AnyElement> = Vec::new();
         for (i, (label, hint, _)) in TEXT_FIELDS.iter().enumerate() {
             // The proxy's address goes with the rest of Network.
-            if matches(label, hint) && *label != "Proxy address" {
+            if matches(label, hint) && !matches!(*label, "Proxy address" | "Topics") {
                 let row = self.text_field(i, window, cx).into_any_element();
                 if *label == "Subtitle language" { sub_rows.push(row) } else { player.push(row) }
             }
@@ -1123,6 +1176,7 @@ impl GpuTube {
             );
             sections[4].1.push(row.into_any_element());
         }
+        sections.insert(1, ("RECOMMENDATIONS", rec_rows));
         let net = self.network_rows(&query, window, cx);
         sections.push(("NETWORK", net));
         let show_import = matches(

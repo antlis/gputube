@@ -6,6 +6,7 @@ may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
 ## Unreleased
 
+- Build a [custom recommendation feed](docs/features.md#custom-recommendations) in **Settings → Recommendations → Custom topics**, even when signed out. Mix topics evenly, hide watched videos, or switch back to YouTube without losing your topics.
 - Open Chapters beside Open in browser to filter by title or timestamp. Chapter rows show previews when YouTube provides a usable storyboard. Click a chapter to seek or press Enter for the first match. Removed the extra seek bar beneath the channel details.
 - Fixed YouTube History dropping earlier pages and stopping after 15 videos. Scrolling with the wheel, keyboard, or scrollbar loads older entries.
 - Scrollbars appear on hover in scrollable lists, panes, and menus. Choose Hidden, On hover, or Always visible under Settings → Show → Scrollbars.

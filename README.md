@@ -12,6 +12,11 @@ A configurable YouTube desktop client, written in Rust with
 [GPUI](https://crates.io/crates/gpui) (the UI framework behind the Zed editor), with
 [mpv](https://mpv.io) for playback and [yt-dlp](https://github.com/yt-dlp/yt-dlp) for data.
 
+**[Choose what shows up in Recommended](docs/features.md#custom-recommendations).**
+Enter `woodworking, jazz guitar, space documentaries` and GPUTube mixes videos from all
+three topics under the player, even when you're signed out. Switch back to your YouTube
+home feed or hide the tab anytime. GPUTube remembers your topics.
+
 It is **keyboard-driven**: playback, lists, tabs, panes and column layout all have shortcuts;
 `Tab` moves a visible focus ring through every button, row and switch (`Enter` presses it); and an
 optional Vim mode adds Vimium-style [hint mode](docs/features.md#vim-mode) to click anything without the mouse.
@@ -49,8 +54,10 @@ list, your playlists, your history, search and a player.
 
 ## What it does today
 
+- **Custom recommendations** let you mix topics evenly and skip videos you've watched.
+  Try **Settings → Recommendations → Custom topics**.
 - **Subscriptions as a channel list**, with groups, a New uploads feed, muted channels, hidden
-  words and upload notifications; Shorts, recommendations and whole tabs can be switched off.
+  words and upload notifications. Shorts and whole tabs can be switched off.
 - **Playlists done right**: a search-as-you-type Save picker, remove from a playlist, and create,
   rename, delete and set the privacy or description of your own playlists; save the Up next queue
   as a playlist; clear watched videos out of Watch later; icons show which playlists are private,

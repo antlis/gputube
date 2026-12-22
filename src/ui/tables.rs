@@ -9,7 +9,6 @@ pub(crate) const TOGGLES: &[Toggle] = &[
     ("History", "What you watched, on YouTube or this device", |s| &mut s.history),
     ("Local only", "Keep subscriptions, playlists and history on this device; don't sync or write them to YouTube", |s| &mut s.local_only),
     ("Tab counters", "Counts next to the Subscriptions, Playlists and History tabs", |s| &mut s.tab_counts),
-    ("Recommendations", "Your YouTube home feed under the player", |s| &mut s.recommendations),
     ("Chapters", "Chapters button and tab for videos that have chapters", |s| &mut s.chapters),
     ("Description", "Description tab under the player, loaded when you open it", |s| &mut s.description),
     ("Transcript", "Transcript tab under the player: the captions as text, searchable; click a line to jump there", |s| &mut s.transcript),
@@ -76,8 +75,14 @@ pub(crate) const SEGMENTS: [(&str, &str); 8] = [
 
 pub(crate) const SPEEDS: [f32; 6] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
+pub(crate) const REC_TOGGLES: &[Toggle] = &[
+    ("Mix topics evenly", "Alternate results from each topic", |s| &mut s.mix_topics),
+    ("Hide watched videos", "Skip finished videos and videos in loaded YouTube history", |s| &mut s.hide_watched_recs),
+];
+
 /// Settings text fields: label, hint, field.
-pub(crate) const TEXT_FIELDS: [(&str, &str, fn(&mut Settings) -> &mut String); 6] = [
+pub(crate) const TEXT_FIELDS: [(&str, &str, fn(&mut Settings) -> &mut String); 7] = [
+    ("Topics", "Separate with commas, e.g. Rust, Linux, game development", |s| &mut s.rec_topics),
     ("Cast command", "catt -d \"Living Room\" cast {url}", |s| &mut s.cast_command),
     ("Subtitle language", "Code, e.g. en or ru, or several (en,ru); empty uses your system language", |s| &mut s.sub_lang),
     ("Extra mpv options", "e.g. --volume=70 --deband", |s| &mut s.mpv_args),

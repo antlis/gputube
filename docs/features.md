@@ -2,6 +2,27 @@
 
 Everything the app can do today. For installing it see [install.md](install.md); for logging in, [login.md](login.md).
 
+## Custom recommendations
+
+Pick the subjects you want to explore in the **Recommended** tab under the player.
+You can build a feed without signing in.
+
+1. Open **Settings → Recommendations** and select **Custom topics**.
+2. Enter topics separated by commas, such as `woodworking, jazz guitar, space documentaries`.
+3. Press **Enter** to see your mix.
+
+GPUTube searches YouTube for up to five of your topics on each refresh and removes duplicate
+videos. If you enter more than five, it picks a random set each time.
+
+- **Mix topics evenly** alternates between topics so you see a little of each before scrolling.
+  Turn it off to group results by topic.
+- **Hide watched videos** skips videos you've finished on this device and videos in the
+  YouTube history GPUTube has loaded.
+
+Switch to **YouTube** for your home feed or **Disabled** to hide the tab. When signed out,
+choose **Default** for uploads from the current channel or the anonymous mix. Your topics
+stay saved on this device whichever mode you choose.
+
 ## Browsing
 
 - **Scrollbars** under Settings → Show controls visibility across lists, panels, and menus.
@@ -204,7 +225,6 @@ Everything the app can do today. For installing it see [install.md](install.md);
   controls and hotkeys*) if you want mpv's `osc`, wheel volume, `s` for screenshots and so on.
 - Click the video to pause, double-click for fullscreen. The app's own shortcuts work with the
   pointer over the video too, since mpv's key bindings are off by default.
-- **Recommendations** under the player (your YouTube home feed), or turn them off.
 - **Watch later tab** under the player (off by default, Settings → Watch later tab): your Watch
   later list, loaded when you open the tab, with a remove button on each row.
 
@@ -222,7 +242,8 @@ Everything is a toggle or a field on the Settings page, which has its own search
 | Group | Options |
 | --- | --- |
 | Account | **Sign in with Google** (TV device-code sign-in; add or switch saved accounts), or **Use browser cookies instead** and import a `cookies.txt` (see [Login](login.md)) |
-| Tabs & lists | Subscriptions, Playlists, History, Downloads, Recommendations, Description, Transcript, Chapters, Comments and Watch later tabs (the last two off by default), **Shorts** (everywhere), **Local only** (keep subscriptions, playlists and history on this device) |
+| Tabs & lists | Subscriptions, Playlists, History, Downloads, Description, Transcript, Chapters, Comments and Watch later tabs (the last two off by default), **Shorts** (everywhere), **Local only** (keep subscriptions, playlists and history on this device) |
+| Recommendations | Source, comma-separated topics, **Mix topics evenly**, **Hide watched videos** |
 | Buttons | Back / forward, Subscribe, Save to playlist, Watch later, Like, Dislike, Volume, Subtitles, Cast, Share, Share at current time, Open in browser, Download |
 | Subtitles | On/off, language(s), auto-generated captions, size |
 | Player | Max quality (480p–4K), autoplay, **audio only**, prefer hardware-friendly codecs (skip AV1), hardware decoding, hover controls on the video, mpv's own controls and hotkeys, speed |
