@@ -2,6 +2,27 @@
 
 Everything the app can do today. For installing it see [install.md](install.md); for logging in, [login.md](login.md).
 
+## Custom recommendations
+
+Pick the subjects you want to explore in the **Recommended** tab under the player.
+You can build a feed without signing in.
+
+1. Open **Settings → Recommendations** and select **Custom topics**.
+2. Enter topics separated by commas, such as `woodworking, jazz guitar, space documentaries`.
+3. Press **Enter** to see your mix.
+
+GPUTube searches YouTube for up to five of your topics on each refresh and removes duplicate
+videos. If you enter more than five, it picks a random set each time.
+
+- **Mix topics evenly** alternates between topics so you see a little of each before scrolling.
+  Turn it off to group results by topic.
+- **Hide watched videos** skips videos you've finished on this device and videos in the
+  YouTube history GPUTube has loaded.
+
+Switch to **YouTube** for your home feed or **Disabled** to hide the tab. When signed out,
+choose **Default** for uploads from the current channel or the anonymous mix. Your topics
+stay saved on this device whichever mode you choose.
+
 ## Browsing
 
 - **Scrollbars** under Settings → Show controls visibility across lists, panels, and menus.
@@ -204,14 +225,6 @@ Everything the app can do today. For installing it see [install.md](install.md);
   controls and hotkeys*) if you want mpv's `osc`, wheel volume, `s` for screenshots and so on.
 - Click the video to pause, double-click for fullscreen. The app's own shortcuts work with the
   pointer over the video too, since mpv's key bindings are off by default.
-- **Recommendations** under the player. In Settings → Recommendations, choose **YouTube**
-  for your home feed, **Custom topics** for a feed you curate, or **Disabled** to hide the tab.
-  When signed out, **Default** shows uploads from the current channel or the anonymous mix.
-  Custom topics works with or without a login. Enter comma-separated topics like
-  `Rust, cooking, jazz guitar` and press Enter. Each refresh searches YouTube for up to five
-  randomly chosen topics and removes duplicate videos. **Mix topics evenly** alternates results
-  across topics. **Hide watched videos** skips videos finished locally and those in loaded
-  YouTube history. Switching sources keeps your topics on this device.
 - **Watch later tab** under the player (off by default, Settings → Watch later tab): your Watch
   later list, loaded when you open the tab, with a remove button on each row.
 
