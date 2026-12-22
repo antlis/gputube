@@ -6,6 +6,13 @@ pub(crate) enum Picker {
     Chapters,
 }
 
+/// Tab shown in the Chapters picker.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChapterTab {
+    Chapters,
+    Transcript,
+}
+
 pub(crate) fn chapter_title(index: usize, title: &str) -> String {
     if title.trim().is_empty() { format!("Chapter {}", index + 1) } else { title.to_owned() }
 }
@@ -126,7 +133,6 @@ impl<T> Load<T> {
 pub(crate) enum Lower {
     Recommended,
     Description,
-    Transcript,
     UpNext,
     Chapters,
     Comments,

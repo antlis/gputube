@@ -85,7 +85,9 @@ stay saved on this device whichever mode you choose.
   YouTube's auto-generated and auto-translated captions count, and the size. The captions are
   downloaded with yt-dlp (and cached for two weeks), because YouTube refuses to serve them to mpv
   itself. Auto-generated captions are rewritten into short phrases that follow the speech
-  (YouTube's own file scrolls two lines and shows words early). For some videos YouTube also refuses yt-dlp without a login: Connect YouTube for those.
+  (YouTube's own file scrolls two lines and shows words early). When YouTube rate-limits
+  auto-translated captions (HTTP 429), the original-language auto-captions are used instead. For
+  some videos YouTube also refuses yt-dlp without a login: Connect YouTube for those.
 - **Filter any list as you type** (Ctrl+F): channels, playlists, a channel's or playlist's
   videos, history. This is local and instant, with no request to YouTube.
 - **Video info**: views, upload date and subscriber count for the playing video (needs your login),
@@ -165,7 +167,9 @@ stay saved on this device whichever mode you choose.
 - **Volume**: mute button and a volume bar in the player controls, or `↑`/`↓` (`+`/`-` in Vim
   mode), also while the pointer is over the video. Remembered between runs.
 - **Chapters tab** under the player for videos that have chapters: click one to jump there; the
-  current chapter is highlighted and kept in view.
+  current chapter is highlighted and kept in view. The **In this video** button in the player
+  controls opens a picker with **Chapters** and **Transcript** tabs; chapter rows show the title
+  above its time. Chapter titles and times can be selected and copied with Ctrl+C.
 - **Description tab** under the player (Settings → Description turns it off): the video's
   description, fetched when you open the tab. Timestamps in it (`12:34`, `1:02:03`) jump the
   video there, `#tags` are searched for, `@handles` and YouTube links open in the app, and other
@@ -192,11 +196,15 @@ stay saved on this device whichever mode you choose.
   list (Auto, 2160p … 144p, Audio only); a pick reloads the video at once from where it was, for
   this video only (the next one plays at Settings → Max quality again). A height is a maximum:
   a video without it plays the best below. Not for downloaded files or while casting.
-- **Transcript tab** under the player: the video's captions as a list of lines with their times,
-  the one being said highlighted. Type a word in its search field to see every moment it is
-  said (the word is marked, with a count); click a line to jump there. It uses the same captions
-  as the subtitles (Settings → Subtitles: languages, auto-generated captions) and the same
-  cache, so it is instant for a video whose subtitles you had on. Settings → Transcript hides it.
+- **Transcript tab** in the In this video menu: the video's captions grouped into wrapped,
+  multiline paragraphs like YouTube's, with a time badge; the paragraph being said is
+  highlighted; drag over text to select it and Ctrl+C to copy. Type a word in the search field
+  to see every moment it is said (the word is marked, with a count); click a paragraph or press
+  Enter to jump there. A **Sync to video time** button scrolls back to the paragraph being
+  said. Captions are fetched when the video starts (translated and original auto tracks at
+  once), so the tab usually opens instantly. It uses the same captions as the subtitles
+  (Settings → Subtitles: languages, auto-generated captions) and the same cache. Settings →
+  Transcript hides it.
 - **Downloads tab**: videos saved with the Download button, newest first, with a filter. They
   play from the file, so also offline (and logged out). Right-click → "Delete downloaded file"
   deletes it; a file deleted or moved outside the app drops off the list. The tab shows once
@@ -243,7 +251,7 @@ Everything is a toggle or a field on the Settings page, which has its own search
 | Group | Options |
 | --- | --- |
 | Account | **Sign in with Google** (TV device-code sign-in; add or switch saved accounts), or **Use browser cookies instead** and import a `cookies.txt` (see [Login](login.md)) |
-| Tabs & lists | Subscriptions, Playlists, History, Downloads, Description, Transcript, Chapters, Comments and Watch later tabs (the last two off by default), **Shorts** (everywhere), **Local only** (keep subscriptions, playlists and history on this device) |
+| Tabs & lists | Subscriptions, Playlists, History, Downloads, Description, Chapters, Transcript, Comments and Watch later tabs (the last two off by default), **Shorts** (everywhere), **Local only** (keep subscriptions, playlists and history on this device) |
 | Recommendations | Source, comma-separated topics, **Mix topics evenly**, **Hide watched videos** |
 | Buttons | Back / forward, Subscribe, Save to playlist, Watch later, Like, Dislike, Volume, Subtitles, Cast, Share, Share at current time, Open in browser, Download |
 | Subtitles | On/off, language(s), auto-generated captions, size |
@@ -278,11 +286,11 @@ remembered.
 | ⇧C | Copy the link at the current time (`y t` in Vim mode) |
 | O | Open the video in your browser (`o` in Vim mode) |
 | W | Add the video to Watch later (`w` in Vim mode) |
-| E | Lower pane (Recommended, Description, Transcript, Chapters, Watch later, Comments, Up next) full height, and back (`e` in Vim mode) |
+| E | Lower pane (Recommended, Description, Chapters, Watch later, Comments, Up next) full height, and back (`e` in Vim mode) |
 | ⇧E | Player full height (hide the lower pane), and back |
 | Tab / ⇧Tab | Move a focus ring through every clickable thing (tabs, rows, buttons, switches); Enter or Space presses it, Esc clears it |
 | 1 – 4 | Switch tab: Subscriptions, Playlists, History, Settings (with the Downloads tab: 1 – 5, and the lower pane's tabs start at 6) |
-| 5 – 9 | Switch lower pane tab: Recommended, Description, Transcript, Chapters, Watch later, Comments, Up next (as shown; the first five) |
+| 5 – 9 | Switch lower pane tab: Recommended, Description, Chapters, Watch later, Comments, Up next (as shown; the first five) |
 | [ / ] | Previous / next tab: through 1–4, then 5–9, wrapping around |
 | B | Hide or show the left column (`b` in Vim mode) |
 | ⇧B | Hide or show the right column |

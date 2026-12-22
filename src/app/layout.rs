@@ -56,9 +56,6 @@ impl GpuTube {
         if self.description_on() {
             tabs.push(Lower::Description);
         }
-        if self.transcript_on() {
-            tabs.push(Lower::Transcript);
-        }
         if !self.chapter_list().is_empty() {
             tabs.push(Lower::Chapters);
         }
@@ -75,7 +72,7 @@ impl GpuTube {
     /// The lower pane tab shown now (see the lower pane in `render`).
     pub(crate) fn shown_lower(&self, tabs: &[Lower]) -> Lower {
         match self.lower {
-            Lower::Chapters | Lower::Comments | Lower::WatchLater | Lower::Recommended | Lower::Description | Lower::Transcript if !tabs.contains(&self.lower) => tabs[0],
+            Lower::Chapters | Lower::Comments | Lower::WatchLater | Lower::Recommended | Lower::Description if !tabs.contains(&self.lower) => tabs[0],
             tab => tab,
         }
     }

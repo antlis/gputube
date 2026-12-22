@@ -64,9 +64,22 @@ impl GpuTube {
 
     pub(crate) fn open_picker(&mut self, picker: Picker, window: &mut Window, cx: &mut Context<Self>) {
         self.picker = Some(picker);
+        if picker == Picker::Chapters {
+            self.chapter_tab = if self.chapter_list().is_empty() { ChapterTab::Transcript } else { ChapterTab::Chapters };
+        }
         self.clear_picker_filter();
         window.focus(&self.picker_focus);
         self.sync_embed();
+        cx.notify();
+    }
+
+    pub(crate) fn show_chapter_tab(&mut self, tab: ChapterTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chapter_tab == tab {
+            return;
+        }
+        self.chapter_tab = tab;
+        self.clear_picker_filter();
+        window.focus(&self.picker_focus);
         cx.notify();
     }
 
@@ -166,12 +179,21 @@ impl GpuTube {
     /// Type to filter, Enter selects the first match, Esc closes.
     pub(crate) fn picker_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         match edit_text(&mut self.caret, "picker", &mut self.picker_filter, ev, cx) {
-            Edit::Submit if self.picker == Some(Picker::Chapters) => {
-                let chapters = self.chapter_list();
-                if let Some(&i) = chapter_matches(&chapters, &self.picker_filter).first() {
-                    self.pick_chapter(chapters[i].0, cx);
+            Edit::Submit if self.picker == Some(Picker::Chapters) => match self.chapter_tab {
+                ChapterTab::Chapters => {
+                    let chapters = self.chapter_list();
+                    if let Some(&i) = chapter_matches(&chapters, &self.picker_filter).first() {
+                        self.pick_chapter(chapters[i].0, cx);
+                    }
                 }
-            }
+                ChapterTab::Transcript => {
+                    if let Some((start, _)) = self.transcript_lines().first() {
+                        let start = *start;
+                        self.close_picker(cx);
+                        self.seek_link(start, cx);
+                    }
+                }
+            },
             Edit::Submit => {
                 if let Some(g) = self.save_targets().into_iter().next() {
                     self.save_to(g, cx);

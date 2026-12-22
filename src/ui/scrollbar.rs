@@ -46,6 +46,8 @@ pub(crate) enum Target {
     // History mixes day headings and video rows. GPUI only measures nearby rows,
     // so use their known heights to include the offscreen part without rendering it.
     History(ListState, Rc<[f32]>),
+    // A variable-height list (the transcript) whose rows GPUI measures itself.
+    Measured(ListState),
 }
 
 impl Target {
@@ -57,6 +59,11 @@ impl Target {
                 let offset = starts.get(top.item_ix)? + f32::from(top.offset_in_item);
                 Thumb::new(view, starts.last()? - view, offset)
             }
+            Self::Measured(list) => Thumb::new(
+                view,
+                f32::from(list.max_offset_for_scrollbar().height),
+                -f32::from(list.scroll_px_offset_for_scrollbar().y),
+            ),
         }
     }
 
@@ -70,6 +77,7 @@ impl Target {
                     offset_in_item: px(offset - starts[item_ix]),
                 });
             }
+            Self::Measured(list) => list.set_offset_from_scrollbar(point(px(0.), px(-offset))),
         }
     }
 }
@@ -129,6 +137,16 @@ pub(crate) fn history_scrollbar(list: List, mode: ScrollbarMode, state: ListStat
         mode,
         tracked: None,
         history: Some(Target::History(state, starts.into())),
+        bind: |list, _| list,
+    }
+}
+
+pub(crate) fn list_scrollbar(list: List, mode: ScrollbarMode, state: ListState) -> Scrollbar<List> {
+    Scrollbar {
+        inner: Some(list),
+        mode,
+        tracked: None,
+        history: Some(Target::Measured(state)),
         bind: |list, _| list,
     }
 }

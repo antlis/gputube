@@ -83,14 +83,19 @@ pub(crate) struct GpuTube {
     pub(crate) description: Load<String>,
     pub(crate) description_for: Option<String>,
     /// Caption lines (start, text) of the video `transcript_for`; fetched when the Transcript tab
-    /// is first shown. `transcript_query` searches them; `transcript_shown` is the line scrolled
-    /// to when the list appeared (it follows the video only then, not while you read).
+    /// in the In this video picker is first shown. The rows are variable-height (wrapped text),
+    /// so they live in a measured list; `transcript_shown` is the line scrolled to when the list
+    /// appeared (it follows the video only then, not while you read).
     pub(crate) transcript: Load<(f64, String)>,
     pub(crate) transcript_for: Option<String>,
-    pub(crate) transcript_query: String,
-    pub(crate) transcript_focus: FocusHandle,
-    pub(crate) transcript_scroll: UniformListScrollHandle,
+    pub(crate) transcript_list_state: ListState,
+    /// Video id and filter the transcript list was built for, to reset it when they change.
+    pub(crate) transcript_layout: Option<(String, String)>,
     pub(crate) transcript_shown: Option<usize>,
+    /// Line scrolled to by "Sync to video time", hidden from the button until scrolled again.
+    pub(crate) transcript_synced: Option<usize>,
+    /// Width the transcript rows were last measured at.
+    pub(crate) transcript_width: f32,
     /// Comments of the video `comments_for`; fetched when the Comments tab is first shown.
     pub(crate) comments: Load<Comment>,
     pub(crate) comments_for: Option<String>,
@@ -130,9 +135,10 @@ pub(crate) struct GpuTube {
     pub(crate) vim_scroll: UniformListScrollHandle,
     /// History's mixed rows (day headings and videos), which are not all the same height.
     pub(crate) history_list: ListState,
-    /// Chapters list scroll, and the chapter it last scrolled to.
+    /// Chapters list scroll, the chapter it last scrolled to, and the open tab of the Chapters picker.
     pub(crate) chapters_scroll: UniformListScrollHandle,
     pub(crate) chapter_shown: Option<usize>,
+    pub(crate) chapter_tab: ChapterTab,
     pub(crate) last_chapters: Option<(String, Vec<serde_json::Value>)>,
     /// First "g" of "gg" was pressed.
     pub(crate) vim_g: bool,
@@ -493,10 +499,11 @@ impl GpuTube {
             description_for: None,
             transcript: Load::Idle,
             transcript_for: None,
-            transcript_query: String::new(),
-            transcript_focus: cx.focus_handle(),
-            transcript_scroll: UniformListScrollHandle::new(),
+            transcript_list_state: ListState::new(0, ListAlignment::Top, px(600.)).measure_all(),
+            transcript_layout: None,
             transcript_shown: None,
+            transcript_synced: None,
+            transcript_width: 0.,
             comments: Load::Idle,
             comments_for: None,
             comments_limit: COMMENTS_PAGE,
@@ -576,6 +583,7 @@ impl GpuTube {
             history_list: ListState::new(0, ListAlignment::Top, px(600.)),
             chapters_scroll: UniformListScrollHandle::new(),
             chapter_shown: None,
+            chapter_tab: ChapterTab::Chapters,
             last_chapters: None,
             vim_g: false,
             vim_y: false,
@@ -808,6 +816,7 @@ impl GpuTube {
                 }
                 "pip" => self.toggle_pip(cx),
                 "subtitles" => self.toggle_subtitles(cx),
+                "chapters" => self.open_picker(Picker::Chapters, window, cx),
                 "fullscreen" => {
                     if self.casting.is_none() {
                         self.player.set_fullscreen(!self.fullscreen);

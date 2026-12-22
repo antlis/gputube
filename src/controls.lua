@@ -1,16 +1,17 @@
 -- Hover controls for gputube's embedded player, drawn by mpv itself (the video is a
 -- separate native window, so the app can't draw over it). Moving the pointer over the video
 -- shows a bar like YouTube's: a seek line, then play/pause, previous/next, mute + volume and the
--- time on the left, and -10 s/+10 s, subtitles, gear, picture-in-picture and fullscreen on the
--- right. It hides after a moment. What only the app can do (previous/next video, subtitles,
--- picture-in-picture) is passed to it through the user-data/gputube/action property.
+-- time on the left, and -10 s/+10 s, subtitles, gear, chapters/transcript, picture-in-picture and
+-- fullscreen on the right. It hides after a moment. What only the app can do (previous/next video,
+-- subtitles, picture-in-picture, the In this video panel) is passed to it through the
+-- user-data/gputube/action property.
 -- Clicks elsewhere on the video keep their meaning: one click pauses, a double click toggles
 -- fullscreen.
 local mp = require 'mp'
 local options = require 'mp.options'
 local utils = require 'mp.utils'
 
-local opts = { accent = "454EFF", cc = true } -- accent: ASS colour, BBGGRR; cc: the subtitles button
+local opts = { accent = "454EFF", cc = true, chapters = true } -- accent: ASS colour, BBGGRR; cc: the subtitles button; chapters: the In this video button
 options.read_options(opts, "gputube-controls")
 
 local overlay = mp.create_osd_overlay("ass-events")
@@ -19,10 +20,14 @@ local hide_timer
 local L = {} -- layout of the current frame: named rectangles {x1, y1, x2, y2}
 
 local LEFT = { "play", "prev", "next", "mute", "vol", "time" }
-local RIGHT = { "back10", "fwd10", "cc", "settings", "pip", "full" }
-if not opts.cc then table.remove(RIGHT, 3) end
+local RIGHT = { "back10", "fwd10" }
+if opts.cc then RIGHT[#RIGHT + 1] = "cc" end
+RIGHT[#RIGHT + 1] = "settings"
+if opts.chapters then RIGHT[#RIGHT + 1] = "chapters" end
+RIGHT[#RIGHT + 1] = "pip"
+RIGHT[#RIGHT + 1] = "full"
 -- What goes first when the video is too narrow for everything.
-local DROP = { "back10", "fwd10", "pip", "cc", "prev", "time", "vol", "settings" }
+local DROP = { "back10", "fwd10", "pip", "chapters", "cc", "prev", "time", "vol", "settings" }
 
 local function i(v) return math.floor(v + 0.5) end
 
@@ -267,7 +272,7 @@ local function render()
         add(string.format("{\\an4\\pos(%d,%d)\\bord0\\shad1\\fs%d\\1c&H%s&}%s / %s", L.time[1] + i(6 * u), i(ty2), i(17 * u), white, clock(pos), clock(dur)))
     end
 
-    -- right side: -10 s, +10 s, subtitles, gear, picture-in-picture, fullscreen
+    -- right side: -10 s, +10 s, subtitles, gear, In this video, picture-in-picture, fullscreen
     if L.back10 then
         cx, cy = center(L.back10)
         add(poly(white, 0, { cx + s * 0.05, cy - s * 0.38, cx + s * 0.05, cy + s * 0.38, cx - s * 0.4, cy }))
@@ -297,6 +302,16 @@ local function render()
     if L.settings then
         cx, cy = center(L.settings)
         add(cog(white, 0, cx, cy, s))
+    end
+    if L.chapters then
+        -- A short list: three bullets with their lines.
+        cx, cy = center(L.chapters)
+        local a, t, gap = s * 0.5, s * 0.09, s * 0.11
+        for k = -1, 1 do
+            local y = cy + k * s * 0.28
+            add(rect(white, 0, cx - a, y - t, cx - a + 2 * t, y + t))
+            add(rect(white, 0, cx - a + 2 * t + gap, y - t, cx + a, y + t))
+        end
     end
     if L.pip then
         cx, cy = center(L.pip)
@@ -451,7 +466,9 @@ mp.add_forced_key_binding("MBTN_LEFT", "gputube-click", function()
     elseif inside(L.cc, x, y) then
         ask_app("subtitles")
     elseif inside(L.settings, x, y) then
-    ask_app(string.format("gear %d %d", x, y))
+        ask_app(string.format("gear %d %d", x, y))
+    elseif inside(L.chapters, x, y) then
+        ask_app("chapters")
     elseif inside(L.pip, x, y) then
         ask_app("pip")
     elseif inside(L.full, x, y) then

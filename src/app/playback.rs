@@ -361,6 +361,8 @@ impl GpuTube {
             self.stall_retried = None;
             self.end_retried = None;
         }
+        // Fetch the captions ahead of the first view of the transcript or subtitles.
+        self.subs_wanted = (self.settings.subtitles || self.settings.transcript).then(|| video.id.clone());
         self.player.native = None;
         if self.try_native(&video, paused) {
             self.current = Some(video);
@@ -443,7 +445,7 @@ impl GpuTube {
         self.seek_target = None;
         let start = self.link_start.take().unwrap_or_else(|| self.history.position(&video.id));
         self.subs_pending = None;
-        self.subs_wanted = self.settings.subtitles.then(|| video.id.clone());
+        self.subs_wanted = (self.settings.subtitles || self.settings.transcript).then(|| video.id.clone());
         // Hide the old video's last frame only when the backend keeps running: a freshly started
         // one never shows its picture if our window is hidden then.
         let restarts = self.player.will_restart(&self.cfg, &self.settings, self.pip, video.live);
