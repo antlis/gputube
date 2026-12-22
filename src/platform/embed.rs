@@ -32,9 +32,58 @@ use windows_sys::Win32::{
 };
 
 #[cfg(target_os = "linux")]
+#[derive(Clone, Copy, PartialEq)]
+enum Workspace {
+    Visible,
+    Hidden,
+    Repainting,
+    Painted,
+}
+
+/// i3 unmaps its frame on a workspace switch. The client inside gets no
+/// UnmapNotify, and focus changes also happen between visible tiled windows.
+#[cfg(target_os = "linux")]
+fn watch_workspace(client: u32, tx: async_channel::Sender<bool>) -> Result<(), Box<dyn std::error::Error>> {
+    use x11rb::protocol::{Event, xproto::{ChangeWindowAttributesAux, MapState}};
+    let (conn, _) = x11rb::connect(None)?;
+    let viewable = || -> Result<bool, Box<dyn std::error::Error>> {
+        Ok(conn.get_window_attributes(client)?.reply()?.map_state == MapState::VIEWABLE)
+    };
+    let watch = |id| -> Result<(), Box<dyn std::error::Error>> {
+        conn.change_window_attributes(id, &ChangeWindowAttributesAux::new()
+            .event_mask(EventMask::STRUCTURE_NOTIFY))?.check()?;
+        Ok(())
+    };
+    watch(client)?;
+    loop {
+        let tree = conn.query_tree(client)?.reply()?;
+        let frame = if tree.parent != tree.root {
+            watch(tree.parent)?;
+            tree.parent
+        } else {
+            client
+        };
+        tx.send_blocking(viewable()?)?;
+        loop {
+            match conn.wait_for_event()? {
+                Event::DestroyNotify(e) if e.window == client => return Ok(()),
+                Event::ReparentNotify(e) if e.window == client => break,
+                Event::UnmapNotify(e) if e.window == frame || e.window == client => tx.send_blocking(false)?,
+                Event::MapNotify(e) if e.window == frame || e.window == client => {
+                    tx.send_blocking(viewable()?)?;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub struct X11Video {
     conn: RustConnection,
     child: u32,
+    watch_parent: Option<u32>,
+    workspace: Workspace,
     /// Mapped once and kept mapped: hiding clips the window to nothing, so a freshly started
     /// player still sees a mapped window to draw into.
     mapped: bool,
@@ -78,7 +127,11 @@ impl X11Video {
         .map_err(|e| eprintln!("gputube: creating video window failed: {e}"))
         .ok()?;
         // collapsed=true: the real size arrives with the first place(); don't show a 16x9 stub.
-        Some(Self { conn, child, mapped: false, wanted: false, collapsed: true, rect: (0, 0, 16, 9), hole: None, input_transparent: false })
+        Some(Self {
+            conn, child, watch_parent: Some(parent), workspace: Workspace::Visible,
+            mapped: false, wanted: false, collapsed: true, rect: (0, 0, 16, 9),
+            hole: None, input_transparent: false,
+        })
     }
 
     fn id(&self) -> u32 {
@@ -163,7 +216,7 @@ impl X11Video {
     }
 
     fn apply(&mut self) {
-        let show = self.wanted && !self.collapsed;
+        let show = self.wanted && !self.collapsed && self.workspace == Workspace::Visible;
         // Hide by clipping the bounding shape to nothing instead of unmapping: mpv keeps drawing
         // into a mapped window, so the first frame is there when the window is shown again.
         let full = Rectangle {
@@ -636,6 +689,56 @@ impl Embed {
         }
         #[cfg(not(any(target_os = "linux", windows)))]
         Some(Self::OwnWindow)
+    }
+
+    /// Keep mpv clipped while hidden, then give GPUI one complete paint before
+    /// revealing the child. Use the same shape logic as menus and audio-only mode.
+    #[cfg(target_os = "linux")]
+    pub fn sync_workspace(embed: &std::rc::Rc<std::cell::RefCell<Self>>, window: &mut gpui::Window, cx: &gpui::App) {
+        let Self::X11(video) = &mut *embed.borrow_mut() else { return };
+        if let Some(parent) = video.watch_parent.take() {
+            let (tx, rx) = async_channel::bounded(8);
+            let _ = std::thread::Builder::new().name("x11-workspace".into()).spawn(move || {
+                let _ = watch_workspace(parent, tx);
+            });
+            let weak = std::rc::Rc::downgrade(embed);
+            window.spawn(cx, async move |cx| {
+                loop {
+                    let event = rx.recv().await;
+                    let Some(embed) = weak.upgrade() else { break };
+                    let Self::X11(video) = &mut *embed.borrow_mut() else { break };
+                    match event {
+                        Ok(false) => {
+                            video.workspace = Workspace::Hidden;
+                            video.apply();
+                        }
+                        Ok(true) if video.workspace == Workspace::Hidden => {
+                            video.workspace = Workspace::Repainting;
+                            if cx.update(|window, _| window.refresh()).is_err() { break; }
+                        }
+                        Ok(true) => {}
+                        Err(_) => {
+                            // Fail open if the monitor loses its connection.
+                            video.workspace = Workspace::Visible;
+                            video.apply();
+                            break;
+                        }
+                    }
+                }
+            }).detach();
+        }
+        if video.workspace == Workspace::Repainting {
+            // A second switch before the callback must wait for its own paint.
+            video.workspace = Workspace::Painted;
+            let embed = embed.clone();
+            window.on_next_frame(move |_, _| {
+                let Self::X11(video) = &mut *embed.borrow_mut() else { return };
+                if video.workspace == Workspace::Painted {
+                    video.workspace = Workspace::Visible;
+                    video.apply();
+                }
+            });
+        }
     }
 
     /// The window for `mpv --wid`; None when mpv has its own window.
