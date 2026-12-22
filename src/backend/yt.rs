@@ -292,10 +292,18 @@ struct Entry {
 /// No browser cookies here: signed-in YouTube player APIs return no formats, even for public videos.
 /// PYCRYPTODOME_DISABLE_GMP: pycryptodome otherwise hunts for libgmp via ctypes' find_library,
 /// which on NixOS shells out to the C compiler and adds ~1.7s to every yt-dlp start.
-fn stream(_cfg: &Config, targets: &[String], limit: usize, mut on: impl FnMut(Entry)) -> Result<(), String> {
-    let mut child = crate::backend::prefetch::ytdlp()
-        .env("PYCRYPTODOME_DISABLE_GMP", "1")
-        .args(["--no-update", "--flat-playlist", "-j", "--no-warnings"])
+fn stream(cfg: &Config, targets: &[String], limit: usize, on: impl FnMut(Entry)) -> Result<(), String> {
+    stream_with(cfg, targets, limit, true, on)
+}
+
+fn stream_with(_cfg: &Config, targets: &[String], limit: usize, flat: bool, mut on: impl FnMut(Entry)) -> Result<(), String> {
+    let mut cmd = crate::backend::prefetch::ytdlp();
+    cmd.env("PYCRYPTODOME_DISABLE_GMP", "1")
+        .args(["--no-update", "-j", "--no-warnings"]);
+    if flat {
+        cmd.arg("--flat-playlist");
+    }
+    let mut child = cmd
         .args(["--playlist-end", &limit.to_string()])
         .args(targets)
         .stdin(Stdio::null())
@@ -412,7 +420,9 @@ pub fn short_error(stderr: &str) -> String {
 pub(super) fn resolved_video(id: &str, json: &[u8]) -> Option<Video> {
     let entry: Entry = serde_json::from_slice(json).ok()?;
     if entry.id.as_deref() != Some(id) || entry.live_status.as_deref() != Some("not_live")
-        || entry.is_live == Some(true) || entry.title.as_deref().is_none_or(str::is_empty) {
+        || entry.is_live == Some(true)
+        || entry.title.as_deref().is_none_or(|t| t.is_empty() || t == id)
+    {
         return None;
     }
     to_video(entry)
@@ -1222,12 +1232,13 @@ pub fn votes(id: &str) -> Result<(u64, u64), String> {
 /// One video's details by id, for a pasted link.
 pub fn video(_cfg: &Config, id: &str) -> Result<Video, String> {
     let mut found = None;
-    stream(_cfg, &[format!("https://www.youtube.com/watch?v={id}")], 1, |e| {
-        if found.is_none() {
+    // Full extraction (not --flat-playlist): a pasted link must show its real title, not the id.
+    stream_with(_cfg, &[format!("https://www.youtube.com/watch?v={id}")], 1, false, |e| {
+        if found.is_none() && e.title.as_deref().is_some_and(|t| !t.is_empty() && t != id) {
             found = to_video(e);
         }
     })?;
-    found.ok_or_else(|| "video not found".to_string())
+    found.ok_or_else(|| "video not found or its title is unavailable".to_string())
 }
 
 /// YouTube's search suggestions for `query` (the words its search box offers as you type).
@@ -1426,6 +1437,9 @@ mod tests {
         assert_eq!(video.views, Some(123));
         assert_eq!(video.duration, Some(12.5));
         assert!(resolved_video("anotherlink", answer.to_string().as_bytes()).is_none());
+        answer["title"] = id.into();
+        assert!(parse(&answer).is_none());
+        answer["title"] = "Sample".into();
         answer["is_live"] = true.into();
         assert!(parse(&answer).is_none());
     }

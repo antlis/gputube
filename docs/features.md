@@ -152,9 +152,13 @@ stay saved on this device whichever mode you choose.
   at the pointer with Loop and **Stats** first, then Cast, Open in browser, Download, Copy link,
   Copy link at current time, Play in separate window, Up next, history and Watch later actions. On
   X11 the menus open over the still-playing video; they stay open until an outside click or Escape
-  (which closes the menu first, then leaves fullscreen on mpv).
+  (which closes the menu first, then leaves fullscreen on mpv). Right-clicking the player
+  surface also opens the menu before playback starts (thumbnail, loading or idle), so Copy link
+  and the other video actions remain reachable.
 - A notice confirms every action (or says why YouTube refused it, e.g. for playlists you
-  saved from someone else, which you can't edit).
+  saved from someone else, which you can't edit). Notice toasts, including error messages,
+  carry copy and dismiss buttons: copy puts the full message on the clipboard without
+  selecting it, and dismissing closes the toast immediately.
 
 ## Player
 
@@ -197,10 +201,13 @@ stay saved on this device whichever mode you choose.
   description, fetched when you open the tab. Timestamps in it (`12:34`, `1:02:03`) jump the
   video there, `#tags` are searched for, `@handles` and YouTube links open in the app, and other
   links in the browser; the same works in comments.
-- **Likes and dislikes** of the playing video in the line under its title ("412 likes · 23
-  dislikes"), from the [Return YouTube Dislike](https://returnyoutubedislike.com) project: YouTube
-  hides dislikes, so the number is the project's estimate. Works logged out too. The request
-  tells the project which video you watch; Settings → Browsing turns it off.
+- **Likes and dislikes** of the playing video, from the
+  [Return YouTube Dislike](https://returnyoutubedislike.com) project: YouTube hides dislikes, so
+  the number is the project's estimate. When the Like and Dislike buttons are on they form one
+  YouTube-style segmented pill with the counts beside each icon (hidden while loading or when
+  zero); without those buttons the counts stay in the line under the title ("412 likes · 23
+  dislikes"). Works logged out too. The request tells the project which video you watch;
+  Settings → Browsing turns it off.
 - **Better titles and thumbnails (DeArrow)**, off by default: titles and thumbnails the
   community wrote to replace clickbait ones, from the [DeArrow](https://dearrow.ajay.app) project
   (by the SponsorBlock authors). Settings → Advanced → DeArrow turns titles and thumbnails on separately. A
@@ -277,9 +284,13 @@ stay saved on this device whichever mode you choose.
 
 ## Account actions
 
-Subscribe/unsubscribe, save to playlist, Watch later (one click, `W`; also on every video row), like, dislike, copy link (also at the current time), open in browser and download, all as
-icon buttons with tooltips. Each one can be hidden in Settings (like and dislike are hidden by
-default). In Local only mode, subscribe, save and Watch later work on local data (also without a
+The channel row beside the title shows the avatar, channel name and subscriber count, with the
+**Subscribe** pill next to them (inverted fill like YouTube; "Subscribed" with a quiet outline
+after subscribing). Subscribe/unsubscribe, save to playlist, Watch later (one click, `W`; also
+on every video row), like, dislike, copy link (also at the current time), open in browser and
+download remain configurable buttons with tooltips. Each one can be hidden in Settings (like
+and dislike are hidden by default; vote counts move onto the segmented Like/Dislike pill when
+those buttons are shown). In Local only mode, subscribe, save and Watch later work on local data (also without a
 login); like and dislike stay YouTube-only.
 
 ## Settings

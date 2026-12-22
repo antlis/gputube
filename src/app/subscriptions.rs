@@ -128,6 +128,11 @@ impl GpuTube {
         local_channel_group(self.current.as_ref()?, st)
     }
 
+    /// Subscriber count saved with a matching local subscription.
+    pub(crate) fn local_subscriber_count(&self, channel: &Group) -> Option<u64> {
+        self.local_subs.iter().find(|g| same_channel(g, channel)).and_then(|g| g.subscribers)
+    }
+
     /// Whether this channel is in the local subscription list.
     pub(crate) fn local_subscribed(&self, channel: &Group) -> bool {
         let canonical = self.canonical_channel_id(channel);

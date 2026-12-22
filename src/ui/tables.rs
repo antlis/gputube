@@ -121,7 +121,7 @@ pub(crate) const BUTTON_TOGGLES: [Toggle; 13] = [
 pub(crate) const INFO_TOGGLES: [Toggle; 4] = [
     ("Views", "View counts on videos (the playing video needs your login)", |s| &mut s.show_views),
     ("Upload date", "When the playing video was posted (needs your login)", |s| &mut s.show_date),
-    ("Likes and dislikes", "Counts for the playing video from the Return YouTube Dislike project (dislikes are its estimate; it learns which video you watch)", |s| &mut s.show_votes),
+    ("Likes and dislikes", "Counts beside the Like and Dislike buttons when shown, otherwise in the video info line, from the Return YouTube Dislike project (dislikes are its estimate; it learns which video you watch)", |s| &mut s.show_votes),
     ("Subscribers", "Subscriber counts of channels", |s| &mut s.show_subs),
 ];
 

@@ -1,5 +1,27 @@
 use super::*;
 
+/// Display counts beside the vote buttons when either is shown; otherwise keep the text line.
+fn vote_parts(votes: Option<(u64, u64)>, show_like: bool, show_dislike: bool) -> (Option<u64>, Option<u64>, Option<String>) {
+    match votes {
+        Some((likes, dislikes)) if show_like || show_dislike => (
+            show_like.then_some(likes).filter(|n| *n > 0),
+            show_dislike.then_some(dislikes).filter(|n| *n > 0),
+            None,
+        ),
+        Some((likes, dislikes)) => {
+            let mut counts = Vec::new();
+            if likes > 0 {
+                counts.push(format!("{} likes", fmt_count(likes)));
+            }
+            if dislikes > 0 {
+                counts.push(format!("{} dislikes", fmt_count(dislikes)));
+            }
+            (None, None, (!counts.is_empty()).then(|| counts.join("  ·  ")))
+        }
+        None => (None, None, None),
+    }
+}
+
 impl GpuTube {
     pub(crate) fn render_player(&mut self, width: f32, cx: &mut Context<Self>) -> gpui::Div {
         let Some(video) = self.current.clone() else {
@@ -33,69 +55,25 @@ impl GpuTube {
             format!("{} / {}", fmt_duration(pos), fmt_duration(dur))
         };
         let replay = video.clone();
+        let vote_totals = self
+            .votes
+            .as_ref()
+            .filter(|(id, _)| self.settings.show_votes && *id == video.id)
+            .and_then(|(_, counts)| *counts);
+        let show_like = !self.local_data() && self.settings.like_button;
+        let show_dislike = !self.local_data() && self.settings.dislike_button;
+        let (_, _, vote_text) = vote_parts(vote_totals, show_like, show_dislike);
         let info = {
             let st = self.current_status();
-            let ready = st.is_some();
-            let s = st.cloned().unwrap_or_default();
             let parts: Vec<String> = [
                 st.and_then(|s| s.views.clone()).filter(|_| self.settings.show_views),
                 st.and_then(|s| s.date.clone()).filter(|_| self.settings.show_date),
-                self.votes
-                    .as_ref()
-                    .filter(|(id, _)| self.settings.show_votes && *id == video.id)
-                    .and_then(|(_, c)| *c)
-                    .map(|(likes, dislikes)| format!("{} likes  ·  {} dislikes", fmt_count(likes), fmt_count(dislikes))),
+                vote_text,
             ]
             .into_iter()
             .flatten()
             .collect();
-            // Like and Dislike read as one segmented vote pill instead of two loose buttons.
-            let mut votes = Vec::new();
-            let vote_button =
-                |id: &'static str, icon: &'static str, tooltip: &'static str, active: bool, left: bool, right: bool| {
-                    let color = if !ready {
-                        themed(MUTED)
-                    } else if active {
-                        themed(ON_ACCENT)
-                    } else {
-                        themed(TEXT)
-                    };
-                    div()
-                        .id(id)
-                        .flex_none()
-                        .size(px(30.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(left && right, |d| d.rounded_full())
-                        .when(left && !right, |d| d.rounded_l(px(15.)))
-                        .when(!left && right, |d| d.rounded_r(px(15.)))
-                        .when(!ready, |d| d.opacity(0.45))
-                        .when(ready && active, |d| d.bg(themed(ACCENT)))
-                        .when(ready, |d| {
-                            d.cursor_pointer()
-                                .hover(move |d| if active { d.opacity(0.85) } else { d.bg(themed(BORDER)) })
-                        })
-                        .child(svg().path(icons::path(icon)).size(px(16.)).text_color(color))
-                        .tooltip(tip(tooltip))
-                };
-            let show_like = !self.local_data() && self.settings.like_button;
-            let show_dislike = !self.local_data() && self.settings.dislike_button;
-            let vote_count = show_like as usize + show_dislike as usize;
-            if show_like {
-                let (icon, tip) = if s.liked { ("liked", "Remove like") } else { ("like", "Like") };
-                votes.push(
-                    vote_button("like", icon, tip, ready && s.liked, true, vote_count == 1)
-                        .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_like(cx))),
-                );
-            }
-            if show_dislike {
-                let (icon, tip) = if s.disliked { ("disliked", "Remove dislike") } else { ("dislike", "Dislike") };
-                votes.push(
-                    vote_button("dislike", icon, tip, ready && s.disliked, !show_like, true)
-                        .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_dislike(cx))),
-                );
-            }
+            // A live stream's position and length mean little: the badge says it.
             div()
                 .flex()
                 .flex_wrap()
@@ -105,21 +83,6 @@ impl GpuTube {
                 .text_color(themed(MUTED))
                 .when(video.live, |d| d.child(div().mr_2().child(live_badge(true))))
                 .child(parts.join("  ·  "))
-                .when(!votes.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .id("vote-pill")
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .ml_2()
-                            .mr_1()
-                            .rounded_full()
-                            .bg(themed(HOVER))
-                            .children(votes),
-                    )
-                })
-                // A live stream's position and length mean little: the badge says it.
                 .child(div().ml_auto().pl_2().flex_none().child(if video.live { String::new() } else { time }))
         };
 
@@ -151,9 +114,17 @@ impl GpuTube {
             .child(info)
             .child({
                 let name = video.channel.clone().unwrap_or_default();
-                let subs = self.current_status().and_then(|s| s.subscribers.clone()).filter(|_| self.settings.show_subs);
-                match channel_group(&video) {
-                    // Styled as a chip (avatar, name, chevron) so it reads as clickable.
+                let local_subs = if self.local_data() {
+                    channel_group(&video).and_then(|g| self.local_subscriber_count(&g))
+                } else {
+                    None
+                };
+                let subs = self
+                    .current_status()
+                    .and_then(|s| s.subscribers.clone())
+                    .filter(|_| self.settings.show_subs)
+                    .or_else(|| local_subs.filter(|_| self.settings.show_subs).map(|n| format!("{} subscribers", fmt_count(n))));
+                let channel = match channel_group(&video) {
                     Some(g) => {
                         // Avatar from your subscriptions, else from YouTube's info on this video.
                         let thumb = self
@@ -164,32 +135,50 @@ impl GpuTube {
                             .find(|s| s.id == g.id)
                             .and_then(|s| s.thumb.clone())
                             .or_else(|| self.current_status().and_then(|st| st.avatar.clone()));
-                        let avatar = self.thumb_el(&g.id, thumb, 20., 20., px(10.), cx);
-                        div().flex().child(
-                            div()
-                                .id("channel-link")
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .pl_1()
-                                .pr_3()
-                                .py_1()
-                                .rounded_full()
-                                .bg(themed(HOVER))
-                                .text_xs()
-                                .text_color(themed(TEXT))
-                                .cursor_pointer()
-                                .hover(|d| d.bg(themed(BORDER)))
-                                .child(avatar)
-                                .child(name)
-                                .children(subs.map(|s| div().text_color(themed(MUTED)).child(s)))
-                                .child(div().text_color(themed(MUTED)).child("›"))
-                                .tooltip(tip("Show this channel's videos"))
-                                .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.show_channel(g.clone(), cx)),
-                        )
+                        let avatar = self.thumb_el(&g.id, thumb, 36., 36., px(18.), cx);
+                        div()
+                            .id("channel-link")
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .p_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|d| d.bg(themed(HOVER)))
+                            .tooltip(tip("Show this channel's videos"))
+                            .child(avatar)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .min_w_0()
+                                    .child(div().text_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(themed(TEXT)).truncate().child(name))
+                                    .when_some(subs, |d, s| {
+                                        d.child(div().text_xs().text_color(themed(MUTED)).truncate().child(s))
+                                    }),
+                            )
+                            .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.show_channel(g.clone(), cx))
+                            .into_any_element()
                     }
-                    None => div().text_xs().text_color(themed(MUTED)).child(name),
-                }
+                    None => div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .child(div().text_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(themed(TEXT)).truncate().child(name))
+                        .when_some(subs, |d, s| d.child(div().text_xs().text_color(themed(MUTED)).truncate().child(s)))
+                        .into_any_element(),
+                };
+                let subscribe = self.subscribe_pill(cx);
+                let votes = self.vote_pill(cx);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .min_w_0()
+                    .child(channel)
+                    .when_some(subscribe, |d, s| d.child(s))
+                    .when_some(votes, |d, v| d.child(div().ml_auto().flex_none().child(v)))
             })
             .when(!self.hover_controls() && active && dur > 0., |d| {
                 let bounds = Rc::new(std::cell::Cell::new(GBounds::<GPixels>::default()));
@@ -383,16 +372,7 @@ impl GpuTube {
     /// Subscribe / Save / Watch later labeled actions, as enabled in settings. Greyed until the state is known.
     pub(crate) fn account_buttons_els(&mut self, cx: &mut Context<Self>) -> Vec<Stateful<gpui::Div>> {
         let local = self.local_data();
-        let st = self.current_status().cloned();
-        let local_channel = if local { self.current_channel_group(st.as_ref()) } else { None };
-        let ready = if local { local_channel.is_some() || st.is_some() } else { st.is_some() };
-        let save_ready = local || st.is_some();
-        let s = st.unwrap_or_default();
-        let subscribed = if local {
-            local_channel.as_ref().is_some_and(|g| self.local_subscribed(g))
-        } else {
-            s.subscribed
-        };
+        let save_ready = local || self.current_status().is_some();
         let set = &self.settings;
         let action = |id: &'static str, icon: &'static str, label: &'static str, tooltip_text: String, enabled: bool, active: bool| {
             let color = if !enabled {
@@ -421,13 +401,6 @@ impl GpuTube {
                 .tooltip(tip(tooltip_text))
         };
         let mut out = Vec::new();
-        if set.subscribe_button && (!ready || if local { local_channel.is_some() || s.channel_id.is_some() } else { s.channel_id.is_some() }) {
-            let (icon, label, tip) = if subscribed { ("subscribed", "Subscribed", "Unsubscribe") } else { ("subscribe", "Subscribe", "Subscribe") };
-            out.push(
-                action("subscribe", icon, label, tip.to_string(), ready, ready && !subscribed)
-                    .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_subscribe(cx))),
-            );
-        }
         if set.save_button {
             out.push(
                 action("save", "save", "Save", "Save to playlist".to_string(), save_ready, false).when(save_ready, |d| {
@@ -445,6 +418,145 @@ impl GpuTube {
             );
         }
         out
+    }
+
+    /// The channel Subscribe pill, styled like YouTube's: inverted fill beside the channel details.
+    pub(crate) fn subscribe_pill(&mut self, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
+        if !self.settings.subscribe_button {
+            return None;
+        }
+        let local = self.local_data();
+        let st = self.current_status().cloned();
+        let local_channel = if local { self.current_channel_group(st.as_ref()) } else { None };
+        let ready = if local { local_channel.is_some() || st.is_some() } else { st.is_some() };
+        let s = st.unwrap_or_default();
+        let subscribed = if local {
+            local_channel.as_ref().is_some_and(|g| self.local_subscribed(g))
+        } else {
+            s.subscribed
+        };
+        let has_channel = if local {
+            local_channel.is_some() || s.channel_id.is_some()
+        } else {
+            s.channel_id.is_some()
+        };
+        if ready && !has_channel {
+            return None;
+        }
+        let (label, tooltip_text) = if subscribed { ("Subscribed", "Unsubscribe") } else { ("Subscribe", "Subscribe") };
+        let pill = div()
+            .id("subscribe")
+            .flex_none()
+            .h(px(34.))
+            .px(px(16.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .text_sm()
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .when(ready && subscribed, |d| d.bg(themed(HOVER)).text_color(themed(TEXT)).border_1().border_color(themed(BORDER)))
+            .when(ready && !subscribed, |d| d.bg(themed(TEXT)).text_color(themed(BG)))
+            .when(!ready, |d| d.bg(themed(HOVER)).text_color(themed(MUTED)).opacity(0.45))
+            .when(ready, |d| {
+                d.cursor_pointer()
+                    .hover(|d| d.opacity(0.85))
+                    .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_subscribe(cx))
+            })
+            .child(label)
+            .tooltip(tip(tooltip_text));
+        Some(pill)
+    }
+
+    /// Like / Dislike segmented pill with counts beside the icons (falling back to icon-only while loading).
+    pub(crate) fn vote_pill(&self, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
+        let local = self.local_data();
+        let show_like = !local && self.settings.like_button;
+        let show_dislike = !local && self.settings.dislike_button;
+        if !show_like && !show_dislike {
+            return None;
+        }
+        let st = self.current_status();
+        let ready = st.is_some();
+        let s = st.cloned().unwrap_or_default();
+        let totals = self
+            .votes
+            .as_ref()
+            .filter(|(id, _)| self.current.as_ref().is_some_and(|v| v.id == *id) && self.settings.show_votes)
+            .and_then(|(_, counts)| *counts);
+        let (like_count, dislike_count, _) = vote_parts(totals, show_like, show_dislike);
+        let vote_button = |id: &'static str,
+                           icon: &'static str,
+                           label: &'static str,
+                           active: bool,
+                           left: bool,
+                           right: bool,
+                           count: Option<u64>| {
+            let color = if !ready {
+                themed(MUTED)
+            } else if active {
+                themed(ON_ACCENT)
+            } else {
+                themed(TEXT)
+            };
+            let tip_text = match count {
+                Some(n) => format!("{label} ({})", fmt_count(n)),
+                None => label.to_string(),
+            };
+            div()
+                .id(id)
+                .flex_none()
+                .h(px(32.))
+                .when(count.is_some(), |d| d.px(px(10.)).gap_1())
+                .when(count.is_none(), |d| d.w(px(32.)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(left && right, |d| d.rounded_full())
+                .when(left && !right, |d| d.rounded_l(px(16.)))
+                .when(!left && right, |d| d.rounded_r(px(16.)))
+                .when(!ready, |d| d.opacity(0.45))
+                .when(ready && active, |d| d.bg(themed(ACCENT)))
+                .when(ready, |d| {
+                    d.cursor_pointer()
+                        .hover(move |d| if active { d.opacity(0.85) } else { d.bg(themed(BORDER)) })
+                })
+                .child(svg().path(icons::path(icon)).size(px(16.)).text_color(color))
+                .when_some(count, |d, n| {
+                    d.child(div().text_size(px(12.)).font_weight(gpui::FontWeight::MEDIUM).text_color(color).child(fmt_count(n)))
+                })
+                .tooltip(tip(tip_text))
+        };
+        let mut votes: Vec<AnyElement> = Vec::new();
+        if show_like {
+            let (icon, label) = if s.liked { ("liked", "Remove like") } else { ("like", "Like") };
+            votes.push(
+                vote_button("like", icon, label, ready && s.liked, true, !show_dislike, like_count)
+                    .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_like(cx)))
+                    .into_any_element(),
+            );
+        }
+        if show_like && show_dislike {
+            votes.push(div().w(px(1.)).h(px(16.)).bg(themed(BORDER)).into_any_element());
+        }
+        if show_dislike {
+            let (icon, label) = if s.disliked { ("disliked", "Remove dislike") } else { ("dislike", "Dislike") };
+            votes.push(
+                vote_button("dislike", icon, label, ready && s.disliked, !show_like, true, dislike_count)
+                    .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_dislike(cx)))
+                    .into_any_element(),
+            );
+        }
+        Some(
+            div()
+                .id("vote-pill")
+                .flex_none()
+                .flex()
+                .items_center()
+                .rounded_full()
+                .bg(themed(HOVER))
+                .children(votes),
+        )
     }
 
     /// Prev / Next: play the neighbouring video of the queue; greyed out at its ends.
@@ -471,5 +583,23 @@ impl GpuTube {
         icon_button(id, icon, tip, target.is_some()).when_some(target, |d, _| {
             d.on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.next_prev(step > 0, cx))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vote_counts_move_to_buttons_or_stay_in_the_info_line() {
+        assert_eq!(vote_parts(None, true, true), (None, None, None));
+        assert_eq!(vote_parts(Some((12_000, 500)), true, true), (Some(12_000), Some(500), None));
+        assert_eq!(vote_parts(Some((12_000, 0)), true, true), (Some(12_000), None, None));
+        assert_eq!(vote_parts(Some((0, 0)), false, false), (None, None, None));
+        assert_eq!(vote_parts(Some((12_000, 500)), true, false), (Some(12_000), None, None));
+        assert_eq!(
+            vote_parts(Some((12_000, 500)), false, false),
+            (None, None, Some("12K likes  ·  500 dislikes".to_string()))
+        );
     }
 }

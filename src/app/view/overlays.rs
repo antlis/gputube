@@ -220,27 +220,76 @@ impl GpuTube {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         lines.hash(&mut hasher);
         self.history_undo.as_ref().map(|u| (&u.id, &u.message)).hash(&mut hasher);
-        let rows: Vec<AnyElement> = lines
-            .into_iter()
-            .map(|n| {
-                div()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(themed(HOVER))
-                    .border_1()
-                    .border_l_4()
-                    .border_color(themed(ACCENT))
-                    .shadow_lg()
-                    .text_sm()
-                    .text_color(themed(TEXT))
-                    .max_w(px(480.))
-                    .line_clamp(2)
-                    .child(n)
-                    .into_any_element()
-            })
-            .chain(undo)
-            .collect();
+        let toast_box = |text: String| {
+            div()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .bg(themed(HOVER))
+                .border_1()
+                .border_l_4()
+                .border_color(themed(ACCENT))
+                .shadow_lg()
+                .text_sm()
+                .text_color(themed(TEXT))
+        };
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for n in lines {
+            let copy_text = n.clone();
+            let is_notice = self.notice.as_deref() == Some(n.as_str());
+            if is_notice {
+                rows.push(
+                    toast_box(n)
+                        .max_w(px(560.))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().line_clamp(2).child(copy_text.clone()))
+                        .child(
+                            div()
+                                .id("toast-copy")
+                                .flex_none()
+                                .size(px(22.))
+                                .rounded_md()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|d| d.bg(themed(BORDER)))
+                                .tooltip(tip_above("Copy message"))
+                                .child(svg().path(icons::path("copy")).size(px(13.)).text_color(themed(MUTED)))
+                                .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                                    this.notice_seen = None;
+                                    cx.notify();
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id("toast-close")
+                                .flex_none()
+                                .size(px(22.))
+                                .rounded_md()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|d| d.bg(themed(BORDER)))
+                                .tooltip(tip_above("Dismiss"))
+                                .child(svg().path(icons::path("close")).size(px(13.)).text_color(themed(MUTED)))
+                                .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                                    this.notice = None;
+                                    this.notice_seen = None;
+                                    cx.notify();
+                                }),
+                        )
+                        .into_any_element(),
+                );
+            } else {
+                rows.push(toast_box(n).max_w(px(480.)).line_clamp(2).into_any_element());
+            }
+        }
+        rows.extend(undo);
         (!rows.is_empty()).then(|| {
             let toast = div()
                 .absolute()

@@ -673,7 +673,7 @@ fn build(video_id: &str, resp: &Value, c: Choice, ua: &str, audio_pick: Option<&
     let fmts = formats(resp);
     let (video, audio) = pick(&fmts, c, audio_pick)?;
     let headers = json!({ "User-Agent": ua, "Origin": ORIGIN, "Referer": format!("{ORIGIN}/") });
-    let title = details["title"].as_str().unwrap_or(video_id).to_string();
+    let title = details["title"].as_str().filter(|t| !t.is_empty() && *t != video_id);
     let mut out = json!({
         "id": video_id,
         "title": title,

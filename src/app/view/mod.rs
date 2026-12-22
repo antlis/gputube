@@ -745,7 +745,16 @@ impl Render for GpuTube {
 impl GpuTube {
     /// The video area: thumbnail underneath, mpv's embedded window placed on top of it.
     pub(crate) fn screen(&mut self, video: &Video, full: bool, cx: &mut Context<Self>) -> gpui::Div {
-        let mut screen = div().relative().bg(gpui::black()).overflow_hidden();
+        let mut screen = div()
+            .relative()
+            .bg(gpui::black())
+            .overflow_hidden()
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
+                if this.current.is_some() {
+                    this.open_player_context_menu_at(ev.position, window, cx);
+                    cx.stop_propagation();
+                }
+            }));
         if full {
             screen = screen.size_full();
         } else {

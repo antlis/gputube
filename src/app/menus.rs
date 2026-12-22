@@ -97,6 +97,12 @@ impl GpuTube {
     /// pixels): the context menu. The player's window hides while it is open.
     pub(crate) fn open_player_menu(&mut self, at: (f64, f64), window: &Window, cx: &mut Context<Self>) {
         let Some(pos) = self.embed_position(at, window).filter(|_| self.current.is_some()) else { return };
+        self.open_player_context_menu_at(pos, window, cx);
+    }
+
+    /// Right click over the player's GPUI surface (thumbnail/loading/idle) opens the same context
+    /// menu as right-clicking the embedded video, so its actions work before playback starts.
+    pub(crate) fn open_player_context_menu_at(&mut self, pos: gpui::Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         let Some(video) = self.current.clone() else { return };
         self.open_video_menu(video, None, pos, true, window, cx);
         if let Some(m) = &mut self.video_menu {

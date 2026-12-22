@@ -157,7 +157,8 @@ def build_comment(results, media_urls, failures_note, run_url):
         "overlays, focusable More/menu navigation, focus restoration, History Undo, Clear filter "
         "recovery, Play-all Keep/Replace/Cancel prompts, narrow tab overflow, direct search "
         "filters, restore rails, reversible Cinematic focus/scroll layout, Settings subpages with "
-        "cross-page search and Reduce motion, a 1004-row History list, and inline "
+        "cross-page search and Reduce motion, a 1004-row History list, toast copy/dismiss, "
+        "pre-playback right-click menus, and inline "
         "screen-recording previews with full mp4 downloads for the density cases.",
         "",
     ]

@@ -19,7 +19,8 @@ Comfortable densities, and verifies the design foundations in real pixels:
 - Cinematic mode folds the queue, restores split, focus and scroll on exit, and
   never changes the saved layout;
 - Settings subpages isolate sections, search crosses pages, notes explain restart
-  behavior, and Reduce motion persists; a 1000-entry History scrolls to the end.
+  behavior, and Reduce motion persists; a 1000-entry History scrolls to the end;
+- notice toasts copy and dismiss, and right-clicking the player surface opens its menu before playback.
 
 Run with the project's Nix environment (or an equivalent system setup):
 
@@ -582,6 +583,33 @@ def exercise_theme(session, theme, palette, screenshots, compact):
     assert playing_accent >= 40, f"{theme}: playing accent marker missing ({playing_accent} px)"
     shot("playing")
     time.sleep(pause)
+
+    # 4b. Notice toast: copy keeps it open; dismiss closes it immediately.
+    session.key("y", "y")
+    toast_rect = (max(0, session.w - 650), session.h - 80, session.w - 4, session.h - 4)
+    wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                lambda c: near(c, palette["HOVER"], 3), *toast_rect) >= 1200, timeout=8)
+    session.click_client(session.w - 69, session.h - 35)
+    time.sleep(0.15)
+    assert count_matching(session.capture(), session.w, session.h,
+                          lambda c: near(c, palette["HOVER"], 3), *toast_rect) >= 1200, \
+        f"{label}: Copy on a notice closed it"
+    session.click_client(session.w - 39, session.h - 35)
+    wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                lambda c: near(c, palette["HOVER"], 3), *toast_rect) < 400, timeout=5)
+
+    # 4c. Right-clicking the GPUI player surface (thumbnail/loading or idle) opens its menu too.
+    px, py = left_w + 150, 180
+    right_area = (left_w + 40, 100, session.w, 560)
+    def hover_px():
+        return count_matching(session.capture(), session.w, session.h,
+                              lambda c: near(c, palette["HOVER"], 3), *right_area)
+    base_hover = hover_px()
+    session.right_click(px, py)
+    wait(lambda: hover_px() >= base_hover + 3000, timeout=8)
+    # The backdrop closes the menu without activating the row under it.
+    session.click_client(40, session.h - 50)
+    wait(lambda: hover_px() <= base_hover + 800, timeout=8)
 
     # 5. Tab reaches the visible More button; Enter opens the keyboard-navigable menu.
     session.move_client(session.w - 20, 60)
