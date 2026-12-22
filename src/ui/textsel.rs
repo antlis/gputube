@@ -127,6 +127,9 @@ pub fn text(
                 if window.focused(cx).is_some() && !this.root_focus.within_focused(window, cx) {
                     window.blur();
                 }
+                // A focusable ancestor (the picker, a settings panel) must not take the
+                // keyboard back on this same press, or it would keep Ctrl+C from the copy.
+                window.prevent_default();
                 this.text_sel = Some(TextSel::pressed(key.clone(), layout.clone(), ev.position));
                 // The root's own press handler runs after this one (it's the ancestor, and
                 // mouse events bubble outwards), so it needs telling to leave the selection.

@@ -496,6 +496,8 @@ fn window_options(_cfg: &Config, s: &Settings, own_window: bool, corner: bool) -
         out.push("--script-opts-append=gputube-controls-accent=454EFF".into());
         // The subtitles button follows the one under the player (Settings → Player buttons).
         out.push(format!("--script-opts-append=gputube-controls-cc={}", if s.subtitles_button { "yes" } else { "no" }));
+        // The In this video button follows the Chapters and Transcript toggles.
+        out.push(format!("--script-opts-append=gputube-controls-chapters={}", if s.chapters || s.transcript { "yes" } else { "no" }));
     }
     if corner {
         // Bottom-right corner; the title lets tiling WMs float it (e.g. i3 for_window rules).

@@ -1,6 +1,22 @@
 use super::*;
 
 impl GpuTube {
+    /// Extend the text selection while the button that started it is held (the press starts it
+    /// in `textsel::text`; the window root and the picker overlay both forward moves here).
+    pub(crate) fn text_drag(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        if self.text_press && self.text_sel.as_mut().is_some_and(|sel| sel.drag_to(position)) {
+            cx.notify();
+        }
+    }
+
+    /// Release at the end of a pressed mouse: a press that never dragged selects nothing.
+    pub(crate) fn text_release(&mut self) {
+        self.text_press = false;
+        if self.text_sel.as_ref().is_some_and(|sel| sel.range().is_empty()) {
+            self.text_sel = None;
+        }
+    }
+
     /// Keyboard shortcuts; see SHORTCUTS. Text fields stop the keys they use from reaching here.
     pub(crate) fn shortcut(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;

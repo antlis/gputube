@@ -130,14 +130,31 @@ impl GpuTube {
         let focused = self.picker_focus.is_focused(window);
         let (heading, body) = match picker {
             Picker::Playlists => ("Save to playlist", self.playlist_picker_body(cx)),
-            Picker::Chapters => ("Chapters", self.render_chapters(self.chapter_list(), true, cx)),
+            Picker::Chapters => (
+                "In this video",
+                match self.chapter_tab {
+                    ChapterTab::Chapters => self.render_chapters(self.chapter_list(), true, cx),
+                    ChapterTab::Transcript => self.render_transcript(cx),
+                },
+            ),
         };
+        let transcript_tab = picker == Picker::Chapters && self.chapter_tab == ChapterTab::Transcript;
+        let placeholder = if transcript_tab { "Search transcript" } else { "Type to filter…" };
         div()
             .id("picker-overlay")
             // Block hover/clicks from reaching the player controls underneath.
             .occlude()
             .track_focus(&self.picker_focus)
             .on_key_down(cx.listener(Self::picker_key))
+            // The overlay occludes the window root's hitbox, so it forwards text-selection
+            // drags and release itself (see `textsel::text`).
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                if !this.text_press && this.text_sel.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| this.text_drag(e.position, cx)))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _: &gpui::MouseUpEvent, _, _| this.text_release()))
             .absolute()
             .top_0()
             .left_0()
@@ -169,6 +186,26 @@ impl GpuTube {
                     .line_clamp(2)
                     .child(title),
             )
+            .when(picker == Picker::Chapters, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .px_4()
+                        .mb_1()
+                        .border_b_1()
+                        .border_color(themed(BORDER))
+                        .child(tab_button("Chapters", self.chapter_tab == ChapterTab::Chapters).on_click_hinted(
+                            &self.hint_reg(),
+                            cx,
+                            |this, _, window, cx| this.show_chapter_tab(ChapterTab::Chapters, window, cx),
+                        ))
+                        .child(tab_button("Transcript", self.chapter_tab == ChapterTab::Transcript).on_click_hinted(
+                            &self.hint_reg(),
+                            cx,
+                            |this, _, window, cx| this.show_chapter_tab(ChapterTab::Transcript, window, cx),
+                        )),
+                )
+            })
             .child(
                 div()
                     .mx_4()
@@ -185,7 +222,8 @@ impl GpuTube {
                     .gap_1()
                     .child(
                         div().flex_1().min_w_0().truncate().map(|d| match (self.picker_filter.is_empty(), focused) {
-                            (_, true) => d.text_color(themed(TEXT)).child(self.caret_text("picker", &self.picker_filter, "Type to filter…")),
+                            (_, true) => d.text_color(themed(TEXT)).child(self.caret_text("picker", &self.picker_filter, placeholder)),
+                            (true, false) if transcript_tab => d.text_color(themed(MUTED)).child(placeholder),
                             (true, false) => d.text_color(themed(MUTED)).child("Click here, then type to filter"),
                             _ => d.text_color(themed(TEXT)).child(self.picker_filter.clone()),
                         }),

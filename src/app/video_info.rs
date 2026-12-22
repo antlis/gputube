@@ -43,9 +43,20 @@ impl GpuTube {
         }
     }
 
-    /// Transcript tab is on and there is a video to show it for.
+    /// Transcript is on and there is a video to show it for.
     pub(crate) fn transcript_on(&self) -> bool {
         self.settings.transcript && self.current.is_some()
+    }
+
+    /// The loaded transcript's lines that match the picker filter.
+    pub(crate) fn transcript_lines(&self) -> Arc<[(f64, String)]> {
+        let q = self.picker_filter.trim().to_lowercase();
+        self.transcript
+            .items()
+            .iter()
+            .filter(|(_, t)| q.is_empty() || t.to_lowercase().contains(&q))
+            .cloned()
+            .collect()
     }
 
     /// Comments tab is on and there is a video to show them for.

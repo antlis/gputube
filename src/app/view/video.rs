@@ -33,6 +33,8 @@ impl GpuTube {
         let replay = video.clone();
         let info = {
             let st = self.current_status();
+            let ready = st.is_some();
+            let s = st.cloned().unwrap_or_default();
             let parts: Vec<String> = [
                 st.and_then(|s| s.views.clone()).filter(|_| self.settings.show_views),
                 st.and_then(|s| s.date.clone()).filter(|_| self.settings.show_date),
@@ -45,13 +47,49 @@ impl GpuTube {
             .into_iter()
             .flatten()
             .collect();
+            // Like and Dislike read as one segmented vote pill instead of two loose buttons.
+            let mut votes = Vec::new();
+            if !self.local_data() {
+                if self.settings.like_button {
+                    let (icon, tip) = if s.liked { ("liked", "Remove like") } else { ("like", "Like") };
+                    votes.push(
+                        icon_button("like", icon, tip, ready)
+                            // Red while liked, so the state is obvious.
+                            .when(ready && s.liked, |d| d.bg(themed(ACCENT)))
+                            .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_like(cx))),
+                    );
+                }
+                if self.settings.dislike_button {
+                    let (icon, tip) = if s.disliked { ("disliked", "Remove dislike") } else { ("dislike", "Dislike") };
+                    votes.push(
+                        icon_button("dislike", icon, tip, ready)
+                            .when(ready && s.disliked, |d| d.bg(themed(ACCENT)))
+                            .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_dislike(cx))),
+                    );
+                }
+            }
             div()
                 .flex()
                 .items_center()
-                .text_xs()
+                .text_size(px(TEXT_META))
                 .text_color(themed(MUTED))
                 .when(video.live, |d| d.child(div().mr_2().child(live_badge(true))))
                 .child(parts.join("  ·  "))
+                .when(!votes.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .id("vote-pill")
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .ml_2()
+                            .pl_1()
+                            .mr_1()
+                            .rounded_full()
+                            .bg(themed(HOVER))
+                            .children(votes),
+                    )
+                })
                 // A live stream's position and length mean little: the badge says it.
                 .child(div().ml_auto().pl_2().flex_none().child(if video.live { String::new() } else { time }))
         };
@@ -70,7 +108,15 @@ impl GpuTube {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_color(themed(TEXT)).line_clamp(2).child(self.linked_text(format!("title-{}", video.id), title, cx)))
+                    .child(
+                        div()
+                            .text_size(px(TEXT_TITLE))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .line_height(relative(1.25))
+                            .text_color(themed(TEXT))
+                            .line_clamp(2)
+                            .child(self.linked_text(format!("title-{}", video.id), title, cx)),
+                    )
                     .when_some(original, |d, o| d.child(div().text_xs().text_color(themed(MUTED)).truncate().child(format!("Original title: {o}"))))
             })
             .child(info)
@@ -232,7 +278,15 @@ impl GpuTube {
                                         .when(can_next, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.nav_go(true, cx))),
                                 )
                             })
-                            .when(self.account_buttons_shown(), |d| d.children(self.account_buttons_els(cx)))
+                            // Thin rule separating the title utilities from the account actions.
+                            .when(self.account_buttons_shown(), |d| {
+                                let buttons = self.account_buttons_els(cx);
+                                d.when(!buttons.is_empty(), |d| {
+                                    d.child(div().flex_none().w(px(1.)).h(px(18.)).mx_1().bg(themed(BORDER)))
+                                        .children(buttons)
+                                        .child(div().flex_none().w(px(1.)).h(px(18.)).mx_1().bg(themed(BORDER)))
+                                })
+                            })
                             .when(self.settings.download_button, |d| {
                                 let saved = self.library.iter().find(|s| s.video.id == video.id).map(|s| s.path.clone());
                                 let (tip_text, enabled) = match self.downloads.get(&video.id) {
@@ -279,14 +333,15 @@ impl GpuTube {
                                         .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.copy_link_at_time(cx)),
                                 )
                             })
-                            .when(self.settings.chapters && self.casting.is_none(), |d| {
-                                let tip = if has_chapters { "Show chapters" }
+                            .when((!self.hover_controls() || self.pip) && self.casting.is_none() && (self.settings.chapters || self.settings.transcript), |d| {
+                                let ready = has_chapters || self.transcript_on();
+                                let tip = if ready { "In this video" }
                                     else if self.loading { "Loading video…" }
                                     else { "No chapters available" };
                                 d.child(
-                                    icon_button("chapters-button", "chapters", tip, has_chapters)
+                                    icon_button("chapters-button", "chapters", tip, ready)
                                         .flex_none()
-                                        .when(has_chapters, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
+                                        .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
                                             this.open_picker(Picker::Chapters, window, cx);
                                         })),
                                 )
@@ -328,7 +383,7 @@ impl GpuTube {
             })))
     }
 
-    /// Subscribe / Save / Like icons, as enabled in settings. Greyed until the state is known.
+    /// Subscribe / Save / Watch later icons, as enabled in settings. Greyed until the state is known.
     pub(crate) fn account_buttons_els(&mut self, cx: &mut Context<Self>) -> Vec<Stateful<gpui::Div>> {
         let local = self.local_data();
         let st = self.current_status().cloned();
@@ -362,25 +417,6 @@ impl GpuTube {
             out.push(icon_button("watch-later", "watch-later", "Watch later (W)", save_ready).when(save_ready, |d| {
                 d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.watch_later(cx))
             }));
-        }
-        if !local {
-            if set.like_button {
-                let (icon, tip) = if s.liked { ("liked", "Remove like") } else { ("like", "Like") };
-                out.push(
-                    icon_button("like", icon, tip, ready)
-                        // Red while liked, so the state is obvious.
-                        .when(ready && s.liked, |d| d.bg(themed(ACCENT)))
-                        .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_like(cx))),
-                );
-            }
-            if set.dislike_button {
-                let (icon, tip) = if s.disliked { ("disliked", "Remove dislike") } else { ("dislike", "Dislike") };
-                out.push(
-                    icon_button("dislike", icon, tip, ready)
-                        .when(ready && s.disliked, |d| d.bg(themed(ACCENT)))
-                        .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_dislike(cx))),
-                );
-            }
         }
         out
     }

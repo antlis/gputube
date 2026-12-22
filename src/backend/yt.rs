@@ -7,7 +7,7 @@ use crate::backend::tools;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Video {
@@ -962,19 +962,36 @@ fn parse_offset(s: &str) -> Option<f64> {
     num.is_empty().then_some(total as f64)
 }
 
+fn caption_lock(key: String) -> Arc<Mutex<()>> {
+    static LOCKS: LazyLock<Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>> = LazyLock::new(|| Mutex::new(Default::default()));
+    let mut locks = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    locks.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
+}
+
 /// The captions of a video as a .vtt file in `dir` (the first of `langs` that exists), downloaded
 /// by yt-dlp and cached there. mpv can't fetch them itself: YouTube answers its request with
 /// HTTP 429 and only serves yt-dlp's browser-like one. `Ok(None)`: no captions in those languages.
 pub fn subtitles(cfg: &Config, id: &str, langs: &str, auto: bool, dir: &std::path::Path) -> Result<Option<std::path::PathBuf>, String> {
+    // Subtitles and a transcript prefetch for the same video can ask together: one downloads,
+    // the other waits and then finds the cache.
+    let lock = caption_lock(format!("{}:{id}", dir.display()));
+    let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     let langs: Vec<&str> = langs.split(',').map(str::trim).filter(|l| !l.is_empty()).collect();
     let find = || langs.iter().map(|l| dir.join(format!("{id}.{l}.vtt"))).find(|p| p.exists());
+    // The auto-generated original-language track, kept when YouTube refuses a translated one.
+    let prefix = format!("{id}.");
+    let original = || {
+        std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| {
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&prefix) && n.ends_with("-orig.vtt"))
+        })
+    };
     // Rewrites YouTube's rolling auto-captions (once: a tidied file has no word times left).
     let tidy = |file: &std::path::Path| {
         if let Some(text) = std::fs::read_to_string(file).ok().as_deref().and_then(tidy_auto_captions) {
             let _ = std::fs::write(file, text);
         }
     };
-    if let Some(file) = find() {
+    if let Some(file) = find().or_else(|| auto.then(|| original()).flatten()) {
         tidy(&file);
         return Ok(Some(file));
     }
@@ -987,12 +1004,12 @@ pub fn subtitles(cfg: &Config, id: &str, langs: &str, auto: bool, dir: &std::pat
             let _ = std::fs::remove_file(entry.path());
         }
     }
-    let fetch = || {
+    let fetch = |langs: &str| {
         crate::backend::prefetch::ytdlp()
             .env("PYCRYPTODOME_DISABLE_GMP", "1")
             .args(["--no-update", "--no-warnings", "--skip-download", "--no-playlist", "--write-subs"])
             .args(auto.then_some("--write-auto-subs"))
-            .args(["--sub-format", "vtt", "--sub-langs", &langs.join(",")])
+            .args(["--sub-format", "vtt", "--sub-langs", langs])
             .arg("-o")
             .arg(dir.join("%(id)s.%(ext)s"))
             .arg(format!("https://www.youtube.com/watch?v={id}"))
@@ -1002,10 +1019,23 @@ pub fn subtitles(cfg: &Config, id: &str, langs: &str, auto: bool, dir: &std::pat
     };
     // YouTube answers HTTP 429 when it limits caption requests, often only for a moment (a
     // video's captions can come as a handful of pieces, each limited): try again after a few
-    // seconds, then longer.
+    // seconds, then longer. Translated auto-captions are refused outright, while the original
+    // auto track usually downloads: ask for both at once so the original is ready when the
+    // translated one is refused.
     for wait in [0, 4, 12, 30] {
         std::thread::sleep(std::time::Duration::from_secs(wait));
-        let out = fetch()?;
+        let wanted = langs.join(",");
+        let (out_res, orig_res): (Result<std::process::Output, String>, Option<Result<std::process::Output, String>>) = if auto {
+            std::thread::scope(|scope| {
+                let target = scope.spawn(|| fetch(&wanted));
+                let orig = scope.spawn(|| fetch(".*-orig"));
+                (target.join().unwrap(), Some(orig.join().unwrap()))
+            })
+        } else {
+            (fetch(&wanted), None)
+        };
+        let out = out_res?;
+        let orig_out = orig_res.transpose()?;
         if let Some(file) = find() {
             // A run that failed halfway leaves a part of the captions: don't keep that.
             if out.status.success() {
@@ -1014,7 +1044,18 @@ pub fn subtitles(cfg: &Config, id: &str, langs: &str, auto: bool, dir: &std::pat
             }
             let _ = std::fs::remove_file(&file);
         }
-        if !String::from_utf8_lossy(&out.stderr).contains("429") {
+        if let Some(file) = auto.then(|| original()).flatten() {
+            if orig_out.as_ref().is_some_and(|o| o.status.success()) {
+                tidy(&file);
+                return Ok(Some(file));
+            }
+            let _ = std::fs::remove_file(&file);
+        }
+        let failed = [Some(&out), orig_out.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|o| String::from_utf8_lossy(&o.stderr).contains("429"));
+        if !failed {
             return Ok(None);
         }
     }
@@ -1026,18 +1067,53 @@ pub fn subtitles(cfg: &Config, id: &str, langs: &str, auto: bool, dir: &std::pat
 
 /// A video's captions as (start in seconds, text) lines, for the Transcript tab. The same file the
 /// subtitles use (`subtitles`), so it is often there already. No lines: no captions.
-pub fn transcript(cfg: &Config, id: &str, langs: &str, auto: bool, dir: &std::path::Path, on: &mut dyn FnMut((f64, String))) -> Result<(), String> {
-    let Some(file) = subtitles(cfg, id, langs, auto, dir)? else { return Ok(()) };
+pub fn transcript(cfg: &Config, id: &str, langs: &str, auto: bool, dir: &std::path::Path) -> Result<Vec<(f64, String)>, String> {
+    let Some(file) = subtitles(cfg, id, langs, auto, dir)? else { return Ok(Vec::new()) };
     let vtt = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
     let mut last = String::new();
+    let mut cues = Vec::new();
     for (start, text) in vtt_cues(&vtt) {
         // Rolling captions repeat a line in the next cue.
         if text != last {
-            on((start, text.clone()));
+            cues.push((start, text.clone()));
             last = text;
         }
     }
-    Ok(())
+    Ok(transcript_paragraphs(cues))
+}
+
+/// Merge subtitle phrases into YouTube-like paragraphs (a few wrapped lines each): around
+/// 100–160 characters, breaking at a sentence end once that long or at the cap.
+fn transcript_paragraphs(cues: Vec<(f64, String)>) -> Vec<(f64, String)> {
+    const MIN: usize = 100;
+    const MAX: usize = 160;
+    let mut out = Vec::new();
+    let mut cur: Option<(f64, String)> = None;
+    for (start, raw) in cues {
+        let cleaned = raw.replace(">>", " ");
+        let text = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() {
+            continue;
+        }
+        let Some((cstart, ctext)) = &mut cur else {
+            cur = Some((start, text));
+            continue;
+        };
+        let len = ctext.chars().count();
+        let add = text.chars().count();
+        let sentence_end = ctext.chars().last().is_some_and(|c| matches!(c, '.' | '?' | '!' | '…'));
+        if len + 1 + add > MAX || (len >= MIN && sentence_end) {
+            out.push((*cstart, std::mem::take(ctext)));
+            *cstart = start;
+        } else {
+            ctext.push(' ');
+        }
+        ctext.push_str(&text);
+    }
+    if let Some((start, text)) = cur.filter(|(_, t)| !t.is_empty()) {
+        out.push((start, text));
+    }
+    out
 }
 
 /// Each cue's start and its text on one line, without tags (`<i>`, `<c>`, word times) or entities.
@@ -1120,7 +1196,10 @@ fn tidy_auto_captions(vtt: &str) -> Option<String> {
     for (start, end, word) in words {
         let extend = chunks.last().is_some_and(|(c_start, c_end, text)| {
             let sentence_end = text.ends_with(['.', '?', '!']);
-            !sentence_end && start - c_end < 0.9 && end - c_start <= 5. && text.len() + 1 + word.len() <= 42
+            !sentence_end
+                && start - c_end < 0.9
+                && end - c_start <= 5.
+                && text.chars().count() + 1 + word.chars().count() <= 42
         });
         match chunks.last_mut() {
             Some(last) if extend => {
@@ -1141,9 +1220,14 @@ fn tidy_auto_captions(vtt: &str) -> Option<String> {
         }
         let end = end.max(start + 0.1);
         // Two balanced lines for a long phrase.
-        let text = if text.len() > 26 {
-            let mid = text.len() / 2;
-            let cut = text.char_indices().filter(|(_, c)| *c == ' ').map(|(i, _)| i).min_by_key(|i| i.abs_diff(mid));
+        let text = if text.chars().count() > 26 {
+            let mid = text.chars().count() / 2;
+            let cut = text
+                .char_indices()
+                .enumerate()
+                .filter(|(_, (_, c))| *c == ' ')
+                .min_by_key(|(i, _)| i.abs_diff(mid))
+                .map(|(_, (i, _))| i);
             cut.map_or(text.clone(), |i| format!("{}\n{}", &text[..i], &text[i + 1..]))
         } else {
             text.clone()
@@ -1425,6 +1509,30 @@ mod tests {
     fn parses_search_suggestions() {
         let v = serde_json::json!(["gpui", ["gpui", "gpui rust"], [], {}]);
         assert_eq!(parse_suggestions(&v), vec!["gpui".to_string(), "gpui rust".to_string()]);
+    }
+
+    #[test]
+    fn transcript_paragraphs_are_wrapped_multiline_chunks() {
+        let cues = vec![
+            (0., ">> Ну, это типа вот есть текст".into()),
+            (2., "какой-нибудь. >> Ну, вот по сути оно как в".into()),
+            (4., "виде числа представляется.".into()),
+            (6., ">> Одного числа.".into()),
+            (8., "Тяжёлый вопрос. Философский, я бы".into()),
+            (10., "сказал.".into()),
+        ];
+        let rows = transcript_paragraphs(cues);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].0, 0.);
+        assert_eq!(rows[0].1, "Ну, это типа вот есть текст какой-нибудь. Ну, вот по сути оно как в виде числа представляется. Одного числа.");
+        assert_eq!(rows[1], (8., "Тяжёлый вопрос. Философский, я бы сказал.".into()));
+    }
+
+    #[test]
+    fn tidy_auto_captions_counts_characters_not_bytes() {
+        let vtt = "WEBVTT\n\n00:00:00.000 --> 00:00:02.000 align:start\n \nПривет,<00:00:00.200><c> это</c><00:00:00.500><c> длинная</c><00:00:00.900><c> фраза</c><00:00:01.400><c> на</c><00:00:01.700><c> русском.</c>\n";
+        let tidied = tidy_auto_captions(vtt).unwrap();
+        assert_eq!(vtt_cues(&tidied), vec![(0., "Привет, это длинная фраза на русском.".into())]);
     }
 
     #[test]

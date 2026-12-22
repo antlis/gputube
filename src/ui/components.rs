@@ -79,10 +79,20 @@ pub(crate) fn loading_bar(id: &'static str) -> impl IntoElement {
     )
 }
 
+/// Where a hover tooltip sits relative to the pointer.
+#[derive(Clone, Copy)]
+enum TipPlace {
+    /// At the pointer, in the default direction.
+    Pointer,
+    /// Opens to the left of the pointer, for things at the left column's right edge,
+    /// where a tooltip would run under the (always on top) video.
+    Left,
+    /// Opens above the pointer, for row actions so it never covers the next row.
+    Above,
+}
+
 /// Hover tooltip content.
-/// `left`: opens to the left of the pointer, for things at the left column's right edge,
-/// where a tooltip would run under the (always on top) video.
-pub(crate) struct Tip(SharedString, bool);
+pub(crate) struct Tip(SharedString, TipPlace);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -97,23 +107,28 @@ impl Render for Tip {
             .text_xs()
             .text_color(themed(TEXT))
             .child(self.0.clone());
-        if self.1 {
+        match self.1 {
+            TipPlace::Pointer => tip,
             // A zero-width anchor at the pointer, with the tooltip hanging off to its left.
-            div().relative().w_0().child(tip.absolute().right(px(8.)).top_0())
-        } else {
-            tip
+            TipPlace::Left => div().relative().w_0().child(tip.absolute().right(px(8.)).top_0()),
+            TipPlace::Above => div().relative().w_0().child(tip.absolute().right_0().bottom(px(6.))),
         }
     }
 }
 
 pub(crate) fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
     let text = text.into();
-    move |_, cx| cx.new(|_| Tip(text.clone(), false)).into()
+    move |_, cx| cx.new(|_| Tip(text.clone(), TipPlace::Pointer)).into()
 }
 
 pub(crate) fn tip_left(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
     let text = text.into();
-    move |_, cx| cx.new(|_| Tip(text.clone(), true)).into()
+    move |_, cx| cx.new(|_| Tip(text.clone(), TipPlace::Left)).into()
+}
+
+pub(crate) fn tip_above(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let text = text.into();
+    move |_, cx| cx.new(|_| Tip(text.clone(), TipPlace::Above)).into()
 }
 
 /// Square icon button with a hover tooltip; `enabled: false` greys it out (add clicks only when enabled).
@@ -126,7 +141,7 @@ pub(crate) fn live_badge(big: bool) -> gpui::Div {
         .rounded(px(3.))
         .bg(themed(ACCENT))
         .text_color(themed(ON_ACCENT))
-        .text_size(px(if big { 11. } else { 9. }))
+        .text_size(px(if big { 12. } else { 10. }))
         .font_weight(gpui::FontWeight::BOLD)
         .child("LIVE")
 }
@@ -142,9 +157,8 @@ pub(crate) fn icon_button(
         .mr_2()
         .p(px(7.))
         .rounded_md()
-        .bg(themed(HOVER))
         .child(svg().path(icons::path(icon)).size(px(16.)).text_color(if enabled { themed(TEXT) } else { themed(BORDER) }))
-        .when(enabled, |d| d.cursor_pointer().hover(|d| d.bg(themed(BORDER))))
+        .when(enabled, |d| d.cursor_pointer().hover(|d| d.bg(themed(HOVER))))
         .tooltip(tip(tooltip))
 }
 
@@ -167,7 +181,8 @@ pub(crate) fn tab_button(label: impl Into<SharedString>, active: bool) -> Statef
         .id(ElementId::Name(id))
         .px_3()
         .py_2()
-        .text_sm()
+        .text_size(px(TEXT_BODY))
+        .when(active, |d| d.font_weight(gpui::FontWeight::MEDIUM))
         .cursor_pointer()
         .border_b_2()
         .border_color(if active { themed(ACCENT).into() } else { Hsla::transparent_black() })

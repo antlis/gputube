@@ -60,55 +60,66 @@ impl GpuTube {
     }
 
     /// The current video's captions as a list of lines, fetched on first view (and again after
-    /// the video changes): a search field narrows them, a click jumps there.
-    pub(crate) fn render_transcript(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// the video changes): the picker filter narrows them, a click jumps there.
+    pub(crate) fn render_transcript(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let id = self.current.as_ref().map(|v| v.id.clone());
         if self.transcript_for != id {
             self.transcript_for = id.clone();
             // Not the previous video's lines while these load.
-            self.transcript = Load::Idle;
+            self.transcript = Load::Loading(Vec::new());
             self.transcript_shown = None;
-            self.transcript_query.clear();
+            self.transcript_synced = None;
+            self.transcript_layout = None;
             let id = id.unwrap_or_default();
-            let ((langs, auto), dir) = (self.video_sub_langs(), store::cache_dir().join("captions"));
-            self.fetch(cx, "transcript", |s| &mut s.transcript, None, move |cfg, on| yt::transcript(cfg, &id, &langs, auto, &dir, on));
+            let (cfg, (langs, auto), dir) = (self.cfg.clone(), self.video_sub_langs(), store::cache_dir().join("captions"));
+            let want = id.clone();
+            let task = blocking::unblock(move || yt::transcript(&cfg, &id, &langs, auto, &dir));
+            cx.spawn(async move |this, cx| {
+                let res = task.await;
+                this.update(cx, |this, cx| {
+                    if this.transcript_for.as_deref() != Some(want.as_str()) {
+                        return;
+                    }
+                    this.transcript = match res {
+                        Ok(rows) => Load::Ready(rows),
+                        Err(e) => Load::Failed(e),
+                    };
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
         }
-        let q = self.transcript_query.trim().to_lowercase();
-        let all = self.transcript.items();
-        let lines: Arc<[(f64, String)]> = all.iter().filter(|(_, t)| q.is_empty() || t.to_lowercase().contains(&q)).cloned().collect();
-        let count = (!q.is_empty() && !all.is_empty()).then(|| match lines.len() {
+        let q = self.picker_filter.trim().to_lowercase();
+        let all_empty = self.transcript.items().is_empty();
+        let lines = self.transcript_lines();
+        let count = (!q.is_empty() && !all_empty).then(|| match lines.len() {
             1 => "1 match".to_string(),
             n => format!("{n} matches"),
         });
-        let body = match &self.transcript {
-            Load::Failed(e) => self.failed(e),
-            Load::Ready(v) if v.is_empty() => self.status("No captions in your subtitle languages (Settings → Subtitles)."),
-            Load::Ready(_) if lines.is_empty() => self.status("Not said in this video."),
-            Load::Ready(_) => self.transcript_list(lines, &q, cx),
-            _ => skeleton(Rows::Comments),
-        };
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(themed(BORDER))
-                    .child(self.transcript_field(window, cx).flex_1())
-                    .children(count.map(|c| div().flex_none().text_xs().text_color(themed(MUTED)).child(c))),
-            )
-            .child(div().flex().flex_col().flex_1().min_h_0().child(body))
-            .into_any_element()
-    }
-
-    /// The lines, the playing one highlighted, matches of `q` marked; a click jumps there.
-    pub(crate) fn transcript_list(&mut self, lines: Arc<[(f64, String)]>, q: &str, cx: &mut Context<Self>) -> AnyElement {
+        // Rows wrap to their width, so heights are measured: build a fresh list when the video
+        // or the filter changes. A width change resets it to re-measure at the new width.
+        let key = (self.transcript_for.clone().unwrap_or_default(), q.clone());
+        let mut changed = self.transcript_layout.as_ref() != Some(&key) || self.transcript_list_state.item_count() != lines.len();
+        if changed {
+            self.transcript_layout = Some(key);
+            self.transcript_list_state = ListState::new(lines.len(), ListAlignment::Top, px(600.)).measure_all();
+            self.transcript_shown = None;
+            self.transcript_synced = None;
+            self.transcript_width = 0.;
+        } else {
+            let width = f32::from(self.transcript_list_state.viewport_bounds().size.width);
+            if self.transcript_width > 0. && (width - self.transcript_width).abs() > 0.5 {
+                let top = self.transcript_list_state.logical_scroll_top();
+                self.transcript_list_state.reset(lines.len());
+                self.transcript_list_state.scroll_to(top);
+                self.transcript_synced = None;
+                changed = true;
+            }
+            if width > 0. {
+                self.transcript_width = width;
+            }
+        }
         let position = match &self.casting {
             Some(c) => c.status.as_ref().map_or(0., |s| s.position),
             None => self.state.as_ref().map_or(0., |s| s.position),
@@ -116,116 +127,141 @@ impl GpuTube {
         let current = lines.iter().rposition(|(t, _)| *t <= position);
         // Scrolled to the playing line when the list appears, then left where you read.
         if self.transcript_shown.is_none() {
-            self.transcript_shown = Some(current.unwrap_or(0));
-            self.transcript_scroll.scroll_to_item(current.unwrap_or(0), ScrollStrategy::Center);
+            let target = if q.is_empty() { current.unwrap_or(0) } else { 0 };
+            self.transcript_shown = Some(target);
+            self.transcript_list_state.scroll_to(gpui::ListOffset { item_ix: target, offset_in_item: px(0.) });
         }
-        let q = q.to_string();
-        uniform_list(
-            "transcript",
-            lines.len(),
-            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                range
-                    .map(|i| {
-                        let (start, text) = &lines[i];
-                        let (start, is_current) = (*start, Some(i) == current);
-                        // The match, where lower-casing kept the text's byte offsets.
-                        let lower = text.to_lowercase();
-                        let found = (!q.is_empty() && lower.len() == text.len()).then(|| lower.find(&q)).flatten().map(|at| at..at + q.len());
-                        let mark = HighlightStyle { background_color: Some(gpui::rgba((ACCENT << 8) | 0x66).into()), ..Default::default() };
-                        div()
-                            .id(i)
-                            .w_full()
-                            .h(px(32.))
-                            .px_3()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .cursor_pointer()
-                            .when(is_current, |d| d.bg(themed(HOVER)))
-                            .hover(|d| d.bg(themed(HOVER)))
-                            .child(
-                                div()
-                                    .w(px(64.))
-                                    .flex_none()
-                                    .text_xs()
-                                    .text_color(if is_current { themed(ACCENT) } else { themed(MUTED) })
-                                    .child(fmt_duration(start)),
-                            )
-                            .child(div().flex_1().min_w_0().truncate().text_sm().text_color(themed(TEXT)).child(
-                                textsel::text(
-                                    format!("transcript-line-{i}"),
-                                    text.clone(),
-                                    Vec::new(),
-                                    found.into_iter().map(|r| (r, mark)).collect(),
-                                    this.text_sel.as_ref(),
-                                    |_, _| {},
-                                    cx,
-                                ),
-                            ))
-                            .on_click_hinted(&this.hint_reg(), cx, move |this, _, _, cx| {
-                                // Pressed to drag-select rather than to seek (the selection is
-                                // still up: the root's press handler runs after this one).
-                                if this.text_sel.as_ref().is_some_and(|sel| !sel.range().is_empty()) {
-                                    return;
-                                }
-                                this.seek_link(start, cx)
-                            })
-                    })
-                    .collect()
-            }),
-        )
-        .flex_1()
-        .scrollbar(self.settings.scrollbars).tracked(self.transcript_scroll.clone())
-        .into_any_element()
-    }
-
-    /// The Transcript tab's search field: filters the lines as you type; Esc clears.
-    pub(crate) fn transcript_field(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
-        let focused = self.transcript_focus.is_focused(window);
-        let empty = self.transcript_query.is_empty();
-        div()
-            .id("transcript-search")
-            .track_focus(&self.transcript_focus)
-            .flex()
-            .items_center()
-            .gap_2()
-            .min_w(px(160.))
-            .px_2()
-            .py(px(3.))
-            .rounded_md()
-            .bg(themed(HOVER))
-            .border_1()
-            .border_color(if focused { themed(MUTED) } else { themed(BORDER) })
-            .text_xs()
-            .cursor_text()
-            .child(svg().path(icons::path("search")).size(px(12.)).flex_none().text_color(themed(MUTED)))
-            .child(div().flex_1().min_w_0().truncate().text_color(if empty { themed(MUTED) } else { themed(TEXT) }).map(|d| match (empty, focused) {
-                (_, true) => d.text_color(themed(TEXT)).child(self.caret_text("transcript", &self.transcript_query, "Search in this video")),
-                (true, false) => d.child("Search in this video"),
-                (false, false) => d.child(self.transcript_query.clone()),
-            }))
-            .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
-                window.focus(&this.transcript_focus);
+        let this = cx.entity().downgrade();
+        self.transcript_list_state.set_scroll_handler(move |_, _, cx| {
+            this.update(cx, |this, cx| {
+                this.transcript_synced = None;
                 cx.notify();
             })
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                match edit_text(&mut this.caret, "transcript", &mut this.transcript_query, ev, cx) {
-                    Edit::Submit => window.blur(),
-                    Edit::Cancel => {
-                        this.transcript_query.clear();
-                        this.transcript_shown = None;
-                        window.blur();
-                    }
-                    // A new list: start at its top (or, emptied, at the playing line again).
-                    Edit::Changed => {
-                        this.transcript_shown = if this.transcript_query.trim().is_empty() { None } else { Some(0) };
-                        this.transcript_scroll.scroll_to_item(0, ScrollStrategy::Top);
-                    }
-                    Edit::Moved | Edit::Ignored => {}
-                }
-                cx.stop_propagation();
-                cx.notify();
-            }))
+            .ok();
+        });
+        let body = match &self.transcript {
+            Load::Failed(e) => self.failed(e),
+            Load::Ready(v) if v.is_empty() => self.status("No captions in your subtitle languages (Settings → Subtitles)."),
+            Load::Ready(_) if lines.is_empty() => self.status("Not said in this video."),
+            Load::Ready(_) => self.transcript_list(lines, &q, current, cx),
+            _ => skeleton(Rows::Comments),
+        };
+        let visible = current.is_some_and(|ix| {
+            self.transcript_list_state.bounds_for_item(ix).is_some_and(|b| {
+                let vp = self.transcript_list_state.viewport_bounds();
+                b.bottom() > vp.top() && b.top() < vp.bottom()
+            })
+        });
+        let sync = (!changed && current.is_some() && !visible && self.transcript_synced != current).then(|| {
+            let ix = current.unwrap();
+            div()
+                .id("transcript-sync")
+                // The floating button sits over the rows; don't let its clicks reach them.
+                .occlude()
+                .px_3()
+                .py(px(6.))
+                .rounded_full()
+                .bg(themed(TEXT))
+                .text_color(themed(BG))
+                .text_size(px(TEXT_META))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .cursor_pointer()
+                .hover(|d| d.opacity(0.85))
+                .child("Sync to video time")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.transcript_synced = Some(ix);
+                    this.transcript_list_state.scroll_to_reveal_item(ix);
+                    cx.notify();
+                }))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .when_some(count, |d, c| {
+                d.child(div().flex_none().px_3().pt_2().text_xs().text_color(themed(MUTED)).child(c))
+            })
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(body)
+                    .when_some(sync, |d, b| {
+                        d.child(div().absolute().bottom(px(12.)).left_0().right_0().flex().justify_center().child(b))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// The lines, the playing one highlighted, matches of `q` marked; a click jumps there.
+    pub(crate) fn transcript_list(&mut self, lines: Arc<[(f64, String)]>, q: &str, current: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
+        let q = q.to_string();
+        let mark = HighlightStyle { background_color: Some(gpui::rgba((ACCENT << 8) | 0x66).into()), ..Default::default() };
+        let list = list(
+            self.transcript_list_state.clone(),
+            cx.processor(move |this, i, _, cx| {
+                let (start, text) = &lines[i];
+                let (start, is_current) = (*start, Some(i) == current);
+                // The match, where lower-casing kept the text's byte offsets.
+                let lower = text.to_lowercase();
+                let found = (!q.is_empty() && lower.len() == text.len()).then(|| lower.find(&q)).flatten().map(|at| at..at + q.len());
+                div()
+                    .id(i)
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .cursor_pointer()
+                    .when(is_current, |d| d.bg(themed(HOVER)))
+                    .hover(|d| d.bg(themed(HOVER)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .mt(px(2.))
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(if is_current { themed(ACCENT) } else { themed(BORDER) })
+                            .text_size(px(TEXT_LABEL))
+                            .text_color(if is_current { themed(ON_ACCENT) } else { themed(MUTED) })
+                            .child(fmt_duration(start)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .line_height(relative(1.4))
+                            .text_color(themed(TEXT))
+                            .child(textsel::text(
+                                format!("transcript-line-{i}"),
+                                text.clone(),
+                                Vec::new(),
+                                found.into_iter().map(|r| (r, mark)).collect(),
+                                this.text_sel.as_ref(),
+                                |_, _| {},
+                                cx,
+                            )),
+                    )
+                    .on_click_hinted(&this.hint_reg(), cx, move |this, _, _, cx| {
+                        // Pressed to drag-select rather than to seek (the selection is
+                        // still up: the root's press handler runs after this one).
+                        if this.text_sel.as_ref().is_some_and(|sel| !sel.range().is_empty()) {
+                            return;
+                        }
+                        this.close_picker(cx);
+                        this.seek_link(start, cx)
+                    })
+                    .into_any_element()
+            }),
+        )
+        .flex_1();
+        list_scrollbar(list, self.settings.scrollbars, self.transcript_list_state.clone()).into_any_element()
     }
 
     /// Comments of the current video, fetched on first view (and again after the video changes).
@@ -323,8 +359,7 @@ impl GpuTube {
             self.chapters_scroll.scroll_to_item(current.unwrap_or(0), ScrollStrategy::Center);
         }
         let storyboard = self.storyboard(cx);
-        // Reserve only the timestamp width needed by this video, keeping all titles aligned.
-        let time_width = if chapters.iter().any(|(start, _)| *start >= 3600.) { 64. } else { 42. };
+        let row_h = if storyboard.is_some() { 78. } else { 64. };
         uniform_list(
             "chapters",
             matches.len(),
@@ -338,7 +373,7 @@ impl GpuTube {
                         div()
                             .id(i)
                             .w_full()
-                            .h(px(if storyboard.is_some() { 66. } else { 48. }))
+                            .h(px(row_h))
                             .px_3()
                             .flex()
                             .items_center()
@@ -349,24 +384,56 @@ impl GpuTube {
                             .when_some(storyboard.as_ref(), |d, sb| d.child(this.chapter_preview(sb, start, cx)))
                             .child(
                                 div()
-                                    .w(px(time_width))
-                                    .flex_none()
-                                    .text_xs()
-                                    .text_color(if is_current { themed(ACCENT) } else { themed(MUTED) })
-                                    .child(fmt_duration(start)),
-                            )
-                            .child(
-                                div()
                                     .flex_1()
                                     .min_w_0()
-                                    .line_clamp(2)
-                                    .text_sm()
-                                    .line_height(relative(1.25))
-                                    .text_color(if is_current { themed(TEXT) } else { themed(MUTED) })
-                                    .child(title.clone()),
+                                    .flex()
+                                    .flex_col()
+                                    .items_start()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .line_clamp(2)
+                                            .text_sm()
+                                            .line_height(relative(1.25))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(themed(TEXT))
+                                            .child(textsel::text(
+                                                format!("chapter-title-{i}"),
+                                                title.clone(),
+                                                Vec::new(),
+                                                Vec::new(),
+                                                this.text_sel.as_ref(),
+                                                |_, _| {},
+                                                cx,
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .px(px(5.))
+                                            .py(px(1.))
+                                            .rounded(px(4.))
+                                            .bg(themed(ACCENT))
+                                            .text_size(px(TEXT_LABEL))
+                                            .text_color(themed(ON_ACCENT))
+                                            .child(textsel::text(
+                                                format!("chapter-time-{i}"),
+                                                fmt_duration(start),
+                                                Vec::new(),
+                                                Vec::new(),
+                                                this.text_sel.as_ref(),
+                                                |_, _| {},
+                                                cx,
+                                            )),
+                                    ),
                             )
                             .tooltip(tip(title))
                             .on_click_hinted(&this.hint_reg(), cx, move |this, _, _, cx| {
+                                // A drag over the text was selecting, not a seek.
+                                if this.text_sel.as_ref().is_some_and(|sel| !sel.range().is_empty()) {
+                                    return;
+                                }
                                 if picker { this.pick_chapter(start, cx); } else { this.seek_to(start, cx); }
                             })
                     })

@@ -357,23 +357,20 @@ impl Render for GpuTube {
         let chapters = self.chapter_list();
         let show_comments = self.comments_on();
         let show_desc = self.description_on();
-        let show_transcript = self.transcript_on();
         let show_later = self.watch_later_on();
-        let right = if (show_recs || !self.up_next.is_empty() || !chapters.is_empty() || show_comments || show_desc || show_transcript || show_later) && !self.player_full {
+        let right = if (show_recs || !self.up_next.is_empty() || !chapters.is_empty() || show_comments || show_desc || show_later) && !self.player_full {
             let lower = match self.lower {
                 Lower::Description if show_desc => Lower::Description,
-                Lower::Transcript if show_transcript => Lower::Transcript,
                 Lower::Comments if show_comments => Lower::Comments,
                 Lower::WatchLater if show_later => Lower::WatchLater,
                 Lower::Chapters if !chapters.is_empty() => Lower::Chapters,
-                Lower::Chapters | Lower::Comments | Lower::WatchLater | Lower::Recommended | Lower::Description | Lower::Transcript if show_recs => Lower::Recommended,
+                Lower::Chapters | Lower::Comments | Lower::WatchLater | Lower::Recommended | Lower::Description if show_recs => Lower::Recommended,
                 _ => Lower::UpNext,
             };
             let body = match lower {
                 Lower::Chapters if self.picker == Some(Picker::Chapters) => div().into_any_element(),
                 Lower::Chapters => self.render_chapters(chapters.clone(), false, cx),
                 Lower::Description => self.render_description(cx),
-                Lower::Transcript => self.render_transcript(window, cx),
                 Lower::Comments => self.render_comments(cx),
                 Lower::WatchLater => self.render_watch_later(cx),
                 Lower::Recommended => self.render_recs(cx),
@@ -420,11 +417,6 @@ impl Render for GpuTube {
                         .when(show_desc, |d| {
                             d.child(tab_button("Description", lower == Lower::Description).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
                                 this.show_lower(Lower::Description, cx);
-                            }))
-                        })
-                        .when(show_transcript, |d| {
-                            d.child(tab_button("Transcript", lower == Lower::Transcript).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
-                                this.show_lower(Lower::Transcript, cx);
                             }))
                         })
                         .when(!chapters.is_empty(), |d| {
@@ -514,6 +506,7 @@ impl Render for GpuTube {
             .size_full()
             .relative()
             .flex()
+            .font_family(FONT_UI)
             .track_focus(&self.root_focus)
             .on_key_down(cx.listener(Self::shortcut))
             .on_mouse_down(
@@ -550,9 +543,7 @@ impl Render for GpuTube {
                 // A text selection grows with the drag wherever the pointer goes — past the
                 // block's edges, where the block's own handler can't follow it. Only while
                 // the press is down (text_press); a plain move after release must not extend.
-                if this.text_press && this.text_sel.as_mut().is_some_and(|sel| sel.drag_to(e.position)) {
-                    cx.notify();
-                }
+                this.text_drag(e.position, cx);
                 let Some(split) = this.dragging else { return };
                 let size = window.viewport_size();
                 match split {
@@ -582,11 +573,7 @@ impl Render for GpuTube {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| {
-                    // The press is over: a press that never dragged selects nothing.
-                    this.text_press = false;
-                    if this.text_sel.as_ref().is_some_and(|sel| sel.range().is_empty()) {
-                        this.text_sel = None;
-                    }
+                    this.text_release();
                     if this.dragging.take().is_some() {
                         this.settings.save();
                     }

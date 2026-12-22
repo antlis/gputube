@@ -7,7 +7,7 @@ mod tables;
 mod text_edit;
 mod theme;
 mod scrollbar;
-pub(crate) use scrollbar::{Scrollable, history_scrollbar};
+pub(crate) use scrollbar::{Scrollable, history_scrollbar, list_scrollbar};
 
 pub(crate) use components::*;
 pub(crate) use tables::*;
