@@ -1185,6 +1185,8 @@ fn tile_video(t: &Value, day: &str) -> Option<Video> {
             }
         });
     }
+    // TV history lists Shorts as ordinary video tiles whose click opens the Shorts player.
+    let short = t["onSelectCommand"].get("reelWatchEndpoint").is_some();
     let mut live = false;
     let mut duration = None;
     walk(t, &mut |key, v| {
@@ -1214,7 +1216,7 @@ fn tile_video(t: &Value, day: &str) -> Option<Video> {
         channel,
         channel_url: channel_id.map(|c| format!("https://www.youtube.com/channel/{c}")),
         duration,
-        short: false,
+        short,
         views: views.and_then(|v| parse_views(v)),
         watched: Some(day.to_string()).filter(|d| !d.is_empty()),
         live,
@@ -1754,6 +1756,26 @@ mod tests {
         let end = read_history_pages(history_fixture(0, 15, "a"), 150, |_| Ok(history_fixture(0, 15, "a"))).unwrap();
         assert_eq!(end.videos.len(), 15);
         assert!(end.next.is_none());
+    }
+
+    #[test]
+    fn tv_history_reel_tiles_are_shorts() {
+        let tile = json!({
+            "contentType": "TILE_CONTENT_TYPE_VIDEO",
+            "contentId": "dQw4w9WgXcQ",
+            "onSelectCommand": { "reelWatchEndpoint": { "videoId": "dQw4w9WgXcQ" } },
+            "metadata": { "tileMetadataRenderer": {
+                "title": { "simpleText": "Short" },
+                "lines": [{ "lineRenderer": { "items": [{ "lineItemRenderer": {
+                    "text": { "simpleText": "1K views" }
+                }}]}}]
+            } }
+        });
+        let mut day = String::new();
+        let mut out = Vec::new();
+        collect_history(&json!({ "tileRenderer": tile }), &mut day, &mut out);
+        assert_eq!(out.len(), 1);
+        assert!(out[0].short);
     }
 
     #[test]

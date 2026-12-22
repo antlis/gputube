@@ -1,4 +1,6 @@
 target/
+e2e-artifacts/
+__pycache__/
 .nix-env
 .nix-env.tmp
 result

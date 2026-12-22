@@ -4,6 +4,16 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## Unreleased
+
+- Phase 2 video rows: a visible 32 px **⋯ More** button replaces the hidden 104 px action rail; quick Add to Up next / Watch later actions overlay on hover, while History removal and playlist removal moved into the contextual menu alongside the existing actions. The menu is keyboard-navigable with Tab and shows its focus ring; each row's More button is reachable with Tab/Enter and Vim hints. Action-row separators now have equal spacing on both sides.
+- Added **Compact** (64 px, default) and **Comfortable** (84 px, two-line titles) row densities under Settings → Show → **Compact video rows**. Durations moved onto thumbnails, Continue watching shows remaining times and a count with **Hide/Show**, and its saved height is clamped to the selected row density.
+- Tightened and balanced the spacing around the filter fields in the In this video / In this playlist picker and the Add to playlist video menu; the fields themselves use 30 px height with vertically centered text.
+- Fixed TV-device History treating Shorts as ordinary videos: Shorts tiles now carry `short: true`, so they appear under History's Shorts tab instead of Videos.
+- Removed the duplicate Chapters tab from the lower pane; chapters stay in the In this video picker. Made the like/dislike segmented pill and action-row separator spacing consistent.
+- Distinct row states and accessible semantic colors: selected rows, a playing row with a speaker marker and accent bar, and a separate Tab focus ring; hovering no longer masks the playing or selected state. Error text and accent-colored progress use higher-contrast tokens in both themes.
+- Watched videos now dim only their thumbnail, keeping titles, metadata and progress bars legible.
+
 ## 0.57.0 - 2026-12-22
 
 - Refreshed the interface with a warm-tinted, higher-contrast theme (dark and light), a fixed type scale and readable labels, ghost icon buttons, a hover rail for row actions with tooltips above them, and thumbs up/down beside the like count above the channel name.

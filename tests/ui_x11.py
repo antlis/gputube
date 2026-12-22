@@ -1,0 +1,631 @@
+"""UI end-to-end checks on an isolated X11 display (Xvfb + i3).
+
+Seeds local History and Up next data, renders both themes in Compact and
+Comfortable densities, and verifies the design foundations in real pixels:
+
+- semantic state colors (selected, playing, hover, focus) match the palette;
+- watched rows dim only their thumbnail, keeping title and progress legible;
+- playing rows carry an accent bar and speaker marker;
+- duration sits on thumbnails and each row has a visible focusable More button;
+- Comfortable rows are 84px and titles can use two lines;
+- Tab reaches More, Enter opens the contextual menu inside it;
+- Tab focus draws a distinct focus ring and Escape clears it.
+
+Run with the project's Nix environment (or an equivalent system setup):
+
+    source .nix-env && python3 tests/ui_x11.py
+
+Set E2E_MEDIA=on to also record an mp4 per theme with ffmpeg; screenshots
+and results.json are always written to E2E_OUT_DIR (default e2e-artifacts/ui).
+"""
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess as sp
+import tempfile
+import threading
+import time
+
+APP = Path(os.getenv("TEST_APP", "target/debug/gputube")).resolve()
+OUT = Path(os.getenv("E2E_OUT_DIR", "e2e-artifacts/ui")).resolve()
+MEDIA = os.getenv("E2E_MEDIA") == "on"
+SCREEN = (1280, 900)
+ROW_H = 64
+COMFORTABLE_ROW_H = 84
+
+# Mirrors src/ui/theme.rs; tests assert the painted pixels, not just constants.
+THEMES = {
+    "dark": dict(
+        BG=(15, 14, 12), PANEL=(23, 22, 20), SELECTED=(43, 40, 36), PLAYING=(36, 28, 24),
+        HOVER=(32, 31, 28), TEXT=(238, 236, 232), MUTED=(161, 157, 150), ACCENT_TEXT=(255, 136, 110), FOCUS=(138, 202, 255),
+    ),
+    "light": dict(
+        BG=(248, 246, 242), PANEL=(240, 237, 232), SELECTED=(221, 216, 206), PLAYING=(243, 231, 225),
+        HOVER=(230, 226, 218), TEXT=(31, 29, 26), MUTED=(87, 79, 71), ACCENT_TEXT=(152, 46, 31), FOCUS=(18, 92, 148),
+    ),
+}
+
+
+def wait(check, timeout=10.0, interval=0.05):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = check()
+        if value:
+            return value
+        time.sleep(interval)
+    raise TimeoutError("timed out waiting for UI state")
+
+
+def stop(proc):
+    if proc is None or proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=4)
+    except sp.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
+def near(c, target, tol=0):
+    return all(abs(c[i] - target[i]) <= tol for i in range(3))
+
+
+def bbox(pixels, w, h, pred, x0, y0, x1, y1):
+    """Bounding box and count of pixels matching pred in a region (client coords)."""
+    xs, ys, count = [], [], 0
+    for y in range(max(0, y0), min(h, y1)):
+        row = y * w * 3
+        for x in range(max(0, x0), min(w, x1)):
+            i = row + x * 3
+            if pred((pixels[i], pixels[i + 1], pixels[i + 2])):
+                xs.append(x)
+                ys.append(y)
+                count += 1
+    if not count:
+        return None
+    return min(xs), min(ys), max(xs), max(ys), count
+
+
+def count_matching(pixels, w, h, pred, x0, y0, x1, y1):
+    found = bbox(pixels, w, h, pred, x0, y0, x1, y1)
+    return found[4] if found else 0
+
+
+def write_fixture(root, theme, compact=True):
+    cfg = root / "XDG_CONFIG_HOME/gputube"
+    cfg.mkdir(parents=True)
+    (cfg / "settings.json").write_text(json.dumps(dict(
+        welcome_seen=True, local_only=True, subscriptions=False, playlists=False, history=True,
+        compact_rows=compact,
+        downloads_tab=False, recommendations=False, prefetch=False, window_buttons=True,
+        light_theme=theme == "light", vim=True, shorts=True, continue_height=128.0 if compact else 168.0,
+        player=0.45, split=0.45, mpv_args="--ao=null --vo=null", video_controls=False,
+        notifications=False,
+    )))
+    data = root / "XDG_DATA_HOME/gputube"
+    data.mkdir(parents=True)
+    now = int(time.time())
+    ids = [chr(ord("a") + n) * 11 for n in range(4)]
+
+    def video(i, title, channel, duration, views):
+        return dict(id=ids[i], title=title, channel=channel, duration=float(duration), views=views,
+                    short=False, live=False)
+
+    videos = [
+        video(0, "Partial One — a very long title about UI states and readable video rows", "Channel A", 180, 12000),
+        video(1, "Finished Two", "Channel B", 240, 50000),
+        video(2, "Partial Three", "Channel C", 300, 800),
+        video(3, "Finished Four", "Channel D", 90, 90000),
+    ]
+    history = {"items": [
+        dict(video=videos[0], position=65.0, finished=False, watched_at=now - 100),
+        dict(video=videos[1], position=240.0, finished=True, watched_at=now - 200),
+        dict(video=videos[2], position=40.0, finished=False, watched_at=now - 300),
+        dict(video=videos[3], position=90.0, finished=True, watched_at=now - 400),
+    ]}
+    (data / "history.json").write_text(json.dumps(history))
+    (data / "up_next.json").write_text(json.dumps([videos[3], videos[2], videos[0]]))
+
+    thumbs = root / "XDG_CACHE_HOME/gputube/thumbs"
+    thumbs.mkdir(parents=True)
+    (thumbs / ".hq720").write_text("1")
+    colors = ["0x33cc55", "0xcc3344", "0x3366cc", "0xcccc44"]
+    for v, color in zip(videos, colors):
+        sp.run([
+            "ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=c={color}:s=320x180",
+            "-frames:v", "1", str(thumbs / f"{v['id']}.jpg"),
+        ], check=True)
+
+
+class Session:
+    def __init__(self, root, theme, out_dir, compact=True):
+        self.root = root
+        self.theme = theme
+        self.compact = compact
+        self.label = f"{theme}-{'compact' if compact else 'comfortable'}"
+        self.out_dir = out_dir
+        self.stack = ExitStack()
+        self.env = None
+        self.geo = None
+        self.proc = None
+        self.sock = root / "XDG_RUNTIME_DIR/gputube.sock"
+        self.recorder = None
+        self.video = None
+        self.lock = threading.Lock()
+        self.record_stop = None
+        self.record_thread = None
+        self.record_frames = []
+        self.record_dir = None
+        self.record_error = None
+
+    def __enter__(self):
+        try:
+            return self._enter()
+        except BaseException:
+            self.stack.close()
+            raise
+
+    def _enter(self):
+        stack = self.stack
+        root = self.root
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("GPUTUBE_") or k in ("GPUTUBE_LIBMPV", "GPUTUBE_MPV_LOG")}
+        for name in ("HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME",
+                     "XDG_STATE_HOME", "XDG_RUNTIME_DIR"):
+            (root / name).mkdir(mode=0o700)
+            env[name] = str(root / name)
+        write_fixture(root, self.theme, self.compact)
+        env.pop("WAYLAND_DISPLAY", None)
+        env.update(LIBGL_ALWAYS_SOFTWARE="1", DBUS_SESSION_BUS_ADDRESS="disabled:",
+                   I3SOCK=str(root / "i3.sock"), GPUTUBE_TIMING="1")
+        icd = env.get("VK_ICD_FILENAMES")
+        if not icd:
+            candidates = [Path("/usr/share/vulkan/icd.d/lvp_icd.x86_64.json")]
+            candidates += sorted(Path("/nix/store").glob("*-mesa-*/share/vulkan/icd.d/lvp_icd.x86_64.json"))
+            for candidate in candidates:
+                if candidate.exists():
+                    env["VK_ICD_FILENAMES"] = str(candidate)
+                    break
+        self.env = env
+
+        xvfb = sp.Popen(["Xvfb", "-displayfd", "1", "-screen", "0", f"{SCREEN[0]}x{SCREEN[1]}x24",
+                         "-nolisten", "tcp"], stdout=sp.PIPE, stderr=sp.DEVNULL, text=True)
+        stack.callback(stop, xvfb)
+        display = xvfb.stdout.readline().strip()
+        if not display.isdigit():
+            raise RuntimeError("Xvfb failed to start")
+        env["DISPLAY"] = ":" + display
+        conf = root / "i3.conf"
+        conf.write_text("font pango:monospace 10\nfocus_follows_mouse no\n")
+        i3 = sp.Popen(["i3", "-c", str(conf)], env=env, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        stack.callback(stop, i3)
+        wait(lambda: Path(env["I3SOCK"]).exists())
+
+        log = stack.enter_context((root / "app.log").open("w"))
+        proc = sp.Popen([str(APP)], env=env, stdout=log, stderr=log)
+        stack.callback(stop, proc)
+        self.proc = proc
+        wait(self.sock.exists, timeout=15)
+        wid = self.window_id()
+        self.wait_geometry(wid)
+        return self
+
+    def __exit__(self, *exc):
+        self.stop_recording()
+        self.stack.close()
+        return False
+
+    def window_id(self):
+        def find():
+            res = sp.run(["xdotool", "search", "--onlyvisible", "--name", "GPUTube"],
+                         env=self.env, capture_output=True, text=True)
+            ids = res.stdout.split()
+            return ids[-1] if res.returncode == 0 and ids else None
+        return wait(find, timeout=15)
+
+    def wait_geometry(self, wid):
+        def read():
+            res = sp.run(["xdotool", "getwindowgeometry", "--shell", wid],
+                         env=self.env, capture_output=True, text=True)
+            if res.returncode != 0:
+                return None
+            values = dict(line.split("=", 1) for line in res.stdout.splitlines() if "=" in line)
+            try:
+                return int(values["X"]), int(values["Y"]), int(values["WIDTH"]), int(values["HEIGHT"])
+            except (KeyError, ValueError):
+                return None
+
+        def stable():
+            geo = read()
+            if not geo or geo[2] <= 1000:
+                return None
+            time.sleep(0.1)
+            again = read()
+            return again if again == geo else None
+
+        self.geo = wait(stable, timeout=10)
+
+    @property
+    def x(self):
+        return self.geo[0]
+
+    @property
+    def y(self):
+        return self.geo[1]
+
+    @property
+    def w(self):
+        return self.geo[2]
+
+    @property
+    def h(self):
+        return self.geo[3]
+
+    def capture(self):
+        with self.lock:
+            data = sp.check_output([
+                "import", "-window", "root", "-crop", f"{self.w}x{self.h}+{self.x}+{self.y}",
+                "-depth", "8", "rgb:-",
+            ], env=self.env, timeout=10)
+        expected = self.w * self.h * 3
+        if len(data) != expected:
+            raise RuntimeError(f"screenshot size {len(data)} != {expected}")
+        return data
+
+    def save(self, name):
+        path = self.out_dir / name
+        with self.lock:
+            sp.run([
+                "import", "-window", "root", "-crop", f"{self.w}x{self.h}+{self.x}+{self.y}",
+                "+repage", str(path),
+            ], env=self.env, check=True, timeout=10)
+        return name
+
+    def png(self, data, x, y):
+        i = (y * self.w + x) * 3
+        return data[i], data[i + 1], data[i + 2]
+
+    def click_client(self, x, y):
+        sp.run(["xdotool", "mousemove", str(self.x + x), str(self.y + y), "click", "1"],
+               env=self.env, check=True, timeout=5)
+
+    def move_client(self, x, y):
+        sp.run(["xdotool", "mousemove", str(self.x + x), str(self.y + y)],
+               env=self.env, check=True, timeout=5)
+
+    def key(self, *keys):
+        sp.run(["xdotool", "key", *keys], env=self.env, check=True, timeout=5)
+
+    def start_recording(self):
+        if not MEDIA:
+            return
+        self.video = f"{self.label}-theme.mp4"
+        self.record_dir = self.root / f"rec-{self.label}"
+        self.record_dir.mkdir()
+        stop = self.record_stop = threading.Event()
+        frames = self.record_frames = []
+        self.record_error = None
+
+        # Capture frames via ImageMagick instead of ffmpeg's x11grab, which is not built in
+        # every ffmpeg package (notably the Nix shell); encode them with ffmpeg at the end.
+        def loop():
+            index = 0
+            while not stop.is_set():
+                frame = self.record_dir / f"frame-{index:04d}.png"
+                try:
+                    with self.lock:
+                        sp.run([
+                            "import", "-window", "root",
+                            "-crop", f"{self.w}x{self.h}+{self.x}+{self.y}",
+                            "+repage", str(frame),
+                        ], env=self.env, check=True, timeout=10)
+                except Exception as e:
+                    self.record_error = f"{type(e).__name__}: {e}"
+                    break
+                frames.append((frame, time.monotonic()))
+                index += 1
+                stop.wait(0.18)
+
+        self.record_thread = threading.Thread(target=loop, daemon=True)
+        self.record_thread.start()
+        time.sleep(0.3)
+        if self.record_error:
+            print(f"warning: screen recording failed: {self.record_error}")
+
+    def stop_recording(self):
+        if self.record_stop is None:
+            return
+        stop = self.record_stop
+        thread = self.record_thread
+        name = self.video
+        self.record_stop = None
+        self.record_thread = None
+        self.video = None
+        stop.set()
+        if thread:
+            thread.join(timeout=12)
+        frames = self.record_frames
+        if not frames:
+            print(f"warning: screen recording captured no frames: {self.record_error}")
+            return
+        frames_dir = frames[0][0].parent
+        # Concat demuxer durations reproduce the real capture cadence.
+        lines = []
+        for i, (path, at) in enumerate(frames):
+            duration = frames[i + 1][1] - at if i + 1 < len(frames) else 0.2
+            lines.append(f"file '{path.name}'\nduration {max(0.05, duration):.3f}")
+        # Some ffmpeg builds ignore the last duration unless the last image is repeated.
+        lines.append(f"file '{frames[-1][0].name}'")
+        (frames_dir / "frames.txt").write_text("\n".join(lines) + "\n")
+        video = self.out_dir / name
+        try:
+            res = sp.run([
+                "ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0",
+                "-i", str(frames_dir / "frames.txt"), "-vf", "fps=8,format=yuv420p",
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
+                "-movflags", "+faststart", str(video),
+            ], env=self.env, capture_output=True, text=True, timeout=30)
+        except (OSError, sp.TimeoutExpired) as e:
+            print(f"warning: screen recording encode failed: {e}")
+            return
+        if res.returncode == 0 and video.exists():
+            self.video = name
+            shutil.rmtree(frames_dir, ignore_errors=True)
+        else:
+            print(f"warning: screen recording encode failed: {res.stderr.strip()}")
+            try:
+                video.unlink()
+            except OSError:
+                pass
+
+
+def exercise_theme(session, theme, palette, screenshots, compact):
+    left_w = int(session.w * 0.45)
+    pause = 0.35 if MEDIA else 0.0
+    row_h = ROW_H if compact else COMFORTABLE_ROW_H
+    label = session.label
+
+    def shot(name):
+        screenshots.append(session.save(f"{label}-{name}.png"))
+
+    def color_at(data, x, y):
+        return session.png(data, x, y)
+
+    def has(pixels, color, tol=1, x0=0, y0=0, x1=None, y1=None):
+        return bbox(pixels, session.w, session.h, lambda c: near(c, color, tol),
+                    x0, y0, session.w if x1 is None else x1, session.h if y1 is None else y1)
+
+    # 1. Theme surface + selected row.
+    def selected_ready():
+        d = session.capture()
+        return d if has(d, palette["SELECTED"], 1, 0, 0, left_w) else None
+
+    data = wait(selected_ready)
+    assert near(color_at(data, left_w + 10, session.h - 10), palette["PANEL"], 2), \
+        f"{theme}: right pane should paint PANEL"
+    assert near(color_at(data, 10, session.h - 10), palette["BG"], 2), \
+        f"{theme}: left pane should paint BG"
+    sel = has(data, palette["SELECTED"], 1, 0, 0, left_w)
+    assert sel and row_h - 6 <= sel[3] - sel[1] <= row_h + 6, \
+        f"{label}: selected row height {sel}, expected {row_h}"
+    row0_y = (sel[1] + sel[3]) // 2
+    assert near(color_at(data, left_w - 8, row0_y), palette["SELECTED"], 1), \
+        f"{theme}: selected row background"
+    # More is always visible (not hidden until row hover) and duration sits on the thumbnail.
+    more_px = count_matching(
+        data, session.w, session.h, lambda c: near(c, palette["MUTED"], 35),
+        left_w - 48, row0_y - 18, left_w - 8, row0_y + 18,
+    )
+    assert more_px >= 8, f"{label}: visible More button missing ({more_px} px)"
+    duration_px = count_matching(
+        data, session.w, session.h, lambda c: c[0] > 210 and c[1] > 210 and c[2] > 210,
+        52, row0_y + 2, 108, row0_y + 27,
+    )
+    assert duration_px >= 6, f"{label}: duration overlay missing on thumbnail ({duration_px} px)"
+    # Comfortable titles use two lines; compact titles stay single-line.
+    title_span = bbox(
+        data, session.w, session.h, lambda c: near(c, palette["TEXT"], 45),
+        116, sel[1], left_w - 52, sel[3],
+    )
+    if compact:
+        assert not title_span or title_span[3] - title_span[1] <= 22, \
+            f"{label}: compact title wrapped {title_span}"
+    else:
+        assert title_span and title_span[3] - title_span[1] >= 28, \
+            f"{label}: comfortable title should use two lines {title_span}"
+    shot("start")
+    time.sleep(pause)
+
+    # 2. Watched thumbnail dimming in Up next vs the same bright thumbnail in History.
+    full = bbox(data, session.w, session.h,
+                lambda c: c[0] > 150 and abs(c[0] - c[1]) < 15 and c[0] - c[2] > 80,
+                0, 0, left_w, session.h)
+    assert full, f"{theme}: bright History thumbnail not found"
+
+    def dim_found():
+        d = session.capture()
+        b = bbox(d, session.w, session.h,
+                 lambda c: abs(c[0] - c[1]) <= 20 and c[0] - c[2] >= 25 and 70 <= c[0] <= 245,
+                 left_w, 80, session.w, session.h)
+        return (d, b) if b else None
+
+    data, dim = wait(dim_found)
+    full_center = color_at(data, (full[0] + full[2]) // 2, (full[1] + full[3]) // 2)
+    dim_center = color_at(data, (dim[0] + dim[2]) // 2, (dim[1] + dim[3]) // 2)
+    assert max(abs(full_center[i] - dim_center[i]) for i in range(3)) >= 25, \
+        f"{theme}: watched thumbnail should be dimmed: {full_center} vs {dim_center}"
+    assert 80 <= dim[2] - dim[0] <= 112 and 44 <= dim[3] - dim[1] <= 62, \
+        f"{theme}: thumbnail bounds {dim}"
+    progress = count_matching(
+        data, session.w, session.h, lambda c: near(c, palette["ACCENT_TEXT"], 14),
+        dim[0] - 4, dim[1] - 4, dim[2] + 4, dim[3] + 4,
+    )
+    assert progress >= 100, f"{theme}: watched progress bar should stay bright ({progress} px)"
+    watched_y = (dim[1] + dim[3]) // 2
+    title_px = count_matching(
+        data, session.w, session.h, lambda c: near(c, palette["TEXT"], 25),
+        dim[2] + 8, watched_y - 24, session.w - 8, watched_y + 24,
+    )
+    assert title_px >= 20, f"{theme}: watched title should stay legible ({title_px} px)"
+
+    # 3. Hovered row; the selected row keeps its own state.
+    yellow_y = (full[1] + full[3]) // 2
+    session.move_client(left_w // 2, yellow_y)
+    data = wait(lambda: (d := session.capture()) and
+                near(color_at(d, left_w - 8, yellow_y), palette["HOVER"], 2) and d)
+    assert near(color_at(data, left_w - 8, row0_y), palette["SELECTED"], 1), \
+        f"{theme}: selected row changed on hover"
+    shot("hover")
+    time.sleep(pause)
+
+    # 4. Playing row from a click on Finished Two's red thumbnail. Playing moves
+    # that History entry to the top (and into Continue watching), so check row 0.
+    red = bbox(data, session.w, session.h,
+               lambda c: abs(c[0] - 204) <= 15 and abs(c[1] - 51) <= 12 and abs(c[2] - 68) <= 12,
+               0, 100, left_w, session.h)
+    assert red, f"{theme}: History red thumbnail not found"
+    red_x = (red[0] + red[2]) // 2
+    red_y = (red[1] + red[3]) // 2
+    session.click_client(red_x, red_y)
+    data = wait(lambda: (d := session.capture()) and
+                near(color_at(d, left_w - 8, row0_y), palette["PLAYING"], 2) and d, timeout=8)
+    # Hovering the playing row must keep its background and show the marker.
+    session.move_client(left_w // 2, row0_y)
+    data = wait(lambda: (d := session.capture()) and
+                near(color_at(d, left_w - 8, row0_y), palette["PLAYING"], 2) and d)
+    playing_accent = count_matching(
+        data, session.w, session.h, lambda c: near(c, palette["ACCENT_TEXT"], 14),
+        0, row0_y - 32, left_w, row0_y + 32,
+    )
+    assert playing_accent >= 40, f"{theme}: playing accent marker missing ({playing_accent} px)"
+    shot("playing")
+    time.sleep(pause)
+
+    # 5. Tab reaches the visible More button; Enter opens the keyboard-navigable menu.
+    session.move_client(session.w - 20, 60)
+    more_ring = None
+    more_x0, more_x1 = left_w - 52, left_w - 6
+    more_y0, more_y1 = row0_y - row_h // 2, row0_y + row_h // 2
+    for _ in range(24):
+        session.key("Tab")
+        time.sleep(0.12)
+        data = session.capture()
+        ring = has(data, palette["FOCUS"], 10, more_x0, more_y0, more_x1, more_y1)
+        if ring and ring[2] - ring[0] <= 40 and ring[3] - ring[1] <= row_h - 20:
+            more_ring = ring
+            break
+    assert more_ring, f"{label}: Tab could not reach row More button"
+    shot("focus-more")
+    session.key("Return")
+    menu_x0 = max(0, more_ring[0] - 290)
+    menu_y0 = max(0, (more_ring[1] + more_ring[3]) // 2 - 20)
+    menu_x1 = min(session.w, left_w)
+    menu_y1 = min(session.h, menu_y0 + 340)
+
+    def menu_visible():
+        d = session.capture()
+        n = count_matching(d, session.w, session.h, lambda c: near(c, palette["HOVER"], 3),
+                           menu_x0, menu_y0, menu_x1, menu_y1)
+        return (d, n) if n >= 1500 else None
+
+    data, _ = wait(menu_visible)
+    shot("menu")
+    session.key("Tab")
+
+    def menu_focused():
+        d = session.capture()
+        b = has(d, palette["FOCUS"], 20, menu_x0, menu_y0, menu_x1, menu_y1)
+        return b if b and b[2] - b[0] >= 20 else None
+
+    wait(menu_focused, timeout=4)
+    shot("menu-focus")
+    session.key("Escape")  # close the menu, then check focus cycling/clearing below
+    time.sleep(pause)
+
+    # 6. Tab focus ring (distinct FOCUS token), moving with Tab, cleared by Escape.
+    session.move_client(session.w - 20, 60)
+    session.key("Tab")
+    data = wait(lambda: (d := session.capture()) and has(d, palette["FOCUS"], 10) and d)
+    first = has(data, palette["FOCUS"], 10)
+    assert first and first[4] >= 20, f"{theme}: focus ring missing"
+    shot("focus")
+    session.key("Tab")
+
+    def moved():
+        d = session.capture()
+        b = has(d, palette["FOCUS"], 10)
+        return b if b and b[:4] != first[:4] else None
+
+    wait(moved)
+    session.key("Escape")
+    wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                lambda c: near(c, palette["FOCUS"], 10),
+                                0, 0, session.w, session.h) == 0)
+    time.sleep(pause)
+
+
+def run_theme(theme, root, out_dir, compact):
+    palette = THEMES[theme]
+    density = "compact" if compact else "comfortable"
+    screenshots = []
+    case = dict(name=f"{theme}-{density}", title=f"{theme.capitalize()} {density} rows and controls",
+                status="passed", duration_ms=0, screenshots=screenshots, video=None)
+    session = Session(root, theme, out_dir, compact)
+    try:
+        with session:
+            session.start_recording()
+            try:
+                exercise_theme(session, theme, palette, screenshots, compact)
+            except Exception as e:
+                case["status"] = "failed"
+                case["error"] = f"{type(e).__name__}: {e}"
+                if session.geo:
+                    try:
+                        screenshots.append(session.save(f"{session.label}-failed.png"))
+                    except Exception:
+                        pass
+            session.stop_recording()
+            case["video"] = session.video
+    except Exception as e:
+        if case["status"] == "passed":
+            case["status"] = "failed"
+            case["error"] = f"{type(e).__name__}: {e}"
+    return case
+
+
+def main():
+    if not APP.exists():
+        raise SystemExit(f"app binary not found: {APP} (build first)")
+    OUT.mkdir(parents=True, exist_ok=True)
+    # Drop stale media from previous runs so the PR comment only points at this run.
+    for pattern in ("*.png", "*.mp4", "*.webm"):
+        for old in OUT.glob(pattern):
+            old.unlink()
+    results = {"passed": 0, "failed": 0, "cases": []}
+    with tempfile.TemporaryDirectory(prefix="gputube-ui-") as tmp:
+        for theme in ("dark", "light"):
+            for compact in (True, False):
+                density = "compact" if compact else "comfortable"
+                started = time.monotonic()
+                root = Path(tmp) / f"{theme}-{density}"
+                root.mkdir()
+                case = run_theme(theme, root, OUT, compact)
+                case["duration_ms"] = round((time.monotonic() - started) * 1000)
+                if case["status"] == "passed":
+                    results["passed"] += 1
+                    print(f"PASS {case['name']} ({case['duration_ms']} ms)")
+                else:
+                    results["failed"] += 1
+                    print(f"FAIL {case['name']} ({case['duration_ms']} ms): {case['error']}")
+                results["cases"].append(case)
+    (OUT / "results.json").write_text(json.dumps(results, indent=2))
+    print(f"UI e2e: {results['passed']} passed, {results['failed']} failed")
+    if results["failed"]:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

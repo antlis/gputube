@@ -348,28 +348,24 @@ impl Render for GpuTube {
                     .border_color(themed(BORDER))
                     .child(control("win-min", "minimize", "Minimize", HOVER, MUTED).on_click(|_, window, _| window.minimize_window()))
                     .child(control("win-max", "maximize", "Maximize", HOVER, MUTED).on_click(|_, window, _| window.zoom_window()))
-                    .child(control("win-close", "close", "Close", ACCENT, TEXT).on_click(cx.listener(|this, _, window, cx| this.request_close(window, cx)))),
+                    .child(control("win-close", "close", "Close", ACCENT, ON_ACCENT).on_click(cx.listener(|this, _, window, cx| this.request_close(window, cx)))),
             )
         } else {
             right
         };
         let show_recs = self.settings.recommendations;
-        let chapters = self.chapter_list();
         let show_comments = self.comments_on();
         let show_desc = self.description_on();
         let show_later = self.watch_later_on();
-        let right = if (show_recs || !self.up_next.is_empty() || !chapters.is_empty() || show_comments || show_desc || show_later) && !self.player_full {
+        let right = if (show_recs || !self.up_next.is_empty() || show_comments || show_desc || show_later) && !self.player_full {
             let lower = match self.lower {
                 Lower::Description if show_desc => Lower::Description,
                 Lower::Comments if show_comments => Lower::Comments,
                 Lower::WatchLater if show_later => Lower::WatchLater,
-                Lower::Chapters if !chapters.is_empty() => Lower::Chapters,
-                Lower::Chapters | Lower::Comments | Lower::WatchLater | Lower::Recommended | Lower::Description if show_recs => Lower::Recommended,
+                Lower::Comments | Lower::WatchLater | Lower::Recommended | Lower::Description if show_recs => Lower::Recommended,
                 _ => Lower::UpNext,
             };
             let body = match lower {
-                Lower::Chapters if self.picker == Some(Picker::Chapters) => div().into_any_element(),
-                Lower::Chapters => self.render_chapters(chapters.clone(), false, cx),
                 Lower::Description => self.render_description(cx),
                 Lower::Comments => self.render_comments(cx),
                 Lower::WatchLater => self.render_watch_later(cx),
@@ -419,17 +415,6 @@ impl Render for GpuTube {
                                 this.show_lower(Lower::Description, cx);
                             }))
                         })
-                        .when(!chapters.is_empty(), |d| {
-                            d.child(
-                                tab_button(format!("Chapters ({})", chapters.len()), lower == Lower::Chapters).on_click_hinted(
-                                    &self.hint_reg(),
-                                    cx,
-                                    |this, _, _, cx| {
-                                        this.show_lower(Lower::Chapters, cx);
-                                    },
-                                ),
-                            )
-                        })
                         .when(show_later, |d| {
                             let label = match &self.watch_later {
                                 Load::Ready(v) if !v.is_empty() => format!("Watch later ({})", v.len()),
@@ -473,7 +458,7 @@ impl Render for GpuTube {
             self.vim_list = key;
             self.list_filter.clear();
             let history_row = (self.tab == Tab::History)
-                .then(|| self.vim_cursor.checked_sub(self.continuing().count()))
+                .then(|| self.vim_cursor.checked_sub(self.continue_rows()))
                 .flatten()
                 .map(|ix| self.history_row_index(ix));
             match history_row {
@@ -495,10 +480,11 @@ impl Render for GpuTube {
                 .h(b.size.height + px(4.))
                 .rounded_md()
                 .border_2()
-                .border_color(themed(ACCENT))
+                .border_color(themed(FOCUS))
         });
         // Collected again during this frame's paint (see hint_target).
         self.hint_targets.borrow_mut().clear();
+        self.menu_hint_targets.borrow_mut().clear();
         let hint_overlay = self.hints.as_ref().map(|(targets, typed)| hint_labels(targets, typed));
         let sheet = self.show_keys.then(|| self.render_cheatsheet(cx));
         let welcome = self.welcome_visible().then(|| self.render_welcome(window, cx));
@@ -564,8 +550,9 @@ impl Render for GpuTube {
                     }
                     Split::Continue => {
                         let (y, h) = this.drag_from;
-                        let max = (f32::from(size.height) - 250.).max(ROW_H);
-                        this.settings.continue_height = (h + f32::from(e.position.y) - y).clamp(ROW_H, max);
+                        let row_h = video_row_h(this.settings.compact_rows);
+                        let max = (f32::from(size.height) - 250.).max(row_h);
+                        this.settings.continue_height = (h + f32::from(e.position.y) - y).clamp(row_h, max);
                     }
                 }
                 cx.notify();

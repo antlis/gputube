@@ -112,7 +112,7 @@ impl GpuTube {
                                 .children(privacy_rows)
                                 .child(
                                     row("playlist-menu-delete")
-                                        .text_color(if confirming { themed(ACCENT) } else { themed(TEXT) })
+                                        .text_color(if confirming { themed(ERROR) } else { themed(TEXT) })
                                         .child(if confirming { "Click again to delete" } else { "Delete" })
                                         .on_click(cx.listener(move |this, _, _, cx| this.delete_playlist(delete.clone(), cx))),
                                 )
@@ -169,7 +169,7 @@ impl GpuTube {
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(ticked, |d| d.child(svg().path(icons::path("check")).size(px(14.)).text_color(themed(ACCENT))))
+                .when(ticked, |d| d.child(svg().path(icons::path("check")).size(px(14.)).text_color(themed(ACCENT_TEXT))))
         };
         // Ticked when the video is already in the playlist; clicking toggles, like the groups menu.
         let lists = self.menu_lists.as_ref().filter(|(id, _)| *id == video.id).and_then(|(_, l)| l.clone());
@@ -197,14 +197,14 @@ impl GpuTube {
                     .hover(|d| d.bg(themed(BORDER)))
                     .child(check(member))
                     .child(div().min_w_0().truncate().child(o.title.clone()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
                         this.close_video_menu(cx);
                         if member {
                             this.remove_from_playlist(pl.clone(), v.clone(), cx);
                         } else {
                             this.save_video_to(v.clone(), pl.clone(), cx);
                         }
-                    }))
+                    })
             })
             .collect();
         let n_lists = list_rows.len();
@@ -253,10 +253,10 @@ impl GpuTube {
                     .hover(|d| d.bg(themed(BORDER)))
                     .child(check((v - speed).abs() < 0.001))
                     .child(if (v - 1.0).abs() < 0.001 { format!("{v}× (Normal)") } else { format!("{v}×") })
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
                         this.close_video_menu(cx);
                         this.set_speed(v, cx);
-                    }))
+                    })
             })
             .collect();
         // Quality: only for a video streaming here (not a downloaded file, not while casting).
@@ -293,10 +293,10 @@ impl GpuTube {
                     .hover(|d| d.bg(themed(BORDER)))
                     .child(check(q == picked))
                     .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
                         this.close_video_menu(cx);
                         this.pick_quality(q, cx);
-                    }))
+                    })
             })
             .collect();
 
@@ -327,10 +327,10 @@ impl GpuTube {
                     .hover(|d| d.bg(themed(BORDER)))
                     .child(check(ticked))
                     .child(div().min_w_0().truncate().child(label.clone()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
                         this.close_video_menu(cx);
                         this.pick_audio_track(id.clone(), label.clone(), cx);
-                    }))
+                    })
             })
             .collect();
         // Sleep timer: off, end of this video (not while casting: the receiver goes on by
@@ -362,11 +362,11 @@ impl GpuTube {
                     .hover(|d| d.bg(themed(BORDER)))
                     .child(check(ticked))
                     .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
                         this.close_video_menu(cx);
                         let sleep = minutes.map(|m| if m == 0 { Sleep::EndOfVideo } else { Sleep::At(Instant::now() + Duration::from_secs(m * 60)) });
                         this.set_sleep(sleep, cx);
-                    }))
+                    })
             })
             .collect();
 
@@ -400,10 +400,10 @@ impl GpuTube {
                             .hover(|d| d.bg(themed(BORDER)))
                             .child(icon_cell("cast"))
                             .child(if many { format!("Cast {label} to {name}") } else { format!("Cast {label}") })
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
                                 this.close_video_menu(cx);
                                 this.cast_list(Some(target.clone()), rest.clone(), cx);
-                            }))
+                            })
                     })
                     .collect()
             })
@@ -424,7 +424,7 @@ impl GpuTube {
             None => 0,
         };
         let title_h = if self.player_menu { 0. } else { TITLE_H };
-        let save_h = if can_save { ROW_H + if show_save { DIVIDER_H + 24. + SEARCH_H } else { 0. } } else { 0. };
+        let save_h = if can_save { ROW_H + if show_save { DIVIDER_H + 24. + SEARCH_H + 4. } else { 0. } } else { 0. };
         let gear_rows = 4 + usize::from(streaming) + usize::from(audio_pickable);
         let context_rows = 3;
         let fixed_h = if page.is_some() {
@@ -434,7 +434,7 @@ impl GpuTube {
         } else {
             let player_h = if self.player_menu { ROW_H * context_rows as f32 + DIVIDER_H } else { 0. };
             let cast_h = cast_rows.len() as f32 * ROW_H;
-            let actions_h = ROW_H * (3. + if downloaded { 1. } else { 0. });
+            let actions_h = ROW_H * (3. + if downloaded { 1. } else { 0. } + f32::from(self.menu_history) + f32::from(self.menu_playlist.is_some()));
             title_h + player_h + cast_h + actions_h + save_h
         };
         let win = window.viewport_size();
@@ -452,7 +452,7 @@ impl GpuTube {
         } else {
             let player_h = if self.player_menu { ROW_H * context_rows as f32 + DIVIDER_H } else { 0. };
             let cast_h = cast_rows.len() as f32 * ROW_H;
-            let actions_h = ROW_H * (3. + if downloaded { 1. } else { 0. });
+            let actions_h = ROW_H * (3. + if downloaded { 1. } else { 0. } + f32::from(self.menu_history) + f32::from(self.menu_playlist.is_some()));
             title_h + player_h + cast_h + actions_h + save_h
         };
         let anchor_list_max = (ROW_H * 5.5).min((avail - anchor_fixed - PAD).max(ROW_H));
@@ -461,15 +461,17 @@ impl GpuTube {
         let left = f32::from(pos.x).min(column_right - MENU_W - 8.).max(8.);
         let top = f32::from(pos.y).min(win_h - anchor_h - EDGE).max(8.);
         let (v_copy, v_queue, v_later, v_separate) = (video.clone(), video.clone(), video.clone(), video.clone());
+        let menu_playlist = self.menu_playlist.clone();
+        let menu_history = self.menu_history;
         let filter_focused = self.menu_filter_focus.is_focused(window);
         let filter_empty = self.menu_filter.is_empty();
         let playlist_filter = div()
             .id("video-menu-playlist-filter")
             .track_focus(&self.menu_filter_focus)
             .mx_2()
-            .mb_1()
+            .mt_1()
             .px_2()
-            .py(px(5.))
+            .h(px(30.))
             .rounded_md()
             .bg(themed(BG))
             .border_1()
@@ -484,6 +486,9 @@ impl GpuTube {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
                     .truncate()
                     .text_color(if filter_empty { themed(MUTED) } else { themed(TEXT) })
                     .map(|d| match (filter_empty, filter_focused) {
@@ -492,10 +497,10 @@ impl GpuTube {
                         _ => d.text_color(themed(TEXT)).child(self.menu_filter.clone()),
                     }),
             )
-            .on_click(cx.listener(|this, _, window, cx| {
+            .on_click_hinted(&self.menu_hint_reg(), cx, |this, _, window, cx| {
                 window.focus(&this.menu_filter_focus);
                 cx.notify();
-            }))
+            })
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 match edit_text(&mut this.caret, "menu-filter", &mut this.menu_filter, ev, cx) {
                     Edit::Cancel => {
@@ -544,13 +549,13 @@ impl GpuTube {
                         .hover(|d| d.bg(themed(BORDER)))
                         .child(svg().path(icons::path("arrow-left")).size(px(16.)).text_color(themed(MUTED)))
                         .child(title)
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click_hinted(&self.menu_hint_reg(), cx, |this, _, _, cx| {
                             this.quality_menu = false;
                             this.speed_menu = false;
                             this.audio_menu = false;
                             this.sleep_menu = false;
                             cx.notify();
-                        })),
+                        }),
                 )
                 .children(options)
         } else {
@@ -575,39 +580,39 @@ impl GpuTube {
                             row("video-menu-quality", Some("sliders"), "Quality".into())
                                 .child(div().text_xs().text_color(themed(MUTED)).child(quality_label))
                                 .child(svg().path(icons::path("chevron-right")).size(px(14.)).text_color(themed(MUTED)))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click_hinted(&self.menu_hint_reg(), cx, |this, _, _, cx| {
                                     this.quality_menu = true;
                                     this.speed_menu = false;
                                     this.audio_menu = false;
                                     this.sleep_menu = false;
                                     cx.notify();
-                                })),
+                                }),
                         )
                     })
                     .child(
                         row("video-menu-speed", Some("gauge"), "Playback speed".into())
                             .child(div().text_xs().text_color(themed(MUTED)).child(format!("{speed}×")))
                             .child(svg().path(icons::path("chevron-right")).size(px(14.)).text_color(themed(MUTED)))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click_hinted(&self.menu_hint_reg(), cx, |this, _, _, cx| {
                                 this.speed_menu = true;
                                 this.quality_menu = false;
                                 this.audio_menu = false;
                                 this.sleep_menu = false;
                                 cx.notify();
-                            })),
+                            }),
                     )
                     .when(audio_pickable, |d| {
                         d.child(
                             row("video-menu-audio", Some("volume"), "Audio track".into())
                                 .child(div().text_xs().text_color(themed(MUTED)).child(audio_label))
                                 .child(svg().path(icons::path("chevron-right")).size(px(14.)).text_color(themed(MUTED)))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click_hinted(&self.menu_hint_reg(), cx, |this, _, _, cx| {
                                     this.audio_menu = true;
                                     this.quality_menu = false;
                                     this.speed_menu = false;
                                     this.sleep_menu = false;
                                     cx.notify();
-                                })),
+                                }),
                         )
                     })
                     .child(
@@ -624,93 +629,110 @@ impl GpuTube {
                                     .bg(if audio_only { themed(ACCENT) } else { themed(BORDER) })
                                     .child(div().size(px(12.)).rounded_full().bg(themed(ON_ACCENT))),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click_hinted(&self.menu_hint_reg(), cx, |this, _, _, cx| {
                                 this.close_video_menu(cx);
                                 this.toggle_audio_only(cx);
-                            })),
+                            }),
                     )
                     .child(
-                        row("video-menu-loop", Some("loop"), "Loop".into()).on_click(cx.listener(|this, _, _, cx| {
+                        row("video-menu-loop", Some("loop"), "Loop".into()).on_click_hinted(&self.menu_hint_reg(), cx, |this, _, _, cx| {
                             this.close_video_menu(cx);
                             this.player.toggle_loop();
-                        })),
+                        }),
                     )
                     .child(
                         row("video-menu-sleep", Some("moon"), "Sleep timer".into())
                             .child(div().text_xs().text_color(themed(MUTED)).child(sleep_label))
                             .child(svg().path(icons::path("chevron-right")).size(px(14.)).text_color(themed(MUTED)))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click_hinted(&self.menu_hint_reg(), cx, |this, _, _, cx| {
                                 this.sleep_menu = true;
                                 this.quality_menu = false;
                                 this.speed_menu = false;
                                 this.audio_menu = false;
                                 cx.notify();
-                            })),
+                            }),
                     );
             } else {
                 if self.player_menu {
                     body = body
                         .child(
-                            row("video-menu-loop", Some("loop"), "Loop".into()).on_click(cx.listener(|this, _, _, cx| {
+                            row("video-menu-loop", Some("loop"), "Loop".into()).on_click_hinted(&self.menu_hint_reg(), cx, |this, _, _, cx| {
                                 this.close_video_menu(cx);
                                 this.player.toggle_loop();
-                            })),
+                            }),
                         )
                         .child(
-                            row("video-menu-stats", Some("stats"), "Stats".into()).on_click(cx.listener(|this, _, _, cx| {
+                            row("video-menu-stats", Some("stats"), "Stats".into()).on_click_hinted(&self.menu_hint_reg(), cx, |this, _, _, cx| {
                                 this.close_video_menu(cx);
                                 this.player.toggle_stats();
-                            })),
+                            }),
                         )
                         .child(
-                            row("video-menu-time", Some("recent"), "Copy link at current time".into()).on_click(cx.listener(|this, _, _, cx| {
+                            row("video-menu-time", Some("recent"), "Copy link at current time".into()).on_click_hinted(&self.menu_hint_reg(), cx, |this, _, _, cx| {
                                 this.close_video_menu(cx);
                                 this.copy_link_at_time(cx);
-                            })),
+                            }),
                         )
                         .child(div().my_1().h(px(1.)).bg(themed(BORDER)));
                 }
                 body = body
                 .children(cast_rows)
                 .child(
-                    row("video-menu-separate", Some("pip"), "Play in separate window".into()).on_click(cx.listener(move |this, _, _, cx| {
+                    row("video-menu-separate", Some("pip"), "Play in separate window".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
                         this.close_video_menu(cx);
                         this.play_separate(&v_separate, cx);
-                    })),
+                    }),
                 )
                 .child(
-                    row("video-menu-copy", Some("link"), "Copy link".into()).on_click(cx.listener(move |this, _, _, cx| {
+                    row("video-menu-copy", Some("link"), "Copy link".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
                         this.close_video_menu(cx);
                         this.copy_video_link(&v_copy, cx);
-                    })),
+                    }),
                 )
                 .child(
-                    row("video-menu-queue", Some("queue"), if queued { "Remove from Up next" } else { "Add to Up next" }.into()).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    row("video-menu-queue", Some("queue"), if queued { "Remove from Up next" } else { "Add to Up next" }.into())
+                        .on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
                             this.close_video_menu(cx);
                             if queued {
                                 this.dequeue(&v_queue.id, cx);
                             } else {
                                 this.enqueue(v_queue.clone(), cx);
                             }
-                        },
-                    )),
+                        }),
                 )
                 .when(downloaded, |d| {
                     let id = video.id.clone();
                     d.child(
-                        row("video-menu-delete-download", Some("trash"), "Delete downloaded file".into()).on_click(cx.listener(move |this, _, _, cx| {
+                        row("video-menu-delete-download", Some("trash"), "Delete downloaded file".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
                             this.close_video_menu(cx);
                             this.delete_download(&id, cx);
-                        })),
+                        }),
+                    )
+                })
+                .when_some(menu_history.then(|| video.id.clone()), |d, id| {
+                    d.child(
+                        row("video-menu-forget", Some("trash"), "Remove from history".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
+                            this.close_video_menu(cx);
+                            this.forget_video(&id, cx);
+                        }),
+                    )
+                })
+                .when_some(menu_playlist, |d, g| {
+                    let label = if g.id == "LL" { "Unlike (remove from Liked videos)".to_string() } else { format!("Remove from {}", g.title) };
+                    let v = video.clone();
+                    d.child(
+                        row("video-menu-remove-playlist", Some("trash"), label).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
+                            this.close_video_menu(cx);
+                            this.remove_from_playlist(g.clone(), v.clone(), cx);
+                        }),
                     )
                 })
                 .when(can_save, |d| {
                     d.child(
-                        row("video-menu-later", Some("watch-later"), "Save to Watch later".into()).on_click(cx.listener(move |this, _, _, cx| {
+                        row("video-menu-later", Some("watch-later"), "Save to Watch later".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
                             this.close_video_menu(cx);
                             this.add_to_watch_later(v_later.clone(), cx);
-                        })),
+                        }),
                     )
                 })
                 .when(show_save, |d| {
@@ -731,7 +753,7 @@ impl GpuTube {
                         .child(playlist_filter)
                         .child(div().id("video-menu-playlists").max_h(px(list_max)).overflow_y_scroll().children(list_rows).scrollbar(self.settings.scrollbars))
                         .when(n_lists == 0, |d| {
-                            d.child(div().px_3().py_1().text_xs().text_color(themed(MUTED)).child(if loading {
+                            d.child(div().px_3().py_2().text_xs().text_color(themed(MUTED)).child(if loading {
                                 "Loading playlists…"
                             } else if no_matches {
                                 "No matching playlists"
@@ -868,7 +890,7 @@ impl GpuTube {
                     .cursor_pointer()
                     .text_color(themed(TEXT))
                     .hover(|d| d.bg(themed(BORDER)))
-                    .child(div().w(px(14.)).flex_none().when(member, |d| d.child(svg().path(icons::path("check")).size(px(14.)).text_color(themed(ACCENT)))))
+                    .child(div().w(px(14.)).flex_none().when(member, |d| d.child(svg().path(icons::path("check")).size(px(14.)).text_color(themed(ACCENT_TEXT)))))
                     .child(div().truncate().child(grp.name.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_membership(&name, &ch, cx))),
             );
@@ -949,7 +971,7 @@ impl GpuTube {
                                 .py_2()
                                 .text_sm()
                                 .cursor_pointer()
-                                .text_color(if confirming { themed(ACCENT) } else { themed(TEXT) })
+                                .text_color(if confirming { themed(ERROR) } else { themed(TEXT) })
                                 .hover(|d| d.bg(themed(BORDER)))
                                 .child(if confirming { "Click again to unsubscribe" } else { "Unsubscribe" })
                                 .on_click(cx.listener(move |this, _, _, cx| {

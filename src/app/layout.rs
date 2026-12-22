@@ -31,7 +31,7 @@ impl GpuTube {
     /// Give the lower pane the whole right column, or take it back. Nothing to do without a lower pane.
     pub(crate) fn toggle_lower_full(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let _ = window;
-        if self.lower_full || self.settings.recommendations || !self.up_next.is_empty() || !self.chapter_list().is_empty() {
+        if self.lower_full || self.settings.recommendations || !self.up_next.is_empty() {
             self.lower_full = !self.lower_full;
             self.player_full = false;
             self.sync_embed();
@@ -56,9 +56,6 @@ impl GpuTube {
         if self.description_on() {
             tabs.push(Lower::Description);
         }
-        if !self.chapter_list().is_empty() {
-            tabs.push(Lower::Chapters);
-        }
         if self.watch_later_on() {
             tabs.push(Lower::WatchLater);
         }
@@ -72,7 +69,7 @@ impl GpuTube {
     /// The lower pane tab shown now (see the lower pane in `render`).
     pub(crate) fn shown_lower(&self, tabs: &[Lower]) -> Lower {
         match self.lower {
-            Lower::Chapters | Lower::Comments | Lower::WatchLater | Lower::Recommended | Lower::Description if !tabs.contains(&self.lower) => tabs[0],
+            Lower::Comments | Lower::WatchLater | Lower::Recommended | Lower::Description if !tabs.contains(&self.lower) => tabs[0],
             tab => tab,
         }
     }

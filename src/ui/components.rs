@@ -44,11 +44,11 @@ pub(crate) fn skeleton(rows: Rows) -> AnyElement {
         match rows {
             Rows::Videos => div()
                 .h(px(ROW_H))
-                .px_3()
+                .px(px(ROW_PX))
                 .flex()
                 .items_center()
-                .gap_3()
-                .child(div().w(px(96.)).h(px(54.)).flex_none().rounded(px(4.)).bg(themed(HOVER)))
+                .gap(px(ROW_GAP))
+                .child(div().w(px(THUMB_W)).h(px(THUMB_H)).flex_none().rounded(px(THUMB_RADIUS)).bg(themed(HOVER)))
                 .child(div().flex_1().flex().flex_col().gap_2().child(bar(w, 12.)).child(bar(w * 0.45, 10.))),
             Rows::Comments => div().px_3().py_2().flex().flex_col().gap_2().child(bar(0.3, 10.)).child(bar(w, 12.)).child(bar(w * 0.6, 12.)),
             Rows::Groups => div()
@@ -72,7 +72,7 @@ pub(crate) fn loading_bar(id: &'static str) -> impl IntoElement {
             .top_0()
             .h_full()
             .w(relative(0.3))
-            .bg(themed(ACCENT))
+            .bg(themed(ACCENT_TEXT))
             .with_animation(id, Animation::new(Duration::from_millis(1200)).repeat(), |d, t| {
                 d.left(relative(t * 1.3 - 0.3))
             }),
@@ -159,6 +159,34 @@ pub(crate) fn icon_button(
         .rounded_md()
         .child(svg().path(icons::path(icon)).size(px(16.)).text_color(if enabled { themed(TEXT) } else { themed(BORDER) }))
         .when(enabled, |d| d.cursor_pointer().hover(|d| d.bg(themed(HOVER))))
+        .tooltip(tip(tooltip))
+}
+
+/// Icon button that turns into a filled accent toggle when `active`, with an ON_ACCENT icon.
+pub(crate) fn toggle_icon_button(
+    id: impl Into<ElementId>,
+    icon: &str,
+    tooltip: impl Into<SharedString>,
+    enabled: bool,
+    active: bool,
+) -> Stateful<gpui::Div> {
+    let color = if !enabled {
+        themed(BORDER)
+    } else if active {
+        themed(ON_ACCENT)
+    } else {
+        themed(TEXT)
+    };
+    div()
+        .id(id)
+        .mr_2()
+        .p(px(7.))
+        .rounded_md()
+        .when(active && enabled, |d| d.bg(themed(ACCENT)))
+        .child(svg().path(icons::path(icon)).size(px(16.)).text_color(color))
+        .when(enabled, |d| {
+            d.cursor_pointer().hover(move |d| if active { d.opacity(0.85) } else { d.bg(themed(HOVER)) })
+        })
         .tooltip(tip(tooltip))
 }
 

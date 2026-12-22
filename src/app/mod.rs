@@ -150,6 +150,8 @@ pub(crate) struct GpuTube {
     pub(crate) vim_positions: HashMap<String, usize>,
     /// Clickable elements and their click actions, collected every frame (Vim mode) for `f`.
     pub(crate) hint_targets: Rc<RefCell<Vec<HintTarget>>>,
+    /// Clickable items inside the open video menu (keyboard navigation stays inside it).
+    pub(crate) menu_hint_targets: Rc<RefCell<Vec<HintTarget>>>,
     /// The element the Tab focus ring is on (where it was last seen); None when the ring is off.
     pub(crate) kb_focus: Option<GBounds<GPixels>>,
     /// `[` / `]` are cycling in the lower pane's tabs (otherwise in the header tabs).
@@ -195,7 +197,7 @@ pub(crate) struct GpuTube {
     pub(crate) confirm_delete_group: Option<String>,
     /// Channel waiting for the second click on "Unsubscribe?".
     pub(crate) confirm_unsub: Option<String>,
-    /// The lower pane (Recommended, Chapters, Up next) takes the whole right column.
+    /// The lower pane (Recommended, Up next, and the optional tabs) takes the whole right column.
     pub(crate) lower_full: bool,
     /// The lower pane is hidden; the player takes the whole right column.
     pub(crate) player_full: bool,
@@ -223,6 +225,9 @@ pub(crate) struct GpuTube {
     pub(crate) playlist_owner: Option<Owner>,
     /// The list the right-clicked video is in, for "Cast from here"; None on the playing video.
     pub(crate) menu_queue: Option<Arc<[Video]>>,
+    /// The open row menu is for a History entry / a video in this playlist.
+    pub(crate) menu_history: bool,
+    pub(crate) menu_playlist: Option<Group>,
     /// The playlists that menu offers for the video id, with whether it is in each; None while loading.
     pub(crate) menu_lists: Option<(String, Option<Vec<account::SaveOption>>)>,
     /// Filter typed into the right-click video menu's Save to playlist list, and its focus.
@@ -540,6 +545,8 @@ impl GpuTube {
             confirm_clear_watched: false,
             playlist_owner: None,
             menu_queue: None,
+            menu_history: false,
+            menu_playlist: None,
             player_menu: false,
             gear_menu: false,
             quality: None,
@@ -590,6 +597,7 @@ impl GpuTube {
             vim_w: false,
             vim_positions: HashMap::new(),
             hint_targets: Rc::new(RefCell::new(Vec::new())),
+            menu_hint_targets: Rc::new(RefCell::new(Vec::new())),
             kb_focus: None,
             cycle_lower: false,
             hints: None,

@@ -1,0 +1,72 @@
+name: UI e2e
+
+# Runs the native UI e2e suite on pull requests, captures per-theme/density
+# screenshots and mp4 recordings, uploads them as artifacts and posts a sticky PR
+# comment with the results and inline screenshots. Fork PRs run the tests and
+# upload artifacts, but cannot receive write comments with the read-only token.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: ui-e2e-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ui-e2e:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: System dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config cmake clang \
+            libasound2-dev libfontconfig-dev libfreetype-dev \
+            libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libssl-dev libzstd-dev libvulkan-dev \
+            xvfb i3 xdotool imagemagick ffmpeg mesa-vulkan-drivers \
+            libx11-6 libxcb-shape0 libxcb-xkb1 libxcb-randr0 libxcb-xfixes0 libxcb-render0 \
+            libxcb-render-util0 libxcb-image0 libxcb-keysyms1 libxcb-icccm4 libxcb-xinerama0 \
+            libxkbcommon-x11-0 libgl1 libegl1 libfontconfig1 libfreetype6 libasound2 \
+            libwayland-client0 libwayland-egl1 libvulkan1 libdbus-1-3 python3
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build app
+        run: cargo build --locked --bin gputube
+
+      - name: Run UI e2e
+        env:
+          E2E_MEDIA: "on"
+          E2E_OUT_DIR: e2e-artifacts/ui
+          TEST_APP: target/debug/gputube
+        run: python3 tests/ui_x11.py
+
+      - name: Upload UI media and results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-e2e-media
+          path: e2e-artifacts/ui/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Post PR comment
+        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GITHUB_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          E2E_OUT_DIR: e2e-artifacts/ui
+          E2E_RESULTS: e2e-artifacts/ui/results.json
+        run: python3 scripts/post_ui_e2e_comment.py

@@ -48,11 +48,11 @@ stay saved on this device whichever mode you choose.
 - **Upload notifications**: turn the bell on in a channel's header to get a desktop
   notification when it uploads (checked every 5–60 minutes, configurable).
 - **Playlists**: Watch later, Liked videos and your own playlists, loaded in full.
-- **History**: *Continue watching* (started but not finished, resizable with a drag bar), then
-  your YouTube history in YouTube's own order, each entry with the day you watched it
-  ("Today", "Saturday", …), then what only this app has seen. Local history rows show when
-  they were watched ("Today, 14:32", "Dec 20, 14:32"). With Shorts on, Videos and Shorts
-  have their own tabs.
+- **History**: *Continue watching* (started but not finished, with remaining time, a count and
+  **Hide/Show**, resizable with a drag bar), then your YouTube history in YouTube's own order,
+  each entry with the day you watched it ("Today", "Saturday", …), then what only this app has
+  seen. Local history rows show when they were watched ("Today, 14:32", "Dec 20, 14:32"). With
+  Shorts on, Videos and Shorts have their own tabs.
 - **Local only mode**: Settings → SHOW → **Local only** uses subscriptions, playlists and history
   stored on this device instead of your YouTube account's, even while you are signed in. Local
   subscriptions can be added/removed from channels and videos; local playlists can be created,
@@ -92,7 +92,14 @@ stay saved on this device whichever mode you choose.
   videos, history. This is local and instant, with no request to YouTube.
 - **Video info**: views, upload date and subscriber count for the playing video (needs your login),
   view counts in lists that provide them, subscriber counts in the channel list. Each is a Settings toggle.
-- Watched videos are dimmed, and partly watched ones show a progress bar on the thumbnail.
+- **Video rows**: **Compact** (64 px, default) and **Comfortable** (84 px, two-line titles)
+  densities under Settings → Show → *Compact video rows*. Duration sits on the thumbnail with
+  partial progress; watched thumbnails dim while titles, metadata and progress stay readable.
+  The playing row shows a speaker marker and accent bar, selected rows keep their own
+  background, and Tab draws a separate focus ring. Every row has a visible **⋯ More** button,
+  reachable with Tab/Enter (or Vim hints), opening the same contextual menu as right-click:
+  queue, Watch later, playlist actions, History removal, download and copy actions. Hovering a
+  row also shows quick Add to Up next / Watch later buttons without reserving a hidden rail.
 - Lists appear instantly from a local cache and refresh in the background; long lists stream
   in as yt-dlp produces them.
 
@@ -102,9 +109,9 @@ stay saved on this device whichever mode you choose.
   Enter. It lists the playlists you can add to (what YouTube's own Save menu offers) and Watch
   later, not the ones you only saved from other people; those stay in the Playlists tab. In
   Local only mode it lists your local playlists and Watch later instead.
-- **Remove from playlist**: hover a video in an open playlist and click the trash icon (in
-  Liked videos this unlikes it). It removes that one entry; if the video is in the playlist
-  several times, the first copy goes.
+- **Remove from playlist**: right-click a video in an open playlist or use its **⋯ More**
+  button, then **Remove from …** (in Liked videos this unlikes it). It removes that one entry;
+  if the video is in the playlist several times, the first copy goes.
 - **Create, rename and delete your playlists**: **+ Playlist** in the Playlists tab makes a new
   private one; right-click a playlist for **Rename** and **Delete** (asks for a second click;
   the videos themselves stay on YouTube). In Local only mode these edit local playlists and the
@@ -119,12 +126,14 @@ stay saved on this device whichever mode you choose.
   (unlisted) or a globe (public). The **Mine** and **Saved** chips show only your own playlists or
   only the ones you saved from other people.
 - **Add a whole playlist to Up next** with one button in the playlist header.
-- **Right-click any video** (Recommended, History, a channel's videos, New uploads, Up next, Watch
-  later, search results): **Copy link**, **Add to Up next** (or remove it), **Save to Watch later**,
-  and below a divider your own playlists in a scrolling list (the ones YouTube's Save menu offers),
-  ticked where the video already is; a filter field narrows the playlists, and clicking one adds
-  the video or a ticked one removes it. Logged out you get Copy link and Up next only. Escape or a
-  click elsewhere closes it.
+- **Right-click any video or use its ⋯ More button** (Recommended, History, a channel's videos,
+  New uploads, up next, Watch later, search results): **Copy link**, **Add to Up next** (or remove
+  it), **Save to Watch later**, and below a divider your own playlists in a scrolling list (the
+  ones YouTube's Save menu offers), ticked where the video already is; a filter field narrows
+  the playlists, and clicking one adds the video or a ticked one removes it. History rows also
+  offer **Remove from history**; open playlists offer **Remove from …**. Logged out you get
+  Copy link and Up next only. Escape or a click elsewhere closes it, and while it is open Tab
+  moves the focus ring through its actions.
 - **Player menus**: the hover-bar gear (also in fullscreen) opens the settings panel anchored to
   the video's bottom-right: quality, playback speed, audio track (when there are several), Audio
   only, loop and sleep timer. Right-clicking the playing video opens a separate context menu at
@@ -166,10 +175,10 @@ stay saved on this device whichever mode you choose.
   quality, login and SponsorBlock settings; it closes with the app.
 - **Volume**: mute button and a volume bar in the player controls, or `↑`/`↓` (`+`/`-` in Vim
   mode), also while the pointer is over the video. Remembered between runs.
-- **Chapters tab** under the player for videos that have chapters: click one to jump there; the
-  current chapter is highlighted and kept in view. The **In this video** button in the player
-  controls opens a picker with **Chapters** and **Transcript** tabs; chapter rows show the title
-  above its time. Chapter titles and times can be selected and copied with Ctrl+C.
+- **In this video** in the player controls is a picker with **Chapters** and **Transcript** tabs
+  for videos that have chapters: click one to jump there; the current chapter is highlighted and
+  kept in view. Chapter rows show the title above its time. Chapter titles and times can be
+  selected and copied with Ctrl+C.
 - **Description tab** under the player (Settings → Description turns it off): the video's
   description, fetched when you open the tab. Timestamps in it (`12:34`, `1:02:03`) jump the
   video there, `#tags` are searched for, `@handles` and YouTube links open in the app, and other
@@ -235,7 +244,8 @@ stay saved on this device whichever mode you choose.
 - Click the video to pause, double-click for fullscreen. The app's own shortcuts work with the
   pointer over the video too, since mpv's key bindings are off by default.
 - **Watch later tab** under the player (off by default, Settings → Watch later tab): your Watch
-  later list, loaded when you open the tab, with a remove button on each row.
+  later list, loaded when you open the tab; **Remove from history / playlist** and **Watch
+  later** actions stay in each row's **⋯ More** menu.
 
 ## Account actions
 
@@ -251,7 +261,7 @@ Everything is a toggle or a field on the Settings page, which has its own search
 | Group | Options |
 | --- | --- |
 | Account | **Sign in with Google** (TV device-code sign-in; add or switch saved accounts), or **Use browser cookies instead** and import a `cookies.txt` (see [Login](login.md)) |
-| Tabs & lists | Subscriptions, Playlists, History, Downloads, Description, Chapters, Transcript, Comments and Watch later tabs (the last two off by default), **Shorts** (everywhere), **Local only** (keep subscriptions, playlists and history on this device) |
+| Tabs & lists | Subscriptions, Playlists, History, Downloads, Description, Comments and Watch later tabs (the last two off by default), **Compact video rows** (off gives 84 px Comfortable rows), **Shorts** (everywhere), **Local only** (keep subscriptions, playlists and history on this device) |
 | Recommendations | Source, comma-separated topics, **Mix topics evenly**, **Hide watched videos** |
 | Buttons | Back / forward, Subscribe, Save to playlist, Watch later, Like, Dislike, Volume, Subtitles, Cast, Share, Share at current time, Open in browser, Download |
 | Subtitles | On/off, language(s), auto-generated captions, size |
@@ -286,11 +296,11 @@ remembered.
 | ⇧C | Copy the link at the current time (`y t` in Vim mode) |
 | O | Open the video in your browser (`o` in Vim mode) |
 | W | Add the video to Watch later (`w` in Vim mode) |
-| E | Lower pane (Recommended, Description, Chapters, Watch later, Comments, Up next) full height, and back (`e` in Vim mode) |
+| E | Lower pane (Recommended, Description, Watch later, Comments, Up next) full height, and back (`e` in Vim mode) |
 | ⇧E | Player full height (hide the lower pane), and back |
 | Tab / ⇧Tab | Move a focus ring through every clickable thing (tabs, rows, buttons, switches); Enter or Space presses it, Esc clears it |
 | 1 – 4 | Switch tab: Subscriptions, Playlists, History, Settings (with the Downloads tab: 1 – 5, and the lower pane's tabs start at 6) |
-| 5 – 9 | Switch lower pane tab: Recommended, Description, Chapters, Watch later, Comments, Up next (as shown; the first five) |
+| 5 – 9 | Switch lower pane tab: Recommended, Description, Watch later, Comments, Up next (as shown) |
 | [ / ] | Previous / next tab: through 1–4, then 5–9, wrapping around |
 | B | Hide or show the left column (`b` in Vim mode) |
 | ⇧B | Hide or show the right column |

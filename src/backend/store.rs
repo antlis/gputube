@@ -504,6 +504,10 @@ pub struct Settings {
     pub subscriptions: bool,
     pub playlists: bool,
     pub history: bool,
+    /// Compact 64px video rows; off uses 84px rows with two-line titles.
+    pub compact_rows: bool,
+    /// History's Continue watching list is collapsed to its heading.
+    pub continue_collapsed: bool,
     /// Use subscriptions, playlists and history saved on this device instead of YouTube's.
     pub local_only: bool,
     /// Counts next to the Subscriptions, Playlists and History tabs.
@@ -514,7 +518,7 @@ pub struct Settings {
     pub rec_topics: String,
     pub mix_topics: bool,
     pub hide_watched_recs: bool,
-    /// Chapters tab under the player, for videos that have chapters.
+    /// In this video picker in the player controls, for videos that have chapters.
     pub chapters: bool,
     /// Description tab under the player; the description is fetched when the tab is opened.
     pub description: bool,
@@ -627,6 +631,8 @@ impl Default for Settings {
             subscriptions: true,
             playlists: true,
             history: true,
+            compact_rows: true,
+            continue_collapsed: false,
             local_only: false,
             tab_counts: true,
             scrollbars: ScrollbarMode::default(),

@@ -322,8 +322,8 @@ impl GpuTube {
             "hints" => {
                 let window_size = window.viewport_size();
                 // Only what's on screen (the list may have laid out rows below the fold).
-                let targets: Vec<_> = self
-                    .hint_targets
+                let registry = if self.video_menu.is_some() { &self.menu_hint_targets } else { &self.hint_targets };
+                let targets: Vec<_> = registry
                     .borrow()
                     .iter()
                     .filter(|(b, _)| {
@@ -378,6 +378,10 @@ impl GpuTube {
 
     /// Clickable things on screen in Tab order: the left column first, then the right one, each
     /// from top to bottom.
+    pub(crate) fn menu_hint_reg(&self) -> HintReg {
+        HintReg { targets: self.menu_hint_targets.clone() }
+    }
+
     pub(crate) fn kb_targets(&self, window: &Window) -> Vec<HintTarget> {
         let size = window.viewport_size();
         let divider_x = if self.left_collapsed {
@@ -387,8 +391,8 @@ impl GpuTube {
         } else {
             size.width * self.settings.split
         };
-        let mut targets: Vec<HintTarget> = self
-            .hint_targets
+        let registry = if self.video_menu.is_some() { &self.menu_hint_targets } else { &self.hint_targets };
+        let mut targets: Vec<HintTarget> = registry
             .borrow()
             .iter()
             .filter(|(b, _)| {
@@ -415,7 +419,7 @@ impl GpuTube {
 
     /// Tab / Shift+Tab: move the focus ring to the next / previous clickable thing.
     pub(crate) fn kb_step(&mut self, back: bool, window: &mut Window) {
-        if self.show_keys || self.picker.is_some() || self.channel_menu.is_some() || self.video_menu.is_some() || self.playlist_menu.is_some() || self.hints.is_some() {
+        if self.show_keys || self.picker.is_some() || self.channel_menu.is_some() || self.playlist_menu.is_some() || self.hints.is_some() {
             return;
         }
         // Leave a text field, so typing doesn't go into it any more.
@@ -456,15 +460,16 @@ impl GpuTube {
         }
         let cursor = (self.vim_cursor as isize).saturating_add(by).clamp(0, len as isize - 1) as usize;
         self.vim_cursor = cursor;
+        let row_h = video_row_h(self.settings.compact_rows);
         // History shows Continue watching rows above its scrolling list.
         let (offset, row_h) = match self.tab {
-            Tab::History => (self.continuing().count(), ROW_H),
+            Tab::History => (self.continue_rows(), row_h),
             Tab::Subscriptions | Tab::Playlists if self.browser_ref(self.tab).open.is_none() && !(self.tab == Tab::Subscriptions && self.subs_live) => (0, 44.),
-            _ => (0, ROW_H),
+            _ => (0, row_h),
         };
         let Some(ix) = cursor.checked_sub(offset) else {
             // In Continue watching, which scrolls on its own.
-            let (top, visible) = scroll_window(&self.continue_scroll, ROW_H, self.settings.continue_height);
+            let (top, visible) = scroll_window(&self.continue_scroll, row_h, self.settings.continue_height);
             if cursor < top {
                 self.continue_scroll.scroll_to_item(cursor, ScrollStrategy::Top);
             } else if cursor >= top + visible {

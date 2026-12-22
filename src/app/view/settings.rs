@@ -283,7 +283,7 @@ impl GpuTube {
                 .max_w(px(84.))
                 .truncate()
                 .text_xs()
-                .text_color(if active { themed(ACCENT) } else { themed(MUTED) })
+                .text_color(if active { themed(ACCENT_TEXT) } else { themed(MUTED) })
                 .child(self.selectable(format!("settings-account-name-{index}"), name.clone(), cx)),
         );
         let mut chip = div()
@@ -474,7 +474,7 @@ impl GpuTube {
                 d = d.child(div().text_sm().text_color(themed(MUTED)).child(self.selectable("data-import-reading", "Reading the file…", cx)));
             }
             DataImportState::Failed(error) => {
-                d = d.child(div().text_sm().text_color(themed(ACCENT)).child(self.selectable("data-import-error", format!("✕ {error}"), cx)));
+                d = d.child(div().text_sm().text_color(themed(ERROR)).child(self.selectable("data-import-error", format!("✕ {error}"), cx)));
             }
             DataImportState::Preview { parsed, summary } => {
                 let skipped = if summary.skipped > 0 {
@@ -641,7 +641,7 @@ impl GpuTube {
             d = d.child(
                 div()
                     .text_xs()
-                    .text_color(if *ok { themed(MUTED) } else { themed(ACCENT) })
+                    .text_color(if *ok { themed(MUTED) } else { themed(ERROR) })
                     .child(self.selectable("welcome-import-status", format!("{} {msg}", if *ok { "✓" } else { "✕" }), cx)),
             );
         }
@@ -694,7 +694,7 @@ impl GpuTube {
                 .items_center()
                 .gap_2()
                 .text_sm()
-                .child(div().text_color(themed(ACCENT)).child(glyph))
+                .child(div().text_color(themed(color)).child(glyph))
                 .child(div().text_color(themed(color)).child(self.selectable(key, text, cx)))
         };
         let mut d = div().flex().flex_col().child(div().px_4().pt_4().pb_2().text_xs().text_color(themed(MUTED)).child(self.selectable("settings-account-header", "ACCOUNT", cx)));
@@ -735,11 +735,11 @@ impl GpuTube {
                     )
                     .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child(self.selectable("settings-waiting-code", "Waiting for you to approve the code…", cx)));
                 if let Some(err) = &device.error {
-                    d = d.child(div().px_4().pt_1().text_xs().text_color(themed(ACCENT)).child(self.selectable("settings-device-error", err.clone(), cx)));
+                    d = d.child(div().px_4().pt_1().text_xs().text_color(themed(ERROR)).child(self.selectable("settings-device-error", err.clone(), cx)));
                 }
             } else if let Some(err) = &device.error {
                 d = d
-                    .child(div().px_4().pt_3().text_sm().text_color(themed(ACCENT)).child(self.selectable("settings-sign-in-error", format!("✕ {err}"), cx)))
+                    .child(div().px_4().pt_3().text_sm().text_color(themed(ERROR)).child(self.selectable("settings-sign-in-error", format!("✕ {err}"), cx)))
                     .child(
                         div().px_4().pt_2().flex().gap_2()
                             .child(self.cta("device-retry", "Try again", true).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
@@ -851,7 +851,7 @@ impl GpuTube {
             }
             Connect::Failed { error, .. } => {
                 d = d
-                    .child(dot_line("✕", "Connection problem".into(), ACCENT, cx))
+                    .child(dot_line("✕", "Connection problem".into(), ERROR, cx))
                     .children(connect.steps(is_device))
                     .child(div().px_4().pt_2().text_sm().text_color(themed(MUTED)).child(self.selectable("settings-connect-error", error.clone(), cx)))
                     .child(
@@ -939,7 +939,7 @@ impl GpuTube {
                     .px_4()
                     .pb_2()
                     .text_xs()
-                    .text_color(if *ok { themed(MUTED) } else { themed(ACCENT) })
+                    .text_color(if *ok { themed(MUTED) } else { themed(ERROR) })
                     .child(self.selectable("settings-import-status", format!("{} {msg}", if *ok { "✓" } else { "✕" }), cx)),
             );
         }
@@ -1303,7 +1303,7 @@ impl GpuTube {
                 )
             })
             .when(self.settings.sponsorblock && player::sponsorblock_script().is_none(), |d| {
-                d.child(div().px_4().pt_1().text_xs().text_color(themed(ACCENT)).child(
+                d.child(div().px_4().pt_1().text_xs().text_color(themed(ERROR)).child(
                     self.selectable("settings-sponsorblock-missing", "SponsorBlock script not found: set GPUTUBE_SPONSORBLOCK to sponsorblock_minimal.lua.", cx),
                 ))
             })

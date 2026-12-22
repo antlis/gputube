@@ -15,6 +15,8 @@ impl GpuTube {
     ) {
         self.channel_menu = None;
         self.menu_queue = queue;
+        self.menu_history = false;
+        self.menu_playlist = None;
         // The left column's menu stays inside it; anywhere else it may cover the video.
         let left_only = !self.left_collapsed
             && !self.right_collapsed
@@ -60,6 +62,23 @@ impl GpuTube {
             });
         }
         self.sync_embed();
+        cx.notify();
+    }
+
+    /// Open the right-click video menu for a list row, retaining its History/playlist context.
+    pub(crate) fn open_row_video_menu(
+        &mut self,
+        video: Video,
+        queue: Arc<[Video]>,
+        pos: gpui::Point<Pixels>,
+        in_history: bool,
+        playlist: Option<Group>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_video_menu(video, Some(queue), pos, false, window, cx);
+        self.menu_history = in_history;
+        self.menu_playlist = playlist;
         cx.notify();
     }
 

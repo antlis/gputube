@@ -133,7 +133,7 @@ impl GpuTube {
             Picker::Chapters => (
                 "In this video",
                 match self.chapter_tab {
-                    ChapterTab::Chapters => self.render_chapters(self.chapter_list(), true, cx),
+                    ChapterTab::Chapters => self.render_chapters(self.chapter_list(), cx),
                     ChapterTab::Transcript => self.render_transcript(cx),
                 },
             ),
@@ -209,9 +209,9 @@ impl GpuTube {
             .child(
                 div()
                     .mx_4()
-                    .mb_2()
+                    .when(picker == Picker::Chapters, |d| d.mt_2())
                     .px_2()
-                    .py_1()
+                    .h(px(30.))
                     .rounded_md()
                     .bg(themed(HOVER))
                     .border_1()
@@ -221,7 +221,7 @@ impl GpuTube {
                     .items_center()
                     .gap_1()
                     .child(
-                        div().flex_1().min_w_0().truncate().map(|d| match (self.picker_filter.is_empty(), focused) {
+                        div().flex_1().min_w_0().h_full().flex().items_center().truncate().map(|d| match (self.picker_filter.is_empty(), focused) {
                             (_, true) => d.text_color(themed(TEXT)).child(self.caret_text("picker", &self.picker_filter, placeholder)),
                             (true, false) if transcript_tab => d.text_color(themed(MUTED)).child(placeholder),
                             (true, false) => d.text_color(themed(MUTED)).child("Click here, then type to filter"),
@@ -277,7 +277,7 @@ impl GpuTube {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(div().pb_1().text_xs().text_color(themed(ACCENT)).child(title.to_uppercase()))
+                .child(div().pb_1().text_xs().text_color(themed(ACCENT_TEXT)).child(title.to_uppercase()))
                 .children(chunk.iter().map(|(keys, what)| {
                     div()
                         .flex()

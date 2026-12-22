@@ -49,24 +49,50 @@ impl GpuTube {
             .collect();
             // Like and Dislike read as one segmented vote pill instead of two loose buttons.
             let mut votes = Vec::new();
-            if !self.local_data() {
-                if self.settings.like_button {
-                    let (icon, tip) = if s.liked { ("liked", "Remove like") } else { ("like", "Like") };
-                    votes.push(
-                        icon_button("like", icon, tip, ready)
-                            // Red while liked, so the state is obvious.
-                            .when(ready && s.liked, |d| d.bg(themed(ACCENT)))
-                            .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_like(cx))),
-                    );
-                }
-                if self.settings.dislike_button {
-                    let (icon, tip) = if s.disliked { ("disliked", "Remove dislike") } else { ("dislike", "Dislike") };
-                    votes.push(
-                        icon_button("dislike", icon, tip, ready)
-                            .when(ready && s.disliked, |d| d.bg(themed(ACCENT)))
-                            .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_dislike(cx))),
-                    );
-                }
+            let vote_button =
+                |id: &'static str, icon: &'static str, tooltip: &'static str, active: bool, left: bool, right: bool| {
+                    let color = if !ready {
+                        themed(MUTED)
+                    } else if active {
+                        themed(ON_ACCENT)
+                    } else {
+                        themed(TEXT)
+                    };
+                    div()
+                        .id(id)
+                        .flex_none()
+                        .size(px(30.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(left && right, |d| d.rounded_full())
+                        .when(left && !right, |d| d.rounded_l(px(15.)))
+                        .when(!left && right, |d| d.rounded_r(px(15.)))
+                        .when(!ready, |d| d.opacity(0.45))
+                        .when(ready && active, |d| d.bg(themed(ACCENT)))
+                        .when(ready, |d| {
+                            d.cursor_pointer()
+                                .hover(move |d| if active { d.opacity(0.85) } else { d.bg(themed(BORDER)) })
+                        })
+                        .child(svg().path(icons::path(icon)).size(px(16.)).text_color(color))
+                        .tooltip(tip(tooltip))
+                };
+            let show_like = !self.local_data() && self.settings.like_button;
+            let show_dislike = !self.local_data() && self.settings.dislike_button;
+            let vote_count = show_like as usize + show_dislike as usize;
+            if show_like {
+                let (icon, tip) = if s.liked { ("liked", "Remove like") } else { ("like", "Like") };
+                votes.push(
+                    vote_button("like", icon, tip, ready && s.liked, true, vote_count == 1)
+                        .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_like(cx))),
+                );
+            }
+            if show_dislike {
+                let (icon, tip) = if s.disliked { ("disliked", "Remove dislike") } else { ("dislike", "Dislike") };
+                votes.push(
+                    vote_button("dislike", icon, tip, ready && s.disliked, !show_like, true)
+                        .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_dislike(cx))),
+                );
             }
             div()
                 .flex()
@@ -83,7 +109,6 @@ impl GpuTube {
                             .flex()
                             .items_center()
                             .ml_2()
-                            .pl_1()
                             .mr_1()
                             .rounded_full()
                             .bg(themed(HOVER))
@@ -169,7 +194,7 @@ impl GpuTube {
                 d.child(div().id("inline-seek").relative().h(px(14.)).flex_none().py(px(5.)).cursor_pointer()
                     .child(canvas(move |b, _, _| track.set(b), |_, _, _, _| {}).absolute().inset_0())
                     .child(div().relative().size_full().bg(themed(BORDER))
-                        .child(div().h_full().w(relative((pos / dur).clamp(0., 1.) as f32)).bg(themed(ACCENT)))
+                        .child(div().h_full().w(relative((pos / dur).clamp(0., 1.) as f32)).bg(themed(ACCENT_TEXT)))
                         .children(chapters.iter().filter(|(t, _)| *t > 0. && *t < dur).map(|(t, _)| {
                             div().absolute().top_0().left(relative((*t / dur) as f32)).w(px(2.)).h_full().bg(themed(PANEL))
                         })))
@@ -206,8 +231,7 @@ impl GpuTube {
                             .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.seek_by(10., cx)),
                     )
                     .child(
-                        icon_button("pip", "pip", if self.pip { "Back into the app" } else { "Picture-in-picture" }, active || self.pip)
-                            .when(self.pip, |d| d.bg(themed(ACCENT)))
+                        toggle_icon_button("pip", "pip", if self.pip { "Back into the app" } else { "Picture-in-picture" }, active || self.pip, self.pip)
                             .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_pip(cx)),
                     )
                     .child(
@@ -281,10 +305,9 @@ impl GpuTube {
                             // Thin rule separating the title utilities from the account actions.
                             .when(self.account_buttons_shown(), |d| {
                                 let buttons = self.account_buttons_els(cx);
+                                let rule = || div().flex_none().w(px(1.)).h(px(18.)).mr_2().bg(themed(BORDER));
                                 d.when(!buttons.is_empty(), |d| {
-                                    d.child(div().flex_none().w(px(1.)).h(px(18.)).mx_1().bg(themed(BORDER)))
-                                        .children(buttons)
-                                        .child(div().flex_none().w(px(1.)).h(px(18.)).mx_1().bg(themed(BORDER)))
+                                    d.child(rule()).children(buttons).child(rule())
                                 })
                             })
                             .when(self.settings.download_button, |d| {
@@ -401,8 +424,7 @@ impl GpuTube {
         if set.subscribe_button && (!ready || if local { local_channel.is_some() || s.channel_id.is_some() } else { s.channel_id.is_some() }) {
             let (icon, tip) = if subscribed { ("subscribed", "Unsubscribe") } else { ("subscribe", "Subscribe") };
             out.push(
-                icon_button("subscribe", icon, tip, ready)
-                    .when(ready && !subscribed, |d| d.bg(themed(ACCENT)))
+                toggle_icon_button("subscribe", icon, tip, ready, ready && !subscribed)
                     .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_subscribe(cx))),
             );
         }

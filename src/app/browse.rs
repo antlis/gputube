@@ -848,7 +848,11 @@ impl GpuTube {
             Tab::Settings => return Some(Box::new(std::iter::empty())),
             Tab::Search => Box::new(self.search.items().iter()),
             Tab::Downloads => Box::new(self.library.iter().map(|s| &s.video).filter(|v| self.video_matches(v))),
-            Tab::History => return Some(Box::new(self.continuing().chain(self.history_videos()))),
+            Tab::History => return Some(if self.settings.continue_collapsed {
+                Box::new(self.history_videos())
+            } else {
+                Box::new(self.continuing().chain(self.history_videos()))
+            }),
             _ => {
                 let browser = self.browser_ref(tab);
                 if browser.open.is_some() {
@@ -880,7 +884,7 @@ impl GpuTube {
 
     pub(crate) fn left_item(&self, mut index: usize) -> Option<Item> {
         let queue: Arc<[Video]> = if self.tab == Tab::History {
-            let count = self.continuing().count();
+            let count = self.continue_rows();
             if index < count {
                 self.continuing().cloned().collect()
             } else {
@@ -908,6 +912,11 @@ impl GpuTube {
     /// The History tab shows its Shorts list (only while Shorts are on in Settings).
     pub(crate) fn history_shorts(&self) -> bool {
         self.settings.shorts && self.history_view == ChannelView::Shorts
+    }
+
+    /// Number of Continue watching rows currently shown (zero while collapsed).
+    pub(crate) fn continue_rows(&self) -> usize {
+        if self.settings.continue_collapsed { 0 } else { self.continuing().count() }
     }
 
     pub(crate) fn continuing(&self) -> impl Iterator<Item = &Video> {

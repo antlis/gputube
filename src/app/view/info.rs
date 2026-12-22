@@ -344,9 +344,9 @@ impl GpuTube {
             .into_any_element()
     }
 
-    /// Clickable chapters; the current one is highlighted and scrolled into view when it changes.
-    pub(crate) fn render_chapters(&mut self, chapters: Arc<[(f64, String)]>, picker: bool, cx: &mut Context<Self>) -> AnyElement {
-        let filter = if picker { self.picker_filter.trim() } else { "" };
+    /// Clickable chapters in the In this video picker; the current one is highlighted and scrolled into view when it changes.
+    pub(crate) fn render_chapters(&mut self, chapters: Arc<[(f64, String)]>, cx: &mut Context<Self>) -> AnyElement {
+        let filter = self.picker_filter.trim();
         let matches = chapter_matches(&chapters, filter);
         if matches.is_empty() {
             return self.status(if chapters.is_empty() { "No chapters." } else { "No matching chapters." });
@@ -434,7 +434,7 @@ impl GpuTube {
                                 if this.text_sel.as_ref().is_some_and(|sel| !sel.range().is_empty()) {
                                     return;
                                 }
-                                if picker { this.pick_chapter(start, cx); } else { this.seek_to(start, cx); }
+                                this.pick_chapter(start, cx);
                             })
                     })
                     .collect()
