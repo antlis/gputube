@@ -76,6 +76,38 @@ pub(crate) struct CinematicSaved {
     pub(crate) history_top: (usize, f32),
 }
 
+/// Settings subpage; search still looks across every page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsSection {
+    General,
+    Appearance,
+    Playback,
+    Controls,
+    Browsing,
+    Recommendations,
+    Downloads,
+    Notifications,
+    Shortcuts,
+    Account,
+    Advanced,
+}
+
+impl SettingsSection {
+    pub(crate) const ALL: [Self; 11] = [
+        Self::General, Self::Appearance, Self::Playback, Self::Controls, Self::Browsing,
+        Self::Recommendations, Self::Downloads, Self::Notifications, Self::Shortcuts,
+        Self::Account, Self::Advanced,
+    ];
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::General => "General", Self::Appearance => "Appearance", Self::Playback => "Playback",
+            Self::Controls => "Controls", Self::Browsing => "Browsing", Self::Recommendations => "Recommendations",
+            Self::Downloads => "Downloads", Self::Notifications => "Notifications", Self::Shortcuts => "Shortcuts",
+            Self::Account => "Account", Self::Advanced => "Advanced",
+        }
+    }
+}
+
 /// The last History removal, enough to put the exact entry and its neighbors back.
 pub(crate) struct HistoryUndo {
     pub(crate) id: String,
@@ -321,6 +353,7 @@ pub(crate) struct GpuTube {
     /// The keyboard shortcuts card (opened with ?).
     pub(crate) show_keys: bool,
     pub(crate) settings_filter: String,
+    pub(crate) settings_section: SettingsSection,
     pub(crate) settings_focus: FocusHandle,
     /// Focus of the settings text fields, in TEXT_FIELDS order.
     pub(crate) field_focus: [FocusHandle; TEXT_FIELDS.len()],
@@ -668,6 +701,7 @@ impl GpuTube {
             cycle_lower: false,
             hints: None,
             settings_filter: String::new(),
+            settings_section: SettingsSection::General,
             settings_focus: cx.focus_handle(),
             field_focus: std::array::from_fn(|_| cx.focus_handle()),
             generations: HashMap::new(),

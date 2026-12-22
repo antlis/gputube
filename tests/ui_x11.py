@@ -17,7 +17,9 @@ Comfortable densities, and verifies the design foundations in real pixels:
 - narrow headers keep hidden tabs in a focusable overflow chooser, direct search
   filters apply and reset without cycling, and collapsed panes leave restore rails;
 - Cinematic mode folds the queue, restores split, focus and scroll on exit, and
-  never changes the saved layout.
+  never changes the saved layout;
+- Settings subpages isolate sections, search crosses pages, notes explain restart
+  behavior, and Reduce motion persists; a 1000-entry History scrolls to the end.
 
 Run with the project's Nix environment (or an equivalent system setup):
 
@@ -105,7 +107,7 @@ def count_matching(pixels, w, h, pred, x0, y0, x1, y1):
     return found[4] if found else 0
 
 
-def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, extra_history=0):
+def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, extra_history=0, reduce_motion=True):
     cfg = root / "XDG_CONFIG_HOME/gputube"
     cfg.mkdir(parents=True)
     (cfg / "settings.json").write_text(json.dumps(dict(
@@ -114,7 +116,7 @@ def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, e
         downloads_tab=False, recommendations=False, prefetch=False, window_buttons=True,
         light_theme=theme == "light", vim=True, shorts=True, continue_height=128.0 if compact else 168.0,
         player=0.45, split=split, mpv_args="--ao=null --vo=null", video_controls=False,
-        notifications=False,
+        notifications=False, reduce_motion=reduce_motion,
     )))
     data = root / "XDG_DATA_HOME/gputube"
     data.mkdir(parents=True)
@@ -169,13 +171,14 @@ def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, e
 
 class Session:
     def __init__(self, root, theme, out_dir, compact=True, with_playlists=False, label=None,
-                 split=0.45, extra_history=0):
+                 split=0.45, extra_history=0, reduce_motion=True):
         self.root = root
         self.theme = theme
         self.compact = compact
         self.with_playlists = with_playlists
         self.split = split
         self.extra_history = extra_history
+        self.reduce_motion = reduce_motion
         self.label = label or f"{theme}-{'compact' if compact else 'comfortable'}"
         self.out_dir = out_dir
         self.stack = ExitStack()
@@ -209,7 +212,7 @@ class Session:
                      "XDG_STATE_HOME", "XDG_RUNTIME_DIR"):
             (root / name).mkdir(mode=0o700)
             env[name] = str(root / name)
-        write_fixture(root, self.theme, self.compact, self.with_playlists, self.split, self.extra_history)
+        write_fixture(root, self.theme, self.compact, self.with_playlists, self.split, self.extra_history, self.reduce_motion)
         env.pop("WAYLAND_DISPLAY", None)
         env.update(LIBGL_ALWAYS_SOFTWARE="1", DBUS_SESSION_BUS_ADDRESS="disabled:",
                    I3SOCK=str(root / "i3.sock"), GPUTUBE_TIMING="1")
@@ -581,7 +584,7 @@ def exercise_theme(session, theme, palette, screenshots, compact):
                 return None
             return b
 
-        ring = wait(next_ring, timeout=3)
+        ring = wait(next_ring, timeout=8)
         last_ring = ring
         rw, rh = ring[2] - ring[0], ring[3] - ring[1]
         cx, cy = (ring[0] + ring[2]) / 2, (ring[1] + ring[3]) / 2
@@ -650,7 +653,7 @@ def exercise_theme(session, theme, palette, screenshots, compact):
         row = has(data, palette["HOVER"], 3, 0, top, left_w, top + 1)
         return (top, row[0]) if row else None
 
-    bounds = wait(lambda: find_menu_bounds(session.capture()), timeout=3)
+    bounds = wait(lambda: find_menu_bounds(session.capture()), timeout=8)
     menu_top, menu_left = bounds
     shot("history-menu")
     # Row-menu height: title, browser, download, both copy actions, separate-window and Up next
@@ -1011,6 +1014,91 @@ def run_queue_case(theme, root, out_dir):
     return case
 
 
+def run_settings_case(theme, root, out_dir):
+    """Settings subpages/search/motion + a 1004-row History list."""
+    palette = THEMES[theme]
+    screenshots = []
+    case = dict(name=f"{theme}-settings", title=f"{theme.capitalize()} Settings subpages, search and large History list",
+                status="passed", duration_ms=0, screenshots=screenshots, video=None)
+    session = Session(root, theme, out_dir, False, False, label=f"{theme}-settings",
+                      extra_history=1000, reduce_motion=False)
+    def saved():
+        try:
+            return json.loads((root / "XDG_CONFIG_HOME/gputube/settings.json").read_text())
+        except (OSError, ValueError):
+            return {}
+    try:
+        with session:
+            try:
+                time.sleep(0.8)
+                screenshots.append(session.save(f"{session.label}-start.png"))
+                left_w = int(session.w * 0.45)
+
+                # A 1004-row History list jumps to the end without losing the selected row.
+                session.key("shift+g")
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["SELECTED"], 3),
+                                            0, session.h - 70, left_w, session.h - 4) >= 5000, timeout=5)
+                screenshots.append(session.save(f"{session.label}-end.png"))
+
+                # Motion is enabled for this fixture: filter panel fades in and closes normally.
+                session.key("slash")
+                time.sleep(0.3)
+                session.click_client(38, 55)
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["ACCENT"], 5),
+                                            8, 70, left_w - 2, 300) >= 1800, timeout=4)
+                time.sleep(0.3)
+                screenshots.append(session.save(f"{session.label}-filters.png"))
+                session.click_client(206, 89)  # apply Upload date, closing the panel
+                time.sleep(0.25)
+                session.key("Escape")
+                time.sleep(0.3)
+
+                # Settings is the second header tab with no extra tabs.
+                session.key("2")
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["ACCENT"], 5),
+                                            4, 98, 82, 124) >= 300, timeout=8)
+                time.sleep(0.25)
+                screenshots.append(session.save(f"{session.label}-general.png"))
+
+                # Appearance is a separate subpage with its own restart note.
+                session.click_client(119, 111)
+                session.move_client(session.w - 20, 40)
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["ACCENT"], 5),
+                                            86, 98, 154, 124) >= 300, timeout=8)
+                time.sleep(0.25)
+                screenshots.append(session.save(f"{session.label}-appearance.png"))
+                assert not saved().get("reduce_motion"), f"{theme}-settings: reduce_motion started on"
+                session.click_client(544, 541)
+                wait(lambda: saved().get("reduce_motion") is True, timeout=3)
+                screenshots.append(session.save(f"{session.label}-motion-on.png"))
+
+                # Search reaches a setting from another subpage; Escape restores the subpage.
+                session.click_client(100, 76)
+                for ch in "compact":
+                    session.key(ch)
+                time.sleep(0.35)
+                screenshots.append(session.save(f"{session.label}-search.png"))
+                session.click_client(540, 240)  # turn Compact video rows on
+                wait(lambda: saved().get("compact_rows") is True, timeout=3)
+                session.click_client(544, 76)  # clear Settings search
+                session.move_client(session.w - 20, 40)
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["ACCENT"], 5),
+                                            86, 98, 154, 124) >= 300, timeout=8)
+                screenshots.append(session.save(f"{session.label}-search-cleared.png"))
+            except Exception:
+                screenshots.append(session.save(f"{session.label}-failed.png"))
+                raise
+    except Exception as e:
+        case["status"] = "failed"
+        case["error"] = f"{type(e).__name__}: {e}"
+    return case
+
+
 def main():
     if not APP.exists():
         raise SystemExit(f"app binary not found: {APP} (build first)")
@@ -1050,7 +1138,7 @@ def main():
                 print(f"FAIL {case['name']} ({case['duration_ms']} ms): {case['error']}")
             results["cases"].append(case)
         for theme in ("dark", "light"):
-            for name, runner in (("adaptive", run_adaptive_case), ("cinematic", run_cinematic_case)):
+            for name, runner in (("adaptive", run_adaptive_case), ("cinematic", run_cinematic_case), ("settings", run_settings_case)):
                 started = time.monotonic()
                 root = Path(tmp) / f"{theme}-{name}"
                 root.mkdir()

@@ -56,7 +56,7 @@ Everything else below is unranked: ideas and open details, none of them urgent.
     else to the real browser. Links clicked inside the browser itself don't go through it (needs
     an extension or the browser's "open in external app"). In a NixOS setup it would live in the
     dotfiles next to the desktop entries.
-- **Subtitles: picker and more.** The CC toggle and the Settings → Subtitles section work. Still
+- **Subtitles: picker and more.** The CC toggle and the Settings → Playback → Subtitles section work. Still
   open:
   - subtitle style beyond size (position, background)
   - captions YouTube keeps refusing (HTTP 429) even after the retry: a way to get them anyway

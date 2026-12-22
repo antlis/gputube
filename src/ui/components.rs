@@ -25,6 +25,19 @@ pub(crate) enum Rows {
     Comments,
 }
 
+/// Short entrance fade for optional menus and confirmations; skipped when reduced motion is on.
+pub(crate) fn fade_in<E: Styled + IntoElement + 'static>(id: impl Into<ElementId>, reduce_motion: bool, el: E) -> AnyElement {
+    if reduce_motion {
+        return el.into_any_element();
+    }
+    el.with_animation(
+        id,
+        Animation::new(Duration::from_millis(170)).with_easing(gpui::ease_out_quint()),
+        |d, t| d.opacity(t),
+    )
+    .into_any_element()
+}
+
 /// Fade an element in and out, as a loading placeholder.
 pub(crate) fn pulse(id: impl Into<ElementId>, el: gpui::Div) -> AnyElement {
     el.with_animation(

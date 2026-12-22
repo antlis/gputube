@@ -20,6 +20,16 @@ fn header_tab_width(label: &str) -> f32 {
     (label.chars().count() as f32 * 7.4 + 24.).max(42.)
 }
 
+/// Pick the lower tab to show among `tabs`; empty lists still have Up next to land on.
+fn shown_lower(current: Lower, tabs: &[Lower]) -> Lower {
+    match current {
+        Lower::Comments | Lower::WatchLater | Lower::Recommended | Lower::Description if !tabs.contains(&current) => {
+            tabs.first().copied().unwrap_or(Lower::UpNext)
+        }
+        tab => tab,
+    }
+}
+
 impl GpuTube {
     /// Column split currently in effect (Cinematic keeps the user's saved split untouched).
     pub(crate) fn column_fraction(&self) -> f32 {
@@ -275,10 +285,7 @@ impl GpuTube {
 
     /// The lower pane tab shown now (see the lower pane in `render`).
     pub(crate) fn shown_lower(&self, tabs: &[Lower]) -> Lower {
-        match self.lower {
-            Lower::Comments | Lower::WatchLater | Lower::Recommended | Lower::Description if !tabs.contains(&self.lower) => tabs[0],
-            tab => tab,
-        }
+        shown_lower(self.lower, tabs)
     }
 
     /// `[` / `]`: go to the previous (-1) or next (1) tab, through the header tabs and then the
@@ -383,5 +390,17 @@ impl GpuTube {
         self.sync_embed();
         self.settings.save();
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shown_lower_handles_empty_and_missing_tabs() {
+        assert!(shown_lower(Lower::Recommended, &[]) == Lower::UpNext);
+        assert!(shown_lower(Lower::Description, &[Lower::UpNext]) == Lower::UpNext);
+        assert!(shown_lower(Lower::UpNext, &[Lower::Comments, Lower::UpNext]) == Lower::UpNext);
     }
 }

@@ -12,7 +12,7 @@ impl GpuTube {
                 .child(div().id("quit-backdrop").absolute().top_0().left_0().size_full().occlude().bg(gpui::black().opacity(0.5)))
                 .child(
                     div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(
-                        div()
+                        fade_in("quit-prompt-fade", self.settings.reduce_motion, div()
                             .id("quit-prompt")
                             .occlude()
                             .w(px(340.))
@@ -44,6 +44,7 @@ impl GpuTube {
                                         cx.notify();
                                     })),
                             ),
+                        ),
                     ),
                 ),
         )
@@ -81,7 +82,7 @@ impl GpuTube {
                 )
                 .child(
                     div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(
-                        div()
+                        fade_in("queue-prompt-fade", self.settings.reduce_motion, div()
                             .id("queue-prompt")
                             .track_focus(&self.queue_prompt_focus)
                             .on_key_down(cx.listener(Self::queue_prompt_key))
@@ -116,6 +117,7 @@ impl GpuTube {
                                             .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| this.cancel_queue_prompt(window, cx)),
                                     ),
                             ),
+                        ),
                     ),
                 ),
         )
@@ -154,8 +156,7 @@ impl GpuTube {
                             cx.notify();
                         })),
                 )
-                .child(
-                    div()
+                .child(fade_in("tab-overflow-fade", self.settings.reduce_motion, div()
                         .id("tab-overflow-menu")
                         .absolute()
                         .left(px(left))
@@ -184,14 +185,13 @@ impl GpuTube {
                                     this.select_tab(tab, cx);
                                     window.focus(&this.root_focus);
                                 })
-                        })),
-                ),
+                        })))),
         )
     }
 
     /// Notices, Undo and the current video's download status, in the bottom-right corner (under
     /// the controls they'd be covered by the lower pane when the player is short).
-    pub(crate) fn render_toasts(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(crate) fn render_toasts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let download = self.current.as_ref().and_then(|v| self.downloads.get(&v.id)).and_then(Download::visible_status);
         let lines: Vec<String> = self.notice.iter().cloned().chain(download).chain(self.sleep_status()).collect();
         let undo = self.history_undo.as_ref().map(|u| {
@@ -216,6 +216,10 @@ impl GpuTube {
                 )
                 .into_any_element()
         });
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        lines.hash(&mut hasher);
+        self.history_undo.as_ref().map(|u| (&u.id, &u.message)).hash(&mut hasher);
         let rows: Vec<AnyElement> = lines
             .into_iter()
             .map(|n| {
@@ -238,7 +242,7 @@ impl GpuTube {
             .chain(undo)
             .collect();
         (!rows.is_empty()).then(|| {
-            div()
+            let toast = div()
                 .absolute()
                 .bottom(px(if self.cinematic && !self.cinematic_queue_open { 52. } else { 16. }))
                 .right(px(16.))
@@ -246,7 +250,8 @@ impl GpuTube {
                 .flex_col()
                 .items_end()
                 .gap_2()
-                .children(rows)
+                .children(rows);
+            fade_in(("toast-fade", hasher.finish()), self.settings.reduce_motion, toast)
         })
     }
 

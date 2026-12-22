@@ -43,12 +43,12 @@ session bus the app runs as before.
 The **Cast** entries in a video's right-click menu (or **T**) send that video's page link and
 position to another device, and pause the local video when it is the one playing. The app knows no
 device itself: you tell it what to run. The entries show only when a target exists (one entry per
-target; **T** casts to the first, in name order), and Settings → Player buttons → Cast hides them.
+target; **T** casts to the first, in name order), and Settings → Controls → Cast hides them.
 
 **A Chromecast or Google TV** (the common case) works through [`catt`](https://github.com/skorokithakis/catt)
 ("Cast All The Things"), a small command-line tool; no account or token is needed. Install it
 (`pipx install catt`, or `nix run nixpkgs#catt`), find your device with `catt scan`, and put the
-command in **Settings → Cast command**, with `{url}` standing for the video:
+command in **Settings → Controls**, with `{url}` standing for the video:
 
 ```
 catt -d "Living Room" cast {url} -t {start}
@@ -82,7 +82,7 @@ url = "http://tv-box:8085"
 token = "YOUR-TOKEN"
 ```
 
-The Settings field and `config.toml` combine like this: when **Settings → Cast command** is
+The Settings field and `config.toml` combine like this: when **Settings → Controls** is
 filled it wins, and the app has one target, named "device", ignoring the `[cast.*]` tables until
 the field is emptied. A `url` target needs `config.toml`, because the field only holds a command.
 

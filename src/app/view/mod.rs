@@ -167,7 +167,7 @@ impl Render for GpuTube {
                 .into_iter()
                 .map(|(id, value)| filter_choice(id, value.label(), f.kind == value, &reg, cx, move |f| f.kind = value))
                 .collect();
-                div()
+                let panel = div()
                     .id("search-filters-panel")
                     .mx_2()
                     .mb_2()
@@ -182,7 +182,8 @@ impl Render for GpuTube {
                     .child(group("Sort", sort_options))
                     .child(group("Uploaded", uploaded_options))
                     .child(group("Length", length_options))
-                    .child(group("Type", kind_options))
+                    .child(group("Type", kind_options));
+                fade_in("search-filters-fade", self.settings.reduce_motion, panel)
             });
             div()
                 .flex()

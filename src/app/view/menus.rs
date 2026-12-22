@@ -65,8 +65,7 @@ impl GpuTube {
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.playlist_menu = None; cx.notify(); }))
                         .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| { this.playlist_menu = None; cx.notify(); })),
                 )
-                .child(
-                    div()
+                .child(fade_in("playlist-menu-fade", self.settings.reduce_motion, div()
                         .id("playlist-menu")
                         .absolute()
                         .left(px(left))
@@ -116,8 +115,7 @@ impl GpuTube {
                                         .child(if confirming { "Click again to delete" } else { "Delete" })
                                         .on_click(cx.listener(move |this, _, _, cx| this.delete_playlist(delete.clone(), cx))),
                                 )
-                        }),
-                ),
+                        }))),
         )
     }
 
@@ -863,7 +861,7 @@ impl GpuTube {
         .top_0()
         .left_0()
         .size_full();
-        let panel = div()
+        let panel = fade_in("video-menu-fade", self.settings.reduce_motion, div()
             .id("video-menu")
             .relative()
             .w(px(MENU_W))
@@ -888,7 +886,7 @@ impl GpuTube {
                     .child(body)
                     .scrollbar(self.settings.scrollbars),
             )
-            .child(hole);
+            .child(hole));
         let placed = if self.player_menu {
             gpui::anchored()
                 .position(anchor_pos)

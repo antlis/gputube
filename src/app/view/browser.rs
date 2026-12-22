@@ -406,9 +406,11 @@ impl GpuTube {
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
         let playing = self.current.as_ref().is_some_and(|c| c.id == video.id);
-        let resume = self.history.position(&video.id);
+        // One scan of history per visible row instead of separate position, finished and date lookups.
+        let (resume, finished, watched_at) = self.history.items.iter().find(|w| w.video.id == video.id)
+            .map_or((0.0, false, 0), |w| (if w.video.live { 0.0 } else { w.position }, w.finished, w.watched_at));
         let progress = match (resume, video.duration) {
-            _ if self.history.is_finished(&video.id) => Some(1.),
+            _ if finished => Some(1.),
             (p, Some(d)) if p > 0. && d > 0. => Some((p / d).min(1.) as f32),
             _ => None,
         };
@@ -453,7 +455,7 @@ impl GpuTube {
         // History entries carry an actual watched date; show it on the posted row.
         let watched_day = video.watched.as_deref().filter(|_| in_history).map(crate::backend::account::watched_day);
         let local_watched = (in_history && self.history_local())
-            .then(|| self.history.items.iter().find(|w| w.video.id == video.id).map_or(0, |w| w.watched_at))
+            .then_some(watched_at)
             .filter(|t| *t > 0)
             .map(crate::backend::account::watched_at_label);
         let posted = self.posted.get(&video.id).cloned();

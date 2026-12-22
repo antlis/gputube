@@ -21,6 +21,7 @@ pub(crate) const TOGGLES: &[Toggle] = &[
     #[cfg(not(windows))]
     ("Window buttons", "Minimize, maximize and close, top right", |s| &mut s.window_buttons),
     ("Light theme", "Light colors instead of dark", |s| &mut s.light_theme),
+    ("Reduce motion", "Skip optional menu, panel and toast fades; selection, seeking and playback stay immediate", |s| &mut s.reduce_motion),
 ];
 
 pub(crate) const PLAYER_TOGGLES: [Toggle; 8] = [
