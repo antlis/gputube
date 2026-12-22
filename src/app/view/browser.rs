@@ -399,11 +399,9 @@ impl GpuTube {
                 .flex_none()
                 .p(px(6.))
                 .rounded_md()
-                .invisible()
-                .group_hover("video-row", |s| s.visible())
                 .hover(|d| d.bg(themed(BORDER)))
                 .child(svg().path(icons::path(icon)).size(px(14.)).text_color(themed(TEXT)))
-                .tooltip(tip(tooltip))
+                .tooltip(tip_above(tooltip))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     if in_up_next { this.dequeue(&v.id, cx) } else { this.enqueue(v.clone(), cx) }
@@ -417,11 +415,9 @@ impl GpuTube {
                 .flex_none()
                 .p(px(6.))
                 .rounded_md()
-                .invisible()
-                .group_hover("video-row", |s| s.visible())
                 .hover(|d| d.bg(themed(BORDER)))
                 .child(svg().path(icons::path("watch-later")).size(px(14.)).text_color(themed(TEXT)))
-                .tooltip(tip_left("Add to Watch later"))
+                .tooltip(tip_above("Add to Watch later"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.add_to_watch_later(v.clone(), cx);
@@ -435,11 +431,9 @@ impl GpuTube {
                 .flex_none()
                 .p(px(6.))
                 .rounded_md()
-                .invisible()
-                .group_hover("video-row", |s| s.visible())
                 .hover(|d| d.bg(themed(BORDER)))
                 .child(svg().path(icons::path("trash")).size(px(14.)).text_color(themed(TEXT)))
-                .tooltip(tip_left(if g.id == "LL" { "Unlike (remove from Liked videos)".to_string() } else { format!("Remove from {}", g.title) }))
+                .tooltip(tip_above(if g.id == "LL" { "Unlike (remove from Liked videos)".to_string() } else { format!("Remove from {}", g.title) }))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.remove_from_playlist(g.clone(), v.clone(), cx);
@@ -453,11 +447,9 @@ impl GpuTube {
                 .flex_none()
                 .p(px(6.))
                 .rounded_md()
-                .invisible()
-                .group_hover("video-row", |s| s.visible())
                 .hover(|d| d.bg(themed(BORDER)))
                 .child(svg().path(icons::path("trash")).size(px(14.)).text_color(themed(TEXT)))
-                .tooltip(tip_left("Remove from history"))
+                .tooltip(tip_above("Remove from history"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.forget_video(&id, cx);
@@ -556,10 +548,21 @@ impl GpuTube {
                     .child(div().text_size(px(TEXT_META)).text_color(themed(MUTED)).truncate().child(meta))
                     .when(!dates.is_empty(), |d| d.child(div().text_size(px(TEXT_META)).text_color(themed(MUTED)).truncate().child(dates))),
             )
-            .children(remove)
-            .children(forget)
-            .children(later)
-            .child(action)
+            // Fixed-width trailing rail: revealed on row hover, never reflows the title.
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(104.))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .opacity(0.)
+                    .group_hover("video-row", |s| s.opacity(1.))
+                    .children(remove)
+                    .children(forget)
+                    .children(later)
+                    .child(action),
+            )
             .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.play(video.clone(), Some(queue.clone()), cx))
     }
 
