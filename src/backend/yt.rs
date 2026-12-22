@@ -285,6 +285,7 @@ struct Thumb {
 
 #[derive(Deserialize)]
 struct Entry {
+    playlist_index: Option<usize>,
     #[serde(default)]
     id: Option<String>,
     #[serde(default)]
@@ -777,6 +778,34 @@ pub fn anonymous(cfg: &Config, on: &mut dyn FnMut(Video)) -> Result<(), String> 
         "coding tutorial",
         "art timelapse",
     ];
+    topic_feed(cfg, TOPICS.to_vec(), None, on)
+}
+
+pub fn parse_topics(input: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    input.split(',').map(str::trim)
+        .filter(|t| !t.is_empty() && seen.insert(t.to_lowercase()))
+        .map(str::to_owned).collect()
+}
+
+pub fn topic_recommendations(cfg: &Config, topics: Vec<String>, mix: bool, on: &mut dyn FnMut(Video)) -> Result<(), String> {
+    topic_feed(cfg, topics.iter().map(String::as_str).collect(), Some(mix), on)
+}
+
+fn ranked_topics(mut rows: Vec<(usize, Video)>, mix: bool) -> Vec<Video> {
+    // yt-dlp numbers results separately for each search. Stable sorting gives
+    // each topic a turn at every rank, even when some searches return fewer rows.
+    if mix {
+        rows.sort_by_key(|(rank, _)| *rank);
+    }
+    let mut seen = std::collections::HashSet::new();
+    rows.into_iter().map(|(_, v)| v).filter(|v| seen.insert(v.id.clone())).collect()
+}
+
+fn topic_feed(cfg: &Config, mut pool: Vec<&str>, mix: Option<bool>, on: &mut dyn FnMut(Video)) -> Result<(), String> {
+    if pool.is_empty() {
+        return Ok(());
+    }
     // No rand dependency: a xorshift seeded from the process's (randomized) hash state.
     let mut state = {
         use std::collections::hash_map::RandomState;
@@ -792,25 +821,27 @@ pub fn anonymous(cfg: &Config, on: &mut dyn FnMut(Video)) -> Result<(), String> 
         state
     };
     // Five distinct topics, picked by partial Fisher-Yates.
-    let mut pool: Vec<&str> = TOPICS.to_vec();
-    for i in 0..5 {
+    let count = pool.len().min(5);
+    for i in 0..count {
         let j = i + (next() as usize % (pool.len() - i));
         pool.swap(i, j);
     }
-    let targets: Vec<String> = pool[..5].iter().map(|t| format!("ytsearch15:{t}")).collect();
-    let mut found: Vec<Video> = Vec::new();
+    let targets: Vec<String> = pool[..count].iter().map(|t| format!("ytsearch15:{t}")).collect();
+    let mut rows = Vec::new();
     stream(cfg, &targets, 20, |e| {
+        let rank = e.playlist_index.unwrap_or(usize::MAX);
         if let Some(v) = to_video(e) {
-            if !found.iter().any(|w| w.id == v.id) {
-                found.push(v);
-            }
+            rows.push((rank, v));
         }
     })?;
-    // Interleave the topics: collect first, so the rows aren't one topic's block at a time.
-    for i in (1..found.len()).rev() {
-        found.swap(i, (next() as usize) % (i + 1));
+    let mut found = ranked_topics(rows, mix.unwrap_or(false));
+    if mix.is_none() {
+        // Keep the anonymous home fully shuffled.
+        for i in (1..found.len()).rev() {
+            found.swap(i, (next() as usize) % (i + 1));
+        }
     }
-    found.into_iter().for_each(&mut *on);
+    found.into_iter().for_each(on);
     Ok(())
 }
 
@@ -1360,6 +1391,21 @@ mod tests {
             watched: None,
             live: false,
         }
+    }
+
+    #[test]
+    fn topics_trim_and_deduplicate_without_losing_spelling() {
+        assert_eq!(parse_topics(" Rust, ,rust, Game development, "), ["Rust", "Game development"]);
+        assert!(parse_topics(" , , ").is_empty());
+    }
+
+    #[test]
+    fn topic_order_and_duplicates() {
+        let rows = [(1, "a"), (2, "b"), (3, "c"), (1, "d"), (2, "c")]
+            .map(|(rank, id)| (rank, Video { id: id.into(), ..video(false, 60.) }));
+        let ids = |mix| ranked_topics(rows.to_vec(), mix).into_iter().map(|v| v.id).collect::<Vec<_>>();
+        assert_eq!(ids(true), ["a", "d", "b", "c"]);
+        assert_eq!(ids(false), ["a", "b", "c", "d"]);
     }
 
     #[test]

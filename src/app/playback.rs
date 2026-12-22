@@ -206,7 +206,7 @@ impl GpuTube {
             self.start(video, false);
             self.mark_watched(&id, cx);
         }
-        if !self.cfg.has_auth() && channel_changed {
+        if !self.cfg.has_auth() && channel_changed && !self.settings.custom_recs {
             self.load_recs(cx);
         }
         // What Next would play, so it starts at once.

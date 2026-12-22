@@ -76,6 +76,7 @@ pub(crate) struct GpuTube {
     pub(crate) yt_history_asked: Option<Instant>,
     pub(crate) playlists: Browser,
     pub(crate) recs: Load<Video>,
+    pub(crate) topics_changed: bool,
     /// Watch later, for its tab under the player; fetched when the tab is first shown.
     pub(crate) watch_later: Load<Video>,
     /// Description of the video `description_for` (one item); fetched when its tab is first shown.
@@ -486,6 +487,7 @@ impl GpuTube {
             yt_history_asked: None,
             playlists: Browser::new(),
             recs: Load::Idle,
+            topics_changed: false,
             watch_later: Load::Idle,
             description: Load::Idle,
             description_for: None,
@@ -670,6 +672,13 @@ impl GpuTube {
             .ok();
         })
         .detach();
+        // Apply topic edits together when the field loses focus (including Enter).
+        let topics = TEXT_FIELDS.iter().position(|t| t.0 == "Topics").unwrap();
+        cx.on_blur(&app.field_focus[topics], window, |this, _, cx| {
+            if this.topics_changed {
+                this.reset_recs(cx);
+            }
+        }).detach();
         // Cached lists, so the sidebar counts show before a tab has been opened (opening one
         // refreshes them).
         if app.local_data() {

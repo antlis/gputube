@@ -1216,14 +1216,24 @@ impl GpuTube {
     }
 
     pub(crate) fn render_recs(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if !self.cfg.has_auth() && self.recs.items().is_empty() {
+        if !self.settings.custom_recs && !self.cfg.has_auth() && self.recs.items().is_empty() {
             return self.render_anon("recs", cx);
+        }
+        if self.settings.custom_recs && self.settings.rec_topics.trim_matches(|c: char| c == ',' || c.is_whitespace()).is_empty() {
+            return self.status("Add topics in Settings → Recommendations.");
         }
         if let Some(p) = self.placeholder(&self.recs, "No recommendations.", Rows::Videos) {
             return p;
         }
         let current = self.current.as_ref().map(|c| c.id.clone());
-        let v: Vec<Video> = self.recs.items().iter().filter(|r| Some(&r.id) != current.as_ref()).cloned().collect();
+        let watched = (self.settings.custom_recs && self.settings.hide_watched_recs).then(|| self.watched_ids());
+        let v: Vec<Video> = self.recs.items().iter()
+            .filter(|r| Some(&r.id) != current.as_ref())
+            .filter(|r| !watched.as_ref().is_some_and(|ids| ids.contains(r.id.as_str())))
+            .cloned().collect();
+        if v.is_empty() && watched.is_some() {
+            return self.status("No unwatched recommendations.");
+        }
         self.video_list("recs", &v, None, cx)
     }
 }

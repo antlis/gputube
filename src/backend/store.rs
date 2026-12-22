@@ -510,6 +510,10 @@ pub struct Settings {
     pub tab_counts: bool,
     pub scrollbars: ScrollbarMode,
     pub recommendations: bool,
+    pub custom_recs: bool,
+    pub rec_topics: String,
+    pub mix_topics: bool,
+    pub hide_watched_recs: bool,
     /// Chapters tab under the player, for videos that have chapters.
     pub chapters: bool,
     /// Description tab under the player; the description is fetched when the tab is opened.
@@ -627,6 +631,10 @@ impl Default for Settings {
             tab_counts: true,
             scrollbars: ScrollbarMode::default(),
             recommendations: true,
+            custom_recs: false,
+            rec_topics: String::new(),
+            mix_topics: true,
+            hide_watched_recs: false,
             chapters: true,
             description: true,
             transcript: true,
@@ -771,6 +779,18 @@ pub struct ChannelFlags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recommendation_defaults_preserve_existing_preferences() {
+        let mut settings: Settings = serde_json::from_str(r#"{"recommendations":false}"#).unwrap();
+        assert!(!settings.recommendations && !settings.custom_recs);
+        assert!(settings.mix_topics && !settings.hide_watched_recs);
+        settings.rec_topics = "Rust, cooking".into();
+        let saved = serde_json::to_string(&settings).unwrap();
+        let loaded: Settings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(loaded.rec_topics, settings.rec_topics);
+        assert!(Settings::default().recommendations);
+    }
 
     #[test]
     fn the_row_height_matches_the_ui() {
