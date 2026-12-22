@@ -2,16 +2,16 @@ name: UI e2e
 
 # Runs the native UI e2e suite on pull requests, captures per-theme/density
 # screenshots and mp4 recordings, uploads them as artifacts and posts a sticky PR
-# comment with the results and inline screenshots. Fork PRs run the tests and
-# upload artifacts, but cannot receive write comments with the read-only token.
+# comment with the results and inline screenshots. The test job runs PR code
+# with a read-only token; publishing runs only trusted base-branch code against
+# the downloaded artifact.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: ui-e2e-${{ github.event.pull_request.number || github.ref }}
@@ -21,8 +21,12 @@ jobs:
   ui-e2e:
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: System dependencies
         run: |
@@ -44,6 +48,9 @@ jobs:
       - name: Build app
         run: cargo build --locked --bin gputube
 
+      - name: Test UI e2e publisher
+        run: python3 -m unittest -q tests/test_post_ui_e2e_comment.py
+
       - name: Run UI e2e
         env:
           E2E_MEDIA: "on"
@@ -60,8 +67,40 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  publish:
+    needs: ui-e2e
+    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+
+      - name: Check publisher script
+        id: publisher
+        run: |
+          if [[ -f scripts/post_ui_e2e_comment.py ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Base branch has no UI e2e publisher yet; skipping PR comment."
+          fi
+
+      - name: Download UI e2e media and results
+        if: steps.publisher.outputs.available == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: ui-e2e-media
+          path: e2e-artifacts/ui
+
       - name: Post PR comment
-        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        if: steps.publisher.outputs.available == 'true'
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

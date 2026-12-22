@@ -83,7 +83,23 @@ def upload_media(repo, pr, run_id, run_attempt, files):
     return {path.name: raw_base + urllib.parse.quote(path.name) for path in files}, branch
 
 
+def contained_file(out_dir, name):
+    """Return a regular file directly inside out_dir, or None for escapes/symlinks."""
+    if not isinstance(name, str) or not name or name in (".", ".."):
+        return None
+    if "/" in name or "\\" in name or "\0" in name:
+        return None
+    candidate = out_dir / name
+    if candidate.is_symlink() or not candidate.is_file():
+        return None
+    path = candidate.resolve()
+    return path if path.parent == out_dir else None
+
+
 def read_results(path):
+    if path.is_symlink():
+        print("[ui-e2e] results path is a symlink; ignoring")
+        return None
     try:
         return json.loads(path.read_text())
     except (OSError, ValueError) as e:
@@ -180,8 +196,9 @@ def main():
         print(f"[ui-e2e] fork PR from {head_repo}; skipping write comment")
         return 0
     out_dir = Path(env("E2E_OUT_DIR", "e2e-artifacts/ui")).resolve()
-    results_path = Path(env("E2E_RESULTS", str(out_dir / "results.json")))
-    results = read_results(results_path)
+    results_candidate = Path(env("E2E_RESULTS", str(out_dir / "results.json")))
+    results_path = results_candidate.resolve()
+    results = read_results(results_path) if results_path.parent == out_dir and not results_candidate.is_symlink() else None
     run_id = env("GITHUB_RUN_ID", "local")
     run_attempt = env("GITHUB_RUN_ATTEMPT", "1")
     run_url = f"{env('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{run_id}"
@@ -189,8 +206,8 @@ def main():
     if out_dir.exists():
         for case in (results or {}).get("cases", []):
             for name in (case.get("screenshots") or []) + ([case["video"]] if case.get("video") else []):
-                path = out_dir / name
-                if path.is_file() and path not in media:
+                path = contained_file(out_dir, name)
+                if path is not None and path not in media:
                     media.append(path)
     media_urls = {}
     failures_note = ""
