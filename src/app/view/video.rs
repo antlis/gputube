@@ -49,11 +49,6 @@ impl GpuTube {
             (false, _) if resume > 0. => ("play", format!("Resume at {}", fmt_duration(resume))),
             (false, _) => ("play", "Play".to_string()),
         };
-        let time = if self.loading {
-            "Loading…".to_string()
-        } else {
-            format!("{} / {}", fmt_duration(pos), fmt_duration(dur))
-        };
         let replay = video.clone();
         let vote_totals = self
             .votes
@@ -73,17 +68,17 @@ impl GpuTube {
             .into_iter()
             .flatten()
             .collect();
-            // A live stream's position and length mean little: the badge says it.
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_y_1()
-                .text_size(px(TEXT_META))
-                .text_color(themed(MUTED))
-                .when(video.live, |d| d.child(div().mr_2().child(live_badge(true))))
-                .child(parts.join("  ·  "))
-                .child(div().ml_auto().pl_2().flex_none().child(if video.live { String::new() } else { time }))
+            (video.live || !parts.is_empty()).then(|| {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_y_1()
+                    .text_size(px(TEXT_META))
+                    .text_color(themed(MUTED))
+                    .when(video.live, |d| d.child(div().mr_2().child(live_badge(true))))
+                    .when(!parts.is_empty(), |d| d.child(parts.join("  ·  ")))
+            })
         };
 
         div()
@@ -111,7 +106,7 @@ impl GpuTube {
                     )
                     .when_some(original, |d, o| d.child(div().text_xs().text_color(themed(MUTED)).truncate().child(format!("Original title: {o}"))))
             })
-            .child(info)
+            .when_some(info, |d, info| d.child(info))
             .child({
                 let name = video.channel.clone().unwrap_or_default();
                 let local_subs = if self.local_data() {
@@ -142,11 +137,13 @@ impl GpuTube {
                             .items_center()
                             .gap_2()
                             .min_w_0()
-                            .p_1()
+                            .py_1()
+                            .pl_1()
+                            .pr_2()
                             .rounded_md()
                             .cursor_pointer()
                             .hover(|d| d.bg(themed(HOVER)))
-                            .tooltip(tip("Show this channel's videos"))
+                            .tooltip(tip(format!("{name}\nShow this channel's videos")))
                             .child(avatar)
                             .child(
                                 div()
@@ -171,14 +168,53 @@ impl GpuTube {
                 };
                 let subscribe = self.subscribe_pill(cx);
                 let votes = self.vote_pill(cx);
+                let library = self.account_buttons_els(cx);
+                let tools = self.player_tools_els(has_chapters, cx);
+                let has_library = !library.is_empty();
+                let has_tools = !tools.is_empty();
+                let has_toolbar = votes.is_some() || has_library || has_tools;
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_3()
                     .min_w_0()
-                    .child(channel)
-                    .when_some(subscribe, |d, s| d.child(s))
-                    .when_some(votes, |d, v| d.child(div().ml_auto().flex_none().child(v)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .min_w(px(220.))
+                            .flex_1()
+                            .child(channel)
+                            .when_some(subscribe, |d, s| d.child(s)),
+                    )
+                    .when(has_toolbar, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .flex_none()
+                                .gap_1()
+                                .when_some(votes, |d, v| d.child(div().mr_1().child(v)))
+                                .when(has_library, |d| {
+                                    d.child(div().flex().items_center().gap_1().children(library))
+                                })
+                                .when(has_tools, |d| {
+                                    d.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .when(has_library, |d| {
+                                                d.child(div().flex_none().w(px(1.)).h(px(18.)).mx_1().bg(themed(BORDER)))
+                                            })
+                                            .children(tools),
+                                    )
+                                }),
+                        )
+                    })
             })
             .when(!self.hover_controls() && active && dur > 0., |d| {
                 let bounds = Rc::new(std::cell::Cell::new(GBounds::<GPixels>::default()));
@@ -253,92 +289,6 @@ impl GpuTube {
                     )
                     .when(self.settings.volume_control, |d| d.child(self.volume_bar(cx)))
             ))
-            // Explicit action groups: library actions keep labels; utilities stay quiet.
-            // Each group wraps as a unit so a narrow player column never strands one icon.
-            .child({
-                let rule = || div().flex_none().w(px(1.)).h(px(18.)).mx_1().bg(themed(BORDER));
-                let library: Vec<AnyElement> = self.account_buttons_els(cx).into_iter().map(IntoElement::into_any_element).collect();
-                let mut tools: Vec<AnyElement> = Vec::new();
-                let ready = self.casting.is_none() && self.state.is_some();
-                tools.push(
-                    icon_button("video-refresh", "refresh", "Reload the video at the same position", ready)
-                        .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.refresh_video(cx)))
-                        .into_any_element(),
-                );
-                if !self.hover_controls()
-                    || self.settings.audio_only
-                    || self.picked_quality() == Some(0)
-                    || self.pip
-                    || self.casting.is_some()
-                {
-                    tools.push(
-                        icon_button("player-settings", "settings", "Player settings", true)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
-                                    this.open_player_menu_at(ev.position, window, cx);
-                                }),
-                            )
-                            .into_any_element(),
-                    );
-                }
-                if self.settings.history_buttons {
-                    let (back, next) = self.nav_targets();
-                    let idle = self.casting.is_none();
-                    let (can_back, can_next) = (idle && back.is_some(), idle && next.is_some());
-                    let title = |i: Option<usize>| i.and_then(|i| self.nav.get(i)).map(|v| v.title.clone());
-                    tools.push(
-                        icon_button("nav-back", "arrow-left", format!("Back: {} (Alt+←)", title(back).unwrap_or_else(|| "nothing earlier".into())), can_back)
-                            .when(can_back, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.nav_go(false, cx)))
-                            .into_any_element(),
-                    );
-                    tools.push(
-                        icon_button("nav-forward", "arrow-right", format!("Forward: {} (Alt+→)", title(next).unwrap_or_else(|| "nothing later".into())), can_next)
-                            .when(can_next, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.nav_go(true, cx)))
-                            .into_any_element(),
-                    );
-                }
-                if self.cc_under_player() {
-                    let on = self.state.as_ref().is_some_and(|s| s.sub_on);
-                    let key = if self.settings.vim { "v" } else { "V" };
-                    let tip_text = format!("Subtitles {} ({key})", if on { "on" } else { "off" });
-                    tools.push(
-                        icon_button("subtitles", if on { "cc" } else { "cc-off" }, tip_text, true)
-                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_subtitles(cx))
-                            .into_any_element(),
-                    );
-                }
-                if (!self.hover_controls() || self.pip)
-                    && self.casting.is_none()
-                    && (self.settings.chapters || self.settings.transcript)
-                {
-                    let ready = has_chapters || self.transcript_on();
-                    let tip = if ready { "In this video" }
-                        else if self.loading { "Loading video…" }
-                        else { "No chapters available" };
-                    tools.push(
-                        icon_button("chapters-button", "chapters", tip, ready)
-                            .flex_none()
-                            .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
-                                this.open_picker(Picker::Chapters, window, cx);
-                            }))
-                            .into_any_element(),
-                    );
-                }
-                let has_library = !library.is_empty();
-                let has_tools = !tools.is_empty();
-                div()
-                    .flex()
-                    .flex_none()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_y_1()
-                    .when(has_library, |d| {
-                        d.child(div().flex().flex_wrap().items_center().gap_y_1().children(library))
-                    })
-                    .when(has_library && has_tools, |d| d.child(rule()))
-                    .child(div().flex().flex_wrap().items_center().gap_y_1().children(tools))
-            })
     }
 
     /// Mute button and a ten-step volume bar (click a step to set the volume).
@@ -369,55 +319,115 @@ impl GpuTube {
             })))
     }
 
-    /// Subscribe / Save / Watch later labeled actions, as enabled in settings. Greyed until the state is known.
+    /// Quiet icon actions for Save and Watch later, matching the other player toolbar controls.
     pub(crate) fn account_buttons_els(&mut self, cx: &mut Context<Self>) -> Vec<Stateful<gpui::Div>> {
         let local = self.local_data();
         let save_ready = local || self.current_status().is_some();
         let set = &self.settings;
-        let action = |id: &'static str, icon: &'static str, label: &'static str, tooltip_text: String, enabled: bool, active: bool| {
-            let color = if !enabled {
-                themed(MUTED)
-            } else if active {
-                themed(ON_ACCENT)
-            } else {
-                themed(TEXT)
-            };
-            div()
-                .id(id)
-                .flex_none()
-                .mr_1()
-                .h(px(30.))
-                .px(px(8.))
-                .flex()
-                .items_center()
-                .gap_1()
-                .rounded_md()
-                .when(enabled && active, |d| d.bg(themed(ACCENT)))
-                .when(enabled && !active, |d| d.bg(themed(HOVER)))
-                .when(!enabled, |d| d.opacity(0.45))
-                .when(enabled, |d| d.cursor_pointer().hover(|d| d.opacity(0.85)))
-                .child(svg().path(icons::path(icon)).size(px(14.)).text_color(color))
-                .child(div().text_xs().text_color(color).child(label))
-                .tooltip(tip(tooltip_text))
-        };
         let mut out = Vec::new();
         if set.save_button {
             out.push(
-                action("save", "save", "Save", "Save to playlist".to_string(), save_ready, false).when(save_ready, |d| {
-                    d.on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
-                        if this.picker == Some(Picker::Playlists) { this.close_picker(window, cx) } else { this.open_save(window, cx) }
-                    })
-                }),
+                icon_button("save", "save", "Save to playlist", save_ready)
+                    .mr_0()
+                    .flex_none()
+                    .when(!save_ready, |d| d.opacity(0.45))
+                    .when(save_ready, |d| {
+                        d.on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
+                            if this.picker == Some(Picker::Playlists) { this.close_picker(window, cx) } else { this.open_save(window, cx) }
+                        })
+                    }),
             );
         }
         if set.watch_later_button {
             out.push(
-                action("watch-later", "watch-later", "Watch later", "Watch later (W)".to_string(), save_ready, false).when(save_ready, |d| {
-                    d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.watch_later(cx))
-                }),
+                icon_button("watch-later", "watch-later", "Watch later (W)", save_ready)
+                    .mr_0()
+                    .flex_none()
+                    .when(!save_ready, |d| d.opacity(0.45))
+                    .when(save_ready, |d| {
+                        d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.watch_later(cx))
+                    }),
             );
         }
         out
+    }
+
+    /// Refresh, player menu, history prev/next, subtitles and chapters in the player toolbar.
+    pub(crate) fn player_tools_els(&mut self, has_chapters: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut tools: Vec<AnyElement> = Vec::new();
+        let ready = self.casting.is_none() && self.state.is_some();
+        tools.push(
+            icon_button("video-refresh", "refresh", "Reload the video at the same position", ready)
+                .mr_0()
+                .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.refresh_video(cx)))
+                .into_any_element(),
+        );
+        if !self.hover_controls()
+            || self.settings.audio_only
+            || self.picked_quality() == Some(0)
+            || self.pip
+            || self.casting.is_some()
+        {
+            tools.push(
+                icon_button("player-settings", "settings", "Player settings", true)
+                    .mr_0()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
+                            this.open_player_menu_at(ev.position, window, cx);
+                        }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if self.settings.history_buttons {
+            let (back, next) = self.nav_targets();
+            let idle = self.casting.is_none();
+            let (can_back, can_next) = (idle && back.is_some(), idle && next.is_some());
+            let title = |i: Option<usize>| i.and_then(|i| self.nav.get(i)).map(|v| v.title.clone());
+            tools.push(
+                icon_button("nav-back", "arrow-left", format!("Back: {} (Alt+←)", title(back).unwrap_or_else(|| "nothing earlier".into())), can_back)
+                    .mr_0()
+                    .when(can_back, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.nav_go(false, cx)))
+                    .into_any_element(),
+            );
+            tools.push(
+                icon_button("nav-forward", "arrow-right", format!("Forward: {} (Alt+→)", title(next).unwrap_or_else(|| "nothing later".into())), can_next)
+                    .mr_0()
+                    .when(can_next, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.nav_go(true, cx)))
+                    .into_any_element(),
+            );
+        }
+        if self.cc_under_player() {
+            let on = self.state.as_ref().is_some_and(|s| s.sub_on);
+            let key = if self.settings.vim { "v" } else { "V" };
+            let tip_text = format!("Subtitles {} ({key})", if on { "on" } else { "off" });
+            tools.push(
+                icon_button("subtitles", if on { "cc" } else { "cc-off" }, tip_text, true)
+                    .mr_0()
+                    .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_subtitles(cx))
+                    .into_any_element(),
+            );
+        }
+        if (!self.hover_controls() || self.pip)
+            && self.casting.is_none()
+            && (self.settings.chapters || self.settings.transcript)
+        {
+            let ready = has_chapters || self.transcript_on();
+            let tip = if ready { "In this video" }
+                else if self.loading { "Loading video…" }
+                else { "No chapters available" };
+            tools.push(
+                icon_button("chapters-button", "chapters", tip, ready)
+                    .mr_0()
+                    .flex_none()
+                    .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
+                        this.open_picker(Picker::Chapters, window, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        tools
     }
 
     /// The channel Subscribe pill, styled like YouTube's: inverted fill beside the channel details.
@@ -447,7 +457,7 @@ impl GpuTube {
         let pill = div()
             .id("subscribe")
             .flex_none()
-            .h(px(34.))
+            .h(px(32.))
             .px(px(16.))
             .flex()
             .items_center()

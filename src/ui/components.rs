@@ -110,6 +110,8 @@ pub(crate) struct Tip(SharedString, TipPlace);
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let tip = div()
+            .flex()
+            .flex_col()
             .whitespace_nowrap()
             .px_2()
             .py_1()
@@ -119,7 +121,9 @@ impl Render for Tip {
             .border_color(themed(BORDER))
             .text_xs()
             .text_color(themed(TEXT))
-            .child(self.0.clone());
+            .children(self.0.split('\n').enumerate().map(|(i, line)| {
+                div().when(i > 0, |d| d.text_color(themed(MUTED))).child(line.to_string())
+            }));
         match self.1 {
             TipPlace::Pointer => tip,
             // A zero-width anchor at the pointer, with the tooltip hanging off to its left.

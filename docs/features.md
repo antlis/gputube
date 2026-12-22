@@ -165,6 +165,13 @@ stay saved on this device whichever mode you choose.
 - mpv **embedded in the window**, with chapters, time display, prev/next, ±10 s, fullscreen and speed.
   Hover over the seek bar on the video for a preview when available. With hover controls
   disabled, click the seek bar below the video to jump to a position.
+- **Player action row**: the channel avatar, name, subscriber count and **Subscribe** pill sit beside one
+  wrapping toolbar: Like / Dislike counts, icon-only **Save** and **Watch later**, **Refresh**, the
+  previous/next arrows, and any shown player settings, subtitles or **In this video** buttons. Views,
+  date and DeArrow source stay under the title; the elapsed/total time line and empty metadata row
+  are omitted there. Controls wrap to the left edge in a narrow pane. Hovering the channel shows its
+  name above "Show this channel's videos". The seek bar shows progress, and with hover controls on
+  the hover bar also shows elapsed and total time.
 - **mpv source** appears under Settings → Playback.
   Direct is the default. Native SABR (experimental) uses a separate
   [helper](../tools/sabr-probe/README.md) with no WebView. It can add up to
@@ -250,11 +257,13 @@ stay saved on this device whichever mode you choose.
   strip at the bottom; `E` expands or collapses that queue while in Cinematic. **Restore layout**
   (or `z` again) returns the previous split, tab, focus ring and list scroll position. It never
   writes the Cinematic sizes to settings or interrupts playback.
-- **Player actions**: below the playback row, library actions carry labels
-  (**Subscribe**, **Save**, **Watch later**) beside grouped utility buttons (refresh, player
-  settings, history, subtitles and chapters) as enabled in Settings. Cast, Download, Open in
-  browser, Copy link and Copy link at current time live in the video's right-click menu instead.
-  Groups wrap as units in a narrow player column, and the title scales up in Cinematic.
+- **Player actions**: the channel details and **Subscribe** pill sit on the left of one wrapping
+  action toolbar, with the Like / Dislike count pill, icon-only **Save** and **Watch later**,
+  refresh, history previous/next and other enabled tools (player settings, subtitles, chapters)
+  on the same level. The elapsed/total time readout under the title is gone; the seek bar and
+  hover controls show position. Cast, Download, Open in browser, Copy link and Copy link at
+  current time live in the video's right-click menu instead. Controls wrap as units in a narrow
+  player column, and the title scales up in Cinematic.
 - **Resizable player**: drag the divider between the video and the lower pane anywhere, up to
   the top; `E` gives the lower pane the whole right column and back; `⇧E` does the same for the player. The left column collapses too
   (`B`, or drag its divider to the edge), and so does the right one (`⇧B`, or drag the divider
@@ -284,11 +293,11 @@ stay saved on this device whichever mode you choose.
 
 ## Account actions
 
-The channel row beside the title shows the avatar, channel name and subscriber count, with the
-**Subscribe** pill next to them (inverted fill like YouTube; "Subscribed" with a quiet outline
-after subscribing). Subscribe/unsubscribe, save to playlist, Watch later (one click, `W`; also
-on every video row), like, dislike, copy link (also at the current time), open in browser and
-download remain configurable buttons with tooltips. Each one can be hidden in Settings (like
+The player row beside the title shows the avatar, channel name and subscriber count, with the
+**Subscribe** pill spaced beside them (inverted fill like YouTube; "Subscribed" with a quiet
+outline after subscribing). Subscribe/unsubscribe, save to playlist, Watch later (one click,
+`W`; also on every video row), like, dislike, copy link (also at the current time), open in
+browser and download remain configurable controls with tooltips. Each one can be hidden in Settings (like
 and dislike are hidden by default; vote counts move onto the segmented Like/Dislike pill when
 those buttons are shown). In Local only mode, subscribe, save and Watch later work on local data (also without a
 login); like and dislike stay YouTube-only.
