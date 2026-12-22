@@ -240,7 +240,12 @@ impl GpuTube {
                                         .when(can_next, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.nav_go(true, cx))),
                                 )
                             })
-                            .when(self.account_buttons_shown(), |d| d.children(self.account_buttons_els(cx)))
+                            // Thin rule separating the title utilities from the account actions.
+                            .when(self.account_buttons_shown(), |d| {
+                                d.child(div().flex_none().w(px(1.)).h(px(18.)).mx_1().bg(themed(BORDER)))
+                                    .children(self.account_buttons_els(cx))
+                                    .child(div().flex_none().w(px(1.)).h(px(18.)).mx_1().bg(themed(BORDER)))
+                            })
                             .when(self.settings.download_button, |d| {
                                 let saved = self.library.iter().find(|s| s.video.id == video.id).map(|s| s.path.clone());
                                 let (tip_text, enabled) = match self.downloads.get(&video.id) {
@@ -371,10 +376,12 @@ impl GpuTube {
                 d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.watch_later(cx))
             }));
         }
+        // Like and Dislike read as one segmented vote pill instead of two loose buttons.
+        let mut votes = Vec::new();
         if !local {
             if set.like_button {
                 let (icon, tip) = if s.liked { ("liked", "Remove like") } else { ("like", "Like") };
-                out.push(
+                votes.push(
                     icon_button("like", icon, tip, ready)
                         // Red while liked, so the state is obvious.
                         .when(ready && s.liked, |d| d.bg(themed(ACCENT)))
@@ -383,12 +390,26 @@ impl GpuTube {
             }
             if set.dislike_button {
                 let (icon, tip) = if s.disliked { ("disliked", "Remove dislike") } else { ("dislike", "Dislike") };
-                out.push(
+                votes.push(
                     icon_button("dislike", icon, tip, ready)
                         .when(ready && s.disliked, |d| d.bg(themed(ACCENT)))
                         .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_dislike(cx))),
                 );
             }
+        }
+        if !votes.is_empty() {
+            out.push(
+                div()
+                    .id("vote-pill")
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .pl_1()
+                    .mr_1()
+                    .rounded_full()
+                    .bg(themed(HOVER))
+                    .children(votes),
+            );
         }
         out
     }

@@ -142,9 +142,8 @@ pub(crate) fn icon_button(
         .mr_2()
         .p(px(7.))
         .rounded_md()
-        .bg(themed(HOVER))
         .child(svg().path(icons::path(icon)).size(px(16.)).text_color(if enabled { themed(TEXT) } else { themed(BORDER) }))
-        .when(enabled, |d| d.cursor_pointer().hover(|d| d.bg(themed(BORDER))))
+        .when(enabled, |d| d.cursor_pointer().hover(|d| d.bg(themed(HOVER))))
         .tooltip(tip(tooltip))
 }
 
