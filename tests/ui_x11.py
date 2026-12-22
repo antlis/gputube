@@ -531,17 +531,24 @@ def exercise_theme(session, theme, palette, screenshots, compact):
     more_ring = None
     more_x0, more_x1 = left_w - 52, left_w - 6
     more_y0, more_y1 = row0_y - row_h // 2, row0_y + row_h // 2
-    for _ in range(24):
+    last_ring = None
+    for _ in range(48):
         session.key("Tab")
-        time.sleep(0.12)
-        data = session.capture()
-        ring = has(data, palette["FOCUS"], 10, more_x0, more_y0, more_x1, more_y1)
-        if ring:
-            rw, rh = ring[2] - ring[0], ring[3] - ring[1]
-            cx, cy = (ring[0] + ring[2]) / 2, (ring[1] + ring[3]) / 2
-            if 24 <= rw <= 42 and 24 <= rh <= 42 and abs(cx - (left_w - 28)) <= 10 and abs(cy - row0_y) <= 10:
-                more_ring = ring
-                break
+
+        def next_ring():
+            d = session.capture()
+            b = has(d, palette["FOCUS"], 10)
+            if not b or (last_ring is not None and b[:4] == last_ring[:4]):
+                return None
+            return b
+
+        ring = wait(next_ring, timeout=3)
+        last_ring = ring
+        rw, rh = ring[2] - ring[0], ring[3] - ring[1]
+        cx, cy = (ring[0] + ring[2]) / 2, (ring[1] + ring[3]) / 2
+        if 24 <= rw <= 42 and 24 <= rh <= 42 and abs(cx - (left_w - 28)) <= 10 and abs(cy - row0_y) <= 10:
+            more_ring = ring
+            break
     assert more_ring, f"{label}: Tab could not reach row More button"
     shot("focus-more")
     session.key("Return")
@@ -558,14 +565,19 @@ def exercise_theme(session, theme, palette, screenshots, compact):
 
     data, _ = wait(menu_visible)
     shot("menu")
+    menu_prev_ring = last_ring
     session.key("Tab")
 
-    def menu_focused():
+    def menu_ring_moved():
         d = session.capture()
         b = has(d, palette["FOCUS"], 20, menu_x0, menu_y0, menu_x1, menu_y1)
-        return b if b and b[2] - b[0] >= 20 else None
+        if not b or b[2] - b[0] < 20:
+            return None
+        if menu_prev_ring is not None and b[:4] == menu_prev_ring[:4]:
+            return None
+        return b
 
-    wait(menu_focused, timeout=4)
+    wait(menu_ring_moved, timeout=4)
     shot("menu-focus")
     session.key("Escape")
     session.move_client(session.w - 20, 60)
