@@ -187,6 +187,8 @@ pub(crate) struct GpuTube {
     pub(crate) menu_hint_targets: Rc<RefCell<Vec<HintTarget>>>,
     /// The element the Tab focus ring is on (where it was last seen); None when the ring is off.
     pub(crate) kb_focus: Option<GBounds<GPixels>>,
+    /// Keep a just-restored focus ring where it is for one frame instead of following stale targets.
+    pub(crate) kb_hold: bool,
     /// `[` / `]` are cycling in the lower pane's tabs (otherwise in the header tabs).
     pub(crate) cycle_lower: bool,
     /// Hint mode: the targets when `f` was pressed, and the letters typed so far.
@@ -662,6 +664,7 @@ impl GpuTube {
             hint_targets: Rc::new(RefCell::new(Vec::new())),
             menu_hint_targets: Rc::new(RefCell::new(Vec::new())),
             kb_focus: None,
+            kb_hold: false,
             cycle_lower: false,
             hints: None,
             settings_filter: String::new(),

@@ -581,11 +581,13 @@ impl Render for GpuTube {
                 None => self.vim_scroll.scroll_to_item(self.vim_cursor, ScrollStrategy::Center),
             }
         }
-        // The ring follows its element if the layout moved it since the last frame.
-        if self.kb_focus.is_some() {
+        // The ring follows its element if the layout moved it since the last frame. A layout
+        // just restored by Cinematic already put it back, so skip the stale target once.
+        if self.kb_focus.is_some() && !self.kb_hold {
             let targets = self.kb_targets(window);
             self.kb_focus = self.kb_current(&targets).map(|i| targets[i].0).or(self.kb_focus);
         }
+        self.kb_hold = false;
         let kb_ring = self.kb_focus.map(|b| {
             div()
                 .absolute()

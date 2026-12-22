@@ -57,6 +57,7 @@ impl GpuTube {
                 });
             }
             self.tab_overflow = false;
+            self.kb_hold = self.kb_focus.is_some();
             self.notice = Some("Restored layout".into());
         } else {
             let row_h = video_row_h(self.settings.compact_rows);
