@@ -197,10 +197,7 @@ impl GpuTube {
                                 .mr_0()
                                 .p(px(2.))
                                 .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
-                                    this.picker_filter.clear();
-                                    if this.picker == Some(Picker::Chapters) {
-                                        this.chapter_shown = None;
-                                    }
+                                    this.clear_picker_filter();
                                     window.focus(&this.picker_focus);
                                     cx.notify();
                                 }),

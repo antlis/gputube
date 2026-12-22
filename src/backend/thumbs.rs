@@ -32,7 +32,12 @@ pub fn migrate_hq() {
 pub async fn download(url: String, dest: PathBuf, preview: bool) -> Result<(), String> {
     let _preview = if preview { Some(PREVIEWS.acquire().await) } else { None };
     let _slot = DOWNLOADS.acquire().await;
-    blocking::unblock(move || fetch(&url, &dest)).await
+    blocking::unblock(move || {
+        if preview && dest.exists() {
+            return Ok(());
+        }
+        fetch(&url, &dest)
+    }).await
 }
 
 fn get(url: &str) -> Result<ureq::Response, ureq::Error> {
