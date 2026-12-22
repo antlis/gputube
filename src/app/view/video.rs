@@ -116,6 +116,25 @@ impl GpuTube {
                     None => div().text_xs().text_color(themed(MUTED)).child(name),
                 }
             })
+            .when(!self.hover_controls() && active && dur > 0., |d| {
+                let bounds = Rc::new(std::cell::Cell::new(GBounds::<GPixels>::default()));
+                let track = bounds.clone();
+                let chapters = self.chapter_list();
+                d.child(div().id("inline-seek").relative().h(px(14.)).flex_none().py(px(5.)).cursor_pointer()
+                    .child(canvas(move |b, _, _| track.set(b), |_, _, _, _| {}).absolute().inset_0())
+                    .child(div().relative().size_full().bg(themed(BORDER))
+                        .child(div().h_full().w(relative((pos / dur).clamp(0., 1.) as f32)).bg(themed(ACCENT)))
+                        .children(chapters.iter().filter(|(t, _)| *t > 0. && *t < dur).map(|(t, _)| {
+                            div().absolute().top_0().left(relative((*t / dur) as f32)).w(px(2.)).h_full().bg(themed(PANEL))
+                        })))
+                    .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                        let b = bounds.get();
+                        if b.size.width > px(0.) {
+                            let fraction = (ev.position().x - b.origin.x) / b.size.width;
+                            this.seek_to(dur * fraction.clamp(0., 1.) as f64, cx);
+                        }
+                    })))
+            })
             // With the hover bar on the video, playback controls live there instead.
             .when(!self.hover_controls(), |d| d.child(
                 div()

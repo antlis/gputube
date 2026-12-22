@@ -64,10 +64,7 @@ impl GpuTube {
 
     pub(crate) fn open_picker(&mut self, picker: Picker, window: &mut Window, cx: &mut Context<Self>) {
         self.picker = Some(picker);
-        self.picker_filter.clear();
-        if picker == Picker::Chapters {
-            self.chapter_shown = None;
-        }
+        self.clear_picker_filter();
         window.focus(&self.picker_focus);
         self.sync_embed();
         cx.notify();
@@ -153,6 +150,19 @@ impl GpuTube {
         self.seek_to(start, cx);
     }
 
+    pub(crate) fn clear_picker_filter(&mut self) {
+        self.picker_filter.clear();
+        self.caret = Caret::default();
+        self.picker_filter_changed();
+    }
+
+    fn picker_filter_changed(&mut self) {
+        if self.picker == Some(Picker::Chapters) {
+            self.chapter_shown = None;
+            self.chapters_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        }
+    }
+
     /// Type to filter, Enter selects the first match, Esc closes.
     pub(crate) fn picker_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         match edit_text(&mut self.caret, "picker", &mut self.picker_filter, ev, cx) {
@@ -168,11 +178,8 @@ impl GpuTube {
                 }
             }
             Edit::Cancel => self.close_picker(cx),
-            Edit::Changed if self.picker == Some(Picker::Chapters) => {
-                self.chapter_shown = None;
-                self.chapters_scroll.scroll_to_item(0, ScrollStrategy::Top);
-            }
-            Edit::Changed | Edit::Moved => {}
+            Edit::Changed => self.picker_filter_changed(),
+            Edit::Moved => {}
             Edit::Ignored => {
                 cx.stop_propagation();
                 return;

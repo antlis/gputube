@@ -135,8 +135,9 @@ stay saved on this device whichever mode you choose.
 
 ## Player
 
-- mpv **embedded in the window**, with seek bar, chapters (hover for title and time, and a small picture of the video at that moment, like YouTube's, on the bar over the video and the one under it), time
-  display, prev/next, ±10 s, fullscreen and speed.
+- mpv **embedded in the window**, with chapters, time display, prev/next, ±10 s, fullscreen and speed.
+  Hover over the seek bar on the video for a preview when available. With hover controls
+  disabled, click the seek bar below the video to jump to a position.
 - **mpv source** appears under Settings → Player.
   Direct is the default. Native SABR (experimental) uses a separate
   [helper](../tools/sabr-probe/README.md) with no WebView. It can add up to

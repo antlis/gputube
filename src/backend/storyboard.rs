@@ -73,17 +73,33 @@ pub fn load(id: &str) -> Option<Storyboard> {
 /// how many frames are on it isn't said, and the moments could not be told apart.
 fn parse(json: &[u8]) -> Option<Storyboard> {
     let info: Value = serde_json::from_slice(json).ok()?;
-    let usable = |f: &&Value| f["format_id"].as_str().is_some_and(|id| id.starts_with("sb")) && f["fragments"].as_array().is_some_and(|s| s.len() > 1);
-    let width = |f: &Value| f["width"].as_f64().unwrap_or(0.) as f32;
-    let best = info["formats"].as_array()?.iter().filter(usable).min_by(|a, b| {
-        let (da, db) = ((width(a) - WIDTH).abs(), (width(b) - WIDTH).abs());
-        da.total_cmp(&db).then(width(b).total_cmp(&width(a)))
-    })?;
-    let sheets: Vec<(String, f64)> =
-        best["fragments"].as_array()?.iter().filter_map(|s| Some((s["url"].as_str()?.to_string(), s["duration"].as_f64()?))).collect();
-    let (cols, rows) = (best["columns"].as_u64()? as usize, best["rows"].as_u64()? as usize);
-    let h = best["height"].as_f64()? as f32;
-    (width(best) > 0. && h > 0. && cols > 0 && rows > 0 && sheets.len() > 1 && sheets[0].1 > 0.).then(|| Storyboard { w: width(best), h, cols, rows, sheets })
+    info["formats"].as_array()?.iter().filter_map(parse_format).min_by(|a, b| {
+        (a.w - WIDTH).abs().total_cmp(&(b.w - WIDTH).abs()).then(b.w.total_cmp(&a.w))
+    })
+}
+
+fn parse_format(f: &Value) -> Option<Storyboard> {
+    let fragments = f["fragments"].as_array()?;
+    if !f["format_id"].as_str()?.starts_with("sb") || fragments.len() < 2 {
+        return None;
+    }
+    let (cols, rows) = (usize::try_from(f["columns"].as_u64()?).ok()?, usize::try_from(f["rows"].as_u64()?).ok()?);
+    let (w, h) = (f["width"].as_f64()? as f32, f["height"].as_f64()? as f32);
+    // Bound the complete sheet, including the grid used for layout and frame arithmetic.
+    if cols == 0 || rows == 0 || w < 1. || h < 1. || w * cols as f32 > 16384. || h * rows as f32 > 16384. {
+        return None;
+    }
+    let mut sheets = Vec::with_capacity(fragments.len());
+    for fragment in fragments {
+        let duration = fragment["duration"].as_f64()?;
+        let url = fragment["url"].as_str()?;
+        // Never skip a broken fragment: that shifts every subsequent frame.
+        if url.is_empty() || !duration.is_finite() || duration / (cols * rows) as f64 <= 0. {
+            return None;
+        }
+        sheets.push((url.to_owned(), duration));
+    }
+    Some(Storyboard { w, h, cols, rows, sheets })
 }
 
 impl Storyboard {
@@ -142,6 +158,22 @@ mod tests {
         ]});
         let sb = parse(json.to_string().as_bytes()).unwrap();
         assert_eq!((sb.w, sb.sheets.len()), (160., 3));
+    }
+
+    #[test]
+    fn malformed_sheets_fall_back_to_a_valid_format() {
+        let good = serde_json::json!({"format_id":"sb1","width":80,"height":45,"rows":5,"columns":5,
+            "fragments":[{"url":"a","duration":20},{"url":"b","duration":10}]});
+        for duration in [serde_json::json!(0), serde_json::json!(-1), Value::Null] {
+            let mut bad = good.clone();
+            bad["width"] = 160.into();
+            bad["fragments"][1]["duration"] = duration;
+            let info = serde_json::json!({"formats":[bad, good]});
+            assert_eq!(parse(info.to_string().as_bytes()).unwrap().w, 80.);
+        }
+        let mut oversized = good;
+        oversized["columns"] = u64::MAX.into();
+        assert!(parse_format(&oversized).is_none());
     }
 
     #[test]

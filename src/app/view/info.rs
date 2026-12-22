@@ -324,7 +324,7 @@ impl GpuTube {
         }
         let storyboard = self.storyboard(cx);
         // Reserve only the timestamp width needed by this video, keeping all titles aligned.
-        let time_width = if chapters.last().is_some_and(|(start, _)| *start >= 3600.) { 64. } else { 42. };
+        let time_width = if chapters.iter().any(|(start, _)| *start >= 3600.) { 64. } else { 42. };
         uniform_list(
             "chapters",
             matches.len(),

@@ -17,6 +17,8 @@ from native_sabr import fixture
 
 # TEST_CHAPTERS=1 runs the picker scenario instead, with xdotool on the 1280x900 Xvfb display.
 CHAPTERS = os.getenv("TEST_CHAPTERS") == "1"
+# TEST_INLINE=1 checks click-to-seek with the hover bar disabled.
+INLINE = os.getenv("TEST_INLINE") == "1"
 GPU = os.getenv("TEST_X11_GPU") == "1"
 APP = Path(os.getenv("TEST_APP", "target/debug/gputube")).resolve()
 HELPER = Path("target/debug/sabr-probe").resolve()
@@ -207,7 +209,7 @@ def exercise(root, stack):
     folder = root / "XDG_CONFIG_HOME/gputube"
     folder.mkdir()
     (folder / "settings.json").write_text(json.dumps(dict(
-        welcome_seen=True, local_only=True, prefetch=False, native_sabr=not CHAPTERS,
+        welcome_seen=True, local_only=True, prefetch=False, native_sabr=not CHAPTERS, video_controls=not INLINE,
         mpv_args="--ao=null" if GPU else "--ao=null --vo=x11", hwdec=GPU)))
     x = launch(["Xvfb", "-displayfd", "1", "-screen", "0", "1280x900x24",
                 "-nolisten", "tcp"], stdout=sp.PIPE, stderr=sp.DEVNULL)
@@ -235,7 +237,7 @@ def exercise(root, stack):
         # testsrc2 fills much of the surface with highly saturated primary colours.
         data = sp.check_output(["import", "-window", "root", "-resize", "80x60!",
                                 "-depth", "8", "rgb:-"], env=env, timeout=4)
-        return sum(max(rgb)-min(rgb) > 160 for rgb in zip(*[iter(data)]*3)) > 500
+        return sum(max(rgb)-min(rgb) > 160 for rgb in zip(*[iter(data)]*3)) > (300 if INLINE else 500)
 
     video = "abcdefghijk"
     cache = root / "XDG_CACHE_HOME/gputube"
@@ -277,6 +279,16 @@ def exercise(root, stack):
     second = cache / "sb-raw/1.bgra"
     wait(lambda: second.exists() and second.stat().st_size == 160 * 90 * 4)
     assert not (cache / "sb-raw/0.bgra").exists()
+    if INLINE:
+        cli("pause")
+        wait(lambda: "state: paused" in cli("status"))
+        # Halfway across the inline track on the 1280x900 fixture.
+        sp.run(["xdotool", "mousemove", "963", "499", "click", "1"], env=env, check=True, timeout=4)
+        wait(lambda: "position: 0:45" in cli("status"))
+        cli("quit")
+        proc.wait(timeout=6)
+        print("Inline seek with hover controls disabled passed")
+        return
     cli("seek", "70")
     wait(lambda: "position: 1:1" in cli("status"))
     cli("pause")

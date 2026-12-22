@@ -115,7 +115,7 @@ impl GpuTube {
         if self.thumbs_requested.contains(key) {
             return Thumb::Pending;
         }
-        if path.exists() {
+        if !key.starts_with("sb-") && path.exists() {
             self.thumbs_ready.insert(key.to_string());
             return Thumb::Ready(path);
         }
@@ -212,14 +212,18 @@ impl GpuTube {
     /// Clip a single frame from the cached storyboard. Scale the sheet as a
     /// whole so a partial last row keeps the same frame size as the first.
     pub(crate) fn chapter_preview(&mut self, sb: &Storyboard, start: f64, cx: &mut Context<Self>) -> gpui::Div {
-        let frame = sb.frame(start);
         let width = 96.;
         let height = 54.;
         let scale = (width / sb.w).max(height / sb.h);
         let preview = div().relative().flex_none().w(px(width)).h(px(height)).rounded_sm().overflow_hidden().bg(themed(BORDER));
-        let Some(video) = &self.current else { return preview };
-        let key = format!("sb-{}-{}", video.id, frame.sheet);
-        match self.thumb(&key, Some(sb.sheets[frame.sheet].0.clone()), cx) {
+        let Some((id, Some(active), _)) = &self.storyboard else { return preview };
+        if !std::ptr::eq(active.as_ref(), sb) || self.current.as_ref().is_none_or(|v| v.id != *id) || !start.is_finite() {
+            return preview;
+        }
+        let frame = sb.frame(start);
+        let Some((url, _)) = sb.sheets.get(frame.sheet) else { return preview };
+        let key = format!("sb-{id}-{}", frame.sheet);
+        match self.thumb(&key, Some(url.clone()), cx) {
             Thumb::Ready(path) => preview.child(
                 img(path).absolute()
                     .w(px(sb.cols as f32 * sb.w * scale))
