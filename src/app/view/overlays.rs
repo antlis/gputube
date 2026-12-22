@@ -49,12 +49,127 @@ impl GpuTube {
         )
     }
 
-    /// Notices and the current video's download status, in the bottom-right corner (under the
-    /// controls they'd be covered by the lower pane when the player is short).
-    pub(crate) fn render_toasts(&self) -> Option<gpui::Div> {
+    /// A Play-all request when Up next already holds videos: prompt instead of silently
+    /// replacing the queue. Keys K (keep), R (replace), Esc (cancel) mirror the buttons.
+    pub(crate) fn render_queue_prompt(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let prompt = self.queue_prompt.as_ref()?;
+        if !self.queue_prompt_focus.is_focused(window) {
+            window.focus(&self.queue_prompt_focus);
+        }
+        let n = self.up_next.len();
+        let plural = if n == 1 { "" } else { "s" };
+        let title = format!("Play {}?", prompt.label);
+        let detail = format!(
+            "Up next has {n} video{plural}. Keep it queued after this playlist, or replace it."
+        );
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .child(
+                    div()
+                        .id("queue-prompt-backdrop")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .occlude()
+                        .bg(gpui::black().opacity(0.5))
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.cancel_queue_prompt(window, cx))),
+                )
+                .child(
+                    div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(
+                        div()
+                            .id("queue-prompt")
+                            .track_focus(&self.queue_prompt_focus)
+                            .on_key_down(cx.listener(Self::queue_prompt_key))
+                            .occlude()
+                            .w(px(460.))
+                            .p_4()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .rounded_md()
+                            .bg(themed(HOVER))
+                            .border_1()
+                            .border_color(themed(BORDER))
+                            .shadow_lg()
+                            .child(div().text_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(themed(TEXT)).child(title))
+                            .child(div().text_sm().text_color(themed(MUTED)).child(detail))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .child(
+                                        self.chip("queue-keep", "Keep Up next and play (K)", true)
+                                            .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| this.resolve_queue_prompt(true, window, cx)),
+                                    )
+                                    .child(
+                                        self.chip("queue-replace", "Replace Up next and play (R)", false)
+                                            .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| this.resolve_queue_prompt(false, window, cx)),
+                                    )
+                                    .child(
+                                        self.chip("queue-cancel", "Cancel (Esc)", false)
+                                            .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| this.cancel_queue_prompt(window, cx)),
+                                    ),
+                            ),
+                    ),
+                ),
+        )
+    }
+
+    /// Notices, Undo and the current video's download status, in the bottom-right corner (under
+    /// the controls they'd be covered by the lower pane when the player is short).
+    pub(crate) fn render_toasts(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let download = self.current.as_ref().and_then(|v| self.downloads.get(&v.id)).and_then(Download::visible_status);
         let lines: Vec<String> = self.notice.iter().cloned().chain(download).chain(self.sleep_status()).collect();
-        (!lines.is_empty()).then(|| {
+        let undo = self.history_undo.as_ref().map(|u| {
+            let message = u.message.clone();
+            div()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .bg(themed(HOVER))
+                .border_1()
+                .border_l_4()
+                .border_color(themed(ACCENT))
+                .shadow_lg()
+                .flex()
+                .items_center()
+                .gap_3()
+                .max_w(px(560.))
+                .child(div().text_sm().text_color(themed(TEXT)).child(message))
+                .child(
+                    self.chip("history-undo", "Undo (Ctrl+Z)", true)
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.undo_history_removal(cx)),
+                )
+                .into_any_element()
+        });
+        let rows: Vec<AnyElement> = lines
+            .into_iter()
+            .map(|n| {
+                div()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .bg(themed(HOVER))
+                    .border_1()
+                    .border_l_4()
+                    .border_color(themed(ACCENT))
+                    .shadow_lg()
+                    .text_sm()
+                    .text_color(themed(TEXT))
+                    .max_w(px(480.))
+                    .line_clamp(2)
+                    .child(n)
+                    .into_any_element()
+            })
+            .chain(undo)
+            .collect();
+        (!rows.is_empty()).then(|| {
             div()
                 .absolute()
                 .bottom(px(16.))
@@ -63,22 +178,7 @@ impl GpuTube {
                 .flex_col()
                 .items_end()
                 .gap_2()
-                .children(lines.into_iter().map(|n| {
-                    div()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .bg(themed(HOVER))
-                        .border_1()
-                        .border_l_4()
-                        .border_color(themed(ACCENT))
-                        .shadow_lg()
-                        .text_sm()
-                        .text_color(themed(TEXT))
-                        .max_w(px(480.))
-                        .line_clamp(2)
-                        .child(n)
-                }))
+                .children(rows)
         })
     }
 
@@ -113,7 +213,7 @@ impl GpuTube {
                                 .hover(|d| d.bg(themed(HOVER)))
                                 .child(cover)
                                 .child(div().truncate().child(g.title.clone()))
-                                .on_click_hinted(&this.hint_reg(), cx, move |this, _, _, cx| this.save_to(g.clone(), cx))
+                                .on_click_hinted(&this.hint_reg(), cx, move |this, _, window, cx| this.save_to(g.clone(), window, cx))
                         })
                         .collect()
                 }),
@@ -174,7 +274,7 @@ impl GpuTube {
                         icon_button("picker-close", "close", "Close (Esc)", true)
                             .flex_none()
                             .mr_0()
-                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.close_picker(cx)),
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| this.close_picker(window, cx)),
                     ),
             )
             .child(

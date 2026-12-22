@@ -431,7 +431,7 @@ impl GpuTube {
         if set.save_button {
             out.push(icon_button("save", "save", "Save to playlist", save_ready).when(save_ready, |d| {
                 d.on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
-                    if this.picker == Some(Picker::Playlists) { this.close_picker(cx) } else { this.open_save(window, cx) }
+                    if this.picker == Some(Picker::Playlists) { this.close_picker(window, cx) } else { this.open_save(window, cx) }
                 })
             }));
         }
@@ -464,8 +464,8 @@ impl GpuTube {
             Some(v) => format!("{tip}: {}", v.title),
             None => tip.to_string(),
         };
-        icon_button(id, icon, tip, target.is_some()).when_some(target, |d, video| {
-            d.on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.play(video.clone(), None, cx))
+        icon_button(id, icon, tip, target.is_some()).when_some(target, |d, _| {
+            d.on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.next_prev(step > 0, cx))
         })
     }
 }

@@ -17,12 +17,30 @@ impl GpuTube {
         }
     }
 
+    /// Keys while the Play-all / Up next decision is open.
+    pub(crate) fn queue_prompt_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &ev.keystroke;
+        let plain = !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform;
+        match k.key.as_str() {
+            "escape" => self.cancel_queue_prompt(window, cx),
+            "k" if plain => self.resolve_queue_prompt(true, window, cx),
+            "r" if plain => self.resolve_queue_prompt(false, window, cx),
+            _ => {}
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     /// Keyboard shortcuts; see SHORTCUTS. Text fields stop the keys they use from reaching here.
     pub(crate) fn shortcut(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         if k.key == "escape" && self.welcome_visible() {
             self.finish_welcome(cx);
             cx.stop_propagation();
+            return;
+        }
+        if self.queue_prompt.is_some() {
+            self.queue_prompt_key(ev, window, cx);
             return;
         }
         if self.fullscreen && k.key == "escape" && self.video_menu.is_none() {
@@ -93,6 +111,21 @@ impl GpuTube {
             cx.notify();
             return;
         }
+        if k.modifiers.control
+            && k.key == "z"
+            && self.history_undo.is_some()
+            && self.root_focus.is_focused(window)
+            && self.picker.is_none()
+            && !self.searching
+            && self.video_menu.is_none()
+            && self.channel_menu.is_none()
+            && self.playlist_menu.is_none()
+        {
+            self.undo_history_removal(cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if self.settings.vim && self.vim_key(ev, window, cx) {
             cx.stop_propagation();
             cx.notify();
@@ -141,7 +174,7 @@ impl GpuTube {
             return;
         }
         if k.key == "escape" {
-            if self.picker.is_some() { self.close_picker(cx); }
+            if self.picker.is_some() { self.close_picker(window, cx); }
             else if self.searching { self.close_search(window, cx); }
             else if matches!(self.tab, Tab::Subscriptions | Tab::Playlists) { self.browser(self.tab).open = None; }
             else { return; }
@@ -259,7 +292,7 @@ impl GpuTube {
             }
             if token == "escape" || token == "backspace" {
                 if self.picker.is_some() {
-                    self.close_picker(cx);
+                    self.close_picker(window, cx);
                 } else if self.searching {
                     self.close_search(window, cx);
                 } else if matches!(self.tab, Tab::Subscriptions | Tab::Playlists) {
@@ -304,7 +337,7 @@ impl GpuTube {
             "open" | "open_alt" => self.vim_activate(cx),
             "back" => {
                 if self.picker.is_some() {
-                    self.close_picker(cx);
+                    self.close_picker(window, cx);
                 } else if self.searching {
                     self.close_search(window, cx);
                 } else if matches!(self.tab, Tab::Subscriptions | Tab::Playlists) {

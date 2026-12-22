@@ -52,6 +52,21 @@ pub(crate) use subscriptions::*;
 pub(crate) use settings::*;
 pub(crate) use hints::*;
 
+/// A Play-all request waiting for the user to decide what happens to Up next.
+pub(crate) struct QueuePrompt {
+    pub(crate) videos: Vec<Video>,
+    pub(crate) label: String,
+}
+
+/// The last History removal, enough to put the exact entry and its neighbors back.
+pub(crate) struct HistoryUndo {
+    pub(crate) id: String,
+    pub(crate) message: String,
+    pub(crate) local: Option<(usize, store::Watched)>,
+    pub(crate) remote: Option<(usize, Video)>,
+    pub(crate) at: Instant,
+}
+
 pub(crate) struct GpuTube {
     pub(crate) cfg: Arc<Config>,
     pub(crate) settings: Settings,
@@ -164,6 +179,16 @@ pub(crate) struct GpuTube {
     pub(crate) casting: Option<Casting>,
     /// Closing the window was asked while casting: the dialog offers to stop the receiver too.
     pub(crate) quit_prompt: bool,
+    /// Focused while the queue decision is open so its K/R/Esc keys work after a click too.
+    pub(crate) queue_prompt_focus: FocusHandle,
+    /// A Play-all request waiting for the Keep/Replace Up next decision.
+    pub(crate) queue_prompt: Option<QueuePrompt>,
+    /// While a kept playlist plays, its next video comes before Up next.
+    pub(crate) queue_leads_next: bool,
+    /// Last removed History entry, for Undo on its toast.
+    pub(crate) history_undo: Option<HistoryUndo>,
+    /// Tab focus ring from before a menu/picker/dialog opened, restored on close.
+    pub(crate) focus_return: Option<GBounds<GPixels>>,
     /// Live filter for the left list (channels, a channel's videos, History), and its focus.
     pub(crate) list_filter: String,
     pub(crate) filter_focus: FocusHandle,
@@ -568,6 +593,11 @@ impl GpuTube {
             pip: false,
             casting: None,
             quit_prompt: false,
+            queue_prompt_focus: cx.focus_handle(),
+            queue_prompt: None,
+            queue_leads_next: false,
+            history_undo: None,
+            focus_return: None,
             searching: false,
             list_filter: String::new(),
             filter_focus: cx.focus_handle(),
@@ -733,6 +763,10 @@ impl GpuTube {
     /// line after 6. Watching the value here keeps every place that sets them simple.
     pub(crate) fn expire_notices(&mut self, cx: &mut Context<Self>) {
         let now = std::time::Instant::now();
+        if self.history_undo.as_ref().is_some_and(|u| u.at.elapsed() > Duration::from_secs(15)) {
+            self.history_undo = None;
+            cx.notify();
+        }
         match (&self.notice, &self.notice_seen) {
             (None, _) => self.notice_seen = None,
             (Some(n), Some((seen, at))) if n == seen => {
@@ -882,6 +916,9 @@ impl GpuTube {
         if let (true, Some(s), Some(v)) = (self.settings.autoplay, &state, &self.current) {
             if s.ended && self.ended.as_ref() != Some(&v.id) {
                 self.ended = Some(v.id.clone());
+                if self.queue_leads_next && self.neighbor(1).is_none() {
+                    self.queue_leads_next = false;
+                }
                 if let Some(next) = self.next_video() {
                     self.play(next, None, cx);
                     return;

@@ -9,6 +9,10 @@ Comfortable densities, and verifies the design foundations in real pixels:
 - duration sits on thumbnails and each row has a visible focusable More button;
 - Comfortable rows are 84px and titles can use two lines;
 - Tab reaches More, Enter opens the contextual menu inside it;
+- closing a menu restores the Tab focus ring to its opener;
+- Remove from history offers Undo, and Ctrl+Z restores the exact row;
+- a filtered-empty list offers Clear filter and recovers the list;
+- Play all prompts Keep/Replace when Up next is non-empty, and Esc cancels;
 - Tab focus draws a distinct focus ring and Escape clears it.
 
 Run with the project's Nix environment (or an equivalent system setup):
@@ -40,10 +44,12 @@ THEMES = {
     "dark": dict(
         BG=(15, 14, 12), PANEL=(23, 22, 20), SELECTED=(43, 40, 36), PLAYING=(36, 28, 24),
         HOVER=(32, 31, 28), TEXT=(238, 236, 232), MUTED=(161, 157, 150), ACCENT_TEXT=(255, 136, 110), FOCUS=(138, 202, 255),
+        ACCENT=(200, 65, 47),
     ),
     "light": dict(
         BG=(248, 246, 242), PANEL=(240, 237, 232), SELECTED=(221, 216, 206), PLAYING=(243, 231, 225),
         HOVER=(230, 226, 218), TEXT=(31, 29, 26), MUTED=(87, 79, 71), ACCENT_TEXT=(152, 46, 31), FOCUS=(18, 92, 148),
+        ACCENT=(178, 58, 42),
     ),
 }
 
@@ -94,11 +100,11 @@ def count_matching(pixels, w, h, pred, x0, y0, x1, y1):
     return found[4] if found else 0
 
 
-def write_fixture(root, theme, compact=True):
+def write_fixture(root, theme, compact=True, with_playlists=False):
     cfg = root / "XDG_CONFIG_HOME/gputube"
     cfg.mkdir(parents=True)
     (cfg / "settings.json").write_text(json.dumps(dict(
-        welcome_seen=True, local_only=True, subscriptions=False, playlists=False, history=True,
+        welcome_seen=True, local_only=True, subscriptions=False, playlists=with_playlists, history=True,
         compact_rows=compact,
         downloads_tab=False, recommendations=False, prefetch=False, window_buttons=True,
         light_theme=theme == "light", vim=True, shorts=True, continue_height=128.0 if compact else 168.0,
@@ -128,6 +134,14 @@ def write_fixture(root, theme, compact=True):
     ]}
     (data / "history.json").write_text(json.dumps(history))
     (data / "up_next.json").write_text(json.dumps([videos[3], videos[2], videos[0]]))
+    if with_playlists:
+        (data / "local_playlists.json").write_text(json.dumps({
+            "playlists": [
+                {"id": "WL", "title": "Watch later", "videos": []},
+                {"id": "PLgputubetest1", "title": "Queue Test Playlist", "videos": [videos[1], videos[2]]},
+            ],
+            "next_id": 2,
+        }))
 
     thumbs = root / "XDG_CACHE_HOME/gputube/thumbs"
     thumbs.mkdir(parents=True)
@@ -141,11 +155,12 @@ def write_fixture(root, theme, compact=True):
 
 
 class Session:
-    def __init__(self, root, theme, out_dir, compact=True):
+    def __init__(self, root, theme, out_dir, compact=True, with_playlists=False, label=None):
         self.root = root
         self.theme = theme
         self.compact = compact
-        self.label = f"{theme}-{'compact' if compact else 'comfortable'}"
+        self.with_playlists = with_playlists
+        self.label = label or f"{theme}-{'compact' if compact else 'comfortable'}"
         self.out_dir = out_dir
         self.stack = ExitStack()
         self.env = None
@@ -177,7 +192,7 @@ class Session:
                      "XDG_STATE_HOME", "XDG_RUNTIME_DIR"):
             (root / name).mkdir(mode=0o700)
             env[name] = str(root / name)
-        write_fixture(root, self.theme, self.compact)
+        write_fixture(root, self.theme, self.compact, self.with_playlists)
         env.pop("WAYLAND_DISPLAY", None)
         env.update(LIBGL_ALWAYS_SOFTWARE="1", DBUS_SESSION_BUS_ADDRESS="disabled:",
                    I3SOCK=str(root / "i3.sock"), GPUTUBE_TIMING="1")
@@ -290,6 +305,10 @@ class Session:
 
     def click_client(self, x, y):
         sp.run(["xdotool", "mousemove", str(self.x + x), str(self.y + y), "click", "1"],
+               env=self.env, check=True, timeout=5)
+
+    def right_click(self, x, y):
+        sp.run(["xdotool", "mousemove", str(self.x + x), str(self.y + y), "click", "3"],
                env=self.env, check=True, timeout=5)
 
     def move_client(self, x, y):
@@ -542,7 +561,46 @@ def exercise_theme(session, theme, palette, screenshots, compact):
 
     wait(menu_focused, timeout=4)
     shot("menu-focus")
-    session.key("Escape")  # close the menu, then check focus cycling/clearing below
+    session.key("Escape")
+    session.move_client(session.w - 20, 60)
+
+    def focus_returned():
+        d = session.capture()
+        b = has(d, palette["FOCUS"], 10)
+        if not b:
+            return None
+        dx = abs((b[0] + b[2]) // 2 - (more_ring[0] + more_ring[2]) // 2)
+        dy = abs((b[1] + b[3]) // 2 - (more_ring[1] + more_ring[3]) // 2)
+        return b if dx <= 8 and dy <= 8 else None
+
+    wait(focus_returned, timeout=10)
+    shot("focus-restored")
+    time.sleep(pause)
+
+    # 5b. History Undo: right-click the playing row, choose Remove from history, undo with Ctrl+Z.
+    session.right_click(200, row0_y)
+    time.sleep(0.4)
+
+    def find_menu_bounds(data):
+        top = None
+        for y in range(130, session.h):
+            if count_matching(data, session.w, session.h,
+                              lambda c: near(c, palette["HOVER"], 3), 0, y, left_w, y + 1) >= 200:
+                top = y
+                break
+        if top is None:
+            return None
+        row = has(data, palette["HOVER"], 3, 0, top, left_w, top + 1)
+        return (top, row[0]) if row else None
+
+    bounds = wait(lambda: find_menu_bounds(session.capture()), timeout=3)
+    menu_top, menu_left = bounds
+    session.click_client(menu_left + 120, menu_top + 176)
+    wait(lambda: near(color_at(session.capture(), left_w - 8, row0_y), palette["SELECTED"], 1), timeout=8)
+    shot("history-removed")
+    session.key("ctrl+z")
+    wait(lambda: near(color_at(session.capture(), left_w - 8, row0_y), palette["PLAYING"], 1), timeout=8)
+    shot("history-undone")
     time.sleep(pause)
 
     # 6. Tab focus ring (distinct FOCUS token), moving with Tab, cleared by Escape.
@@ -564,6 +622,21 @@ def exercise_theme(session, theme, palette, screenshots, compact):
     wait(lambda: count_matching(session.capture(), session.w, session.h,
                                 lambda c: near(c, palette["FOCUS"], 10),
                                 0, 0, session.w, session.h) == 0)
+    time.sleep(pause)
+
+    # 7. Filtered-empty state offers Clear filter and recovers the list.
+    session.key("ctrl+f")
+    time.sleep(0.15)
+    session.key("z", "z", "z", "z")
+    time.sleep(0.35)
+    data = session.capture()
+    chip = count_matching(data, session.w, session.h,
+                          lambda c: near(c, palette["HOVER"], 3), 10, 168, 120, 205)
+    assert chip >= 60, f"{label}: Clear filter action missing in empty filtered list ({chip} px)"
+    shot("filter-empty")
+    session.click_client(56, 187)
+    wait(lambda: near(color_at(session.capture(), left_w - 8, row0_y), palette["PLAYING"], 1), timeout=8)
+    shot("filter-cleared")
     time.sleep(pause)
 
 
@@ -596,6 +669,73 @@ def run_theme(theme, root, out_dir, compact):
     return case
 
 
+def up_next_count(root):
+    path = root / "XDG_DATA_HOME/gputube/up_next.json"
+    try:
+        return len(json.loads(path.read_text()))
+    except (OSError, ValueError):
+        return None
+
+
+def run_queue_case(theme, root, out_dir):
+    palette = THEMES[theme]
+    screenshots = []
+    case = dict(name=f"{theme}-queue", title=f"{theme.capitalize()} Play-all queue protection",
+                status="passed", duration_ms=0, screenshots=screenshots, video=None)
+    session = Session(root, theme, out_dir, True, True, label=f"{theme}-queue")
+    try:
+        with session:
+            try:
+                time.sleep(0.8)
+                screenshots.append(session.save(f"{session.label}-playlists.png"))
+
+                def prompt_ready():
+                    data = session.capture()
+                    b = bbox(data, session.w, session.h,
+                             lambda c: near(c, palette["ACCENT"], 5),
+                             300, 240, 1000, 660)
+                    return data if b and b[4] >= 1000 else None
+
+                def open_prompt():
+                    session.click_client(553, 64)
+                    wait(prompt_ready, timeout=8)
+
+                session.click_client(150, 153)  # open Queue Test Playlist
+                time.sleep(0.7)
+                open_prompt()
+                screenshots.append(session.save(f"{session.label}-prompt.png"))
+                assert up_next_count(root) == 3, "queue prompt appeared after modifying Up next"
+                session.key("Escape")
+                time.sleep(0.3)
+                assert up_next_count(root) == 3, "Esc changed Up next"
+                wait(lambda: not prompt_ready(), timeout=3)
+                open_prompt()
+                session.key("k")
+                wait(lambda: up_next_count(root) == 3, timeout=8)
+                wait(lambda: bbox(session.capture(), session.w, session.h,
+                                  lambda c: near(c, palette["PLAYING"], 1),
+                                  0, 0, int(session.w * 0.45), session.h), timeout=4)
+                time.sleep(0.35)
+                screenshots.append(session.save(f"{session.label}-kept.png"))
+                open_prompt()
+                session.key("r")
+                wait(lambda: up_next_count(root) == 0, timeout=8)
+                time.sleep(0.35)
+                screenshots.append(session.save(f"{session.label}-replaced.png"))
+            except Exception as e:
+                case["status"] = "failed"
+                case["error"] = f"{type(e).__name__}: {e}"
+                try:
+                    screenshots.append(session.save(f"{session.label}-failed.png"))
+                except Exception:
+                    pass
+    except Exception as e:
+        if case["status"] == "passed":
+            case["status"] = "failed"
+            case["error"] = f"{type(e).__name__}: {e}"
+    return case
+
+
 def main():
     if not APP.exists():
         raise SystemExit(f"app binary not found: {APP} (build first)")
@@ -621,6 +761,19 @@ def main():
                     results["failed"] += 1
                     print(f"FAIL {case['name']} ({case['duration_ms']} ms): {case['error']}")
                 results["cases"].append(case)
+        for theme in ("dark", "light"):
+            started = time.monotonic()
+            root = Path(tmp) / f"{theme}-queue"
+            root.mkdir()
+            case = run_queue_case(theme, root, OUT)
+            case["duration_ms"] = round((time.monotonic() - started) * 1000)
+            if case["status"] == "passed":
+                results["passed"] += 1
+                print(f"PASS {case['name']} ({case['duration_ms']} ms)")
+            else:
+                results["failed"] += 1
+                print(f"FAIL {case['name']} ({case['duration_ms']} ms): {case['error']}")
+            results["cases"].append(case)
     (OUT / "results.json").write_text(json.dumps(results, indent=2))
     print(f"UI e2e: {results['passed']} passed, {results['failed']} failed")
     if results["failed"]:

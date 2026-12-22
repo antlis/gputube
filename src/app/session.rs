@@ -63,6 +63,9 @@ impl GpuTube {
     }
 
     pub(crate) fn open_picker(&mut self, picker: Picker, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.is_none() && self.video_menu.is_none() && self.queue_prompt.is_none() {
+            self.focus_return = self.kb_focus;
+        }
         self.picker = Some(picker);
         if picker == Picker::Chapters {
             self.chapter_tab = if self.chapter_list().is_empty() { ChapterTab::Transcript } else { ChapterTab::Chapters };
@@ -83,10 +86,12 @@ impl GpuTube {
         cx.notify();
     }
 
-    pub(crate) fn close_picker(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.picker.take() == Some(Picker::Chapters) {
             self.chapter_shown = None;
         }
+        self.kb_focus = self.focus_return.take();
+        window.focus(&self.root_focus);
         self.sync_embed();
         cx.notify();
     }
@@ -158,8 +163,8 @@ impl GpuTube {
         cx.notify();
     }
 
-    pub(crate) fn pick_chapter(&mut self, start: f64, cx: &mut Context<Self>) {
-        self.close_picker(cx);
+    pub(crate) fn pick_chapter(&mut self, start: f64, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_picker(window, cx);
         self.seek_to(start, cx);
     }
 
@@ -177,29 +182,30 @@ impl GpuTube {
     }
 
     /// Type to filter, Enter selects the first match, Esc closes.
-    pub(crate) fn picker_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn picker_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match edit_text(&mut self.caret, "picker", &mut self.picker_filter, ev, cx) {
             Edit::Submit if self.picker == Some(Picker::Chapters) => match self.chapter_tab {
                 ChapterTab::Chapters => {
                     let chapters = self.chapter_list();
                     if let Some(&i) = chapter_matches(&chapters, &self.picker_filter).first() {
-                        self.pick_chapter(chapters[i].0, cx);
+                        let start = chapters[i].0;
+                        self.pick_chapter(start, window, cx);
                     }
                 }
                 ChapterTab::Transcript => {
                     if let Some((start, _)) = self.transcript_lines().first() {
                         let start = *start;
-                        self.close_picker(cx);
+                        self.close_picker(window, cx);
                         self.seek_link(start, cx);
                     }
                 }
             },
             Edit::Submit => {
                 if let Some(g) = self.save_targets().into_iter().next() {
-                    self.save_to(g, cx);
+                    self.save_to(g, window, cx);
                 }
             }
-            Edit::Cancel => self.close_picker(cx),
+            Edit::Cancel => self.close_picker(window, cx),
             Edit::Changed => self.picker_filter_changed(),
             Edit::Moved => {}
             Edit::Ignored => {
@@ -517,6 +523,7 @@ impl GpuTube {
         self.watch_later = Load::Idle;
         self.playlist_owner = None;
         self.picker = None;
+        self.focus_return = None;
         self.save_editable = None;
         self.menu_lists = None;
         self.video_menu = None;
@@ -1016,9 +1023,9 @@ impl GpuTube {
         });
     }
 
-    pub(crate) fn save_to(&mut self, playlist: Group, cx: &mut Context<Self>) {
+    pub(crate) fn save_to(&mut self, playlist: Group, window: &mut Window, cx: &mut Context<Self>) {
         let Some(video) = self.current.clone() else { return };
-        self.close_picker(cx);
+        self.close_picker(window, cx);
         self.save_video_to(video, playlist, cx);
     }
 
@@ -1128,27 +1135,76 @@ impl GpuTube {
         cx.notify();
     }
 
-    /// Drop `id` from the history list here. YouTube's own history can't be changed from the app,
-    /// so an entry that came from it is hidden until the next refresh brings it back.
+    /// Drop `id` from the history list here, remembering the exact entries and positions so
+    /// Undo can put them back. YouTube's own history can't be changed from the app, so an entry
+    /// that came from it may return on refresh.
     pub(crate) fn forget_video(&mut self, id: &str, cx: &mut Context<Self>) {
-        let existed = self.history.items.iter().any(|w| w.video.id == id);
-        self.history.items.retain(|w| w.video.id != id);
-        self.history.save();
-        if self.local_data() || !self.cfg.has_auth() {
-            self.notice = Some(if existed { "Removed from history" } else { "Not in history" }.into());
+        let local_pos = self.history.items.iter().position(|w| w.video.id == id);
+        let local = local_pos.map(|pos| {
+            let watched = self.history.items.remove(pos);
+            (pos, watched)
+        });
+        if local.is_some() {
+            self.history.save();
+        }
+        let mut remote = None;
+        if !self.local_data() && self.cfg.has_auth() {
+            let remote_pos = self.yt_history.items().iter().position(|v| v.id == id);
+            if let Some(pos) = remote_pos {
+                let video = match &mut self.yt_history {
+                    Load::Ready(v) | Load::Loading(v) => v.remove(pos),
+                    _ => {
+                        debug_assert!(false, "yt_history.items() was not empty");
+                        return;
+                    }
+                };
+                store::save_list("history", self.yt_history.items());
+                remote = Some((pos, video));
+            }
+        }
+        if local.is_none() && remote.is_none() {
+            self.notice = Some("Not in history".into());
             cx.notify();
             return;
         }
-        let from_youtube = self.yt_history.items().iter().any(|v| v.id == id);
-        if let Load::Ready(v) | Load::Loading(v) = &mut self.yt_history {
-            v.retain(|x| x.id != id);
-        }
-        store::save_list("history", self.yt_history.items());
-        self.notice = Some(if from_youtube {
-            "Removed here. It stays in your YouTube history and may come back on refresh.".into()
+        let message = if remote.is_some() {
+            "Removed here. Local progress stays only if undone; YouTube may bring it back on refresh."
         } else {
-            "Removed from history".into()
+            "Removed from history. Local progress stays only if undone."
+        };
+        self.history_undo = Some(HistoryUndo {
+            id: id.to_string(),
+            message: message.into(),
+            local,
+            remote,
+            at: Instant::now(),
         });
+        self.notice = None;
+        self.notice_seen = None;
+        cx.notify();
+    }
+
+    /// Put the last removed History entry back at its exact position, including local progress.
+    pub(crate) fn undo_history_removal(&mut self, cx: &mut Context<Self>) {
+        let Some(u) = self.history_undo.take() else { return };
+        if let Some((pos, watched)) = u.local {
+            if !self.history.items.iter().any(|w| w.video.id == u.id) {
+                let pos = pos.min(self.history.items.len());
+                self.history.items.insert(pos, watched);
+                self.history.save();
+            }
+        }
+        if let Some((pos, video)) = u.remote {
+            if let Load::Ready(v) | Load::Loading(v) = &mut self.yt_history {
+                if !v.iter().any(|x| x.id == u.id) {
+                    let pos = pos.min(v.len());
+                    v.insert(pos, video);
+                }
+            }
+            store::save_list("history", self.yt_history.items());
+        }
+        self.notice = Some("Restored to history".into());
+        self.notice_seen = None;
         cx.notify();
     }
 

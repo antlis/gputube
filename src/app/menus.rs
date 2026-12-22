@@ -13,6 +13,9 @@ impl GpuTube {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        if self.video_menu.is_none() && self.picker.is_none() && self.queue_prompt.is_none() {
+            self.focus_return = self.kb_focus;
+        }
         self.channel_menu = None;
         self.menu_queue = queue;
         self.menu_history = false;
@@ -125,6 +128,7 @@ impl GpuTube {
     pub(crate) fn close_video_menu(&mut self, cx: &mut Context<Self>) {
         let over_player = self.video_menu.as_ref().is_some_and(|m| m.2);
         self.video_menu = None;
+        self.kb_focus = self.focus_return.take();
         self.player_menu = false;
         self.gear_menu = false;
         self.quality_menu = false;

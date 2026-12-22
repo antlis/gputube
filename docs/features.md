@@ -52,7 +52,9 @@ stay saved on this device whichever mode you choose.
   **Hide/Show**, resizable with a drag bar), then your YouTube history in YouTube's own order,
   each entry with the day you watched it ("Today", "Saturday", …), then what only this app has
   seen. Local history rows show when they were watched ("Today, 14:32", "Dec 20, 14:32"). With
-  Shorts on, Videos and Shorts have their own tabs.
+  Shorts on, Videos and Shorts have their own tabs. **Remove from history** hides the row with
+  an **Undo (Ctrl+Z)** toast that restores its exact position, finished state, watched time and
+  local progress; the toast says when YouTube's own history may sync the entry back on refresh.
 - **Local only mode**: Settings → SHOW → **Local only** uses subscriptions, playlists and history
   stored on this device instead of your YouTube account's, even while you are signed in. Local
   subscriptions can be added/removed from channels and videos; local playlists can be created,
@@ -101,7 +103,10 @@ stay saved on this device whichever mode you choose.
   queue, Watch later, playlist actions, History removal, download and copy actions. Hovering a
   row also shows quick Add to Up next / Watch later buttons without reserving a hidden rail.
 - Lists appear instantly from a local cache and refresh in the background; long lists stream
-  in as yt-dlp produces them.
+  in as yt-dlp produces them. Failed loads offer **Retry** (and **Open Settings** when the login
+  needs reconnecting); a filter with no matches offers **Clear filter**, and an empty Shorts
+  History offers **Show Videos**. Closing a menu or picker returns the Tab focus ring to the
+  control that opened it.
 
 ## Playlists done right
 
@@ -165,8 +170,10 @@ stay saved on this device whichever mode you choose.
 - **Up next** queue (add with the `+` on any row); otherwise Next/autoplay continues through the
   list you picked the video from. When Next takes a video from Up next, a notice says so (and
   the Next button's tooltip names it).
-  Playing a whole playlist (the **Play** icon in its header, or right-click, **Play**) empties
-  Up next first, so Next follows the playlist.
+  Playing a whole playlist (the **Play** icon in its header, or right-click, **Play**) when
+  Up next is non-empty asks first: **Keep Up next and play (K)** lets the playlist play through
+  first while leaving Up next intact for afterward, **Replace Up next and play (R)** clears the
+  old queue, and **Esc** cancels without changing anything.
 - **Picture-in-picture**: move playback into a small always-on-top mpv window and keep
   browsing.
 - **Play in separate window** (right click on a video, in a list or on the player): the video

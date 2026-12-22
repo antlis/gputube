@@ -1,19 +1,32 @@
 use super::*;
 
 impl GpuTube {
-    /// What Next / autoplay plays: the Up next queue first, then the list the video came from.
+    /// What Next / autoplay plays: a kept playlist first, then Up next, then the list the video
+    /// came from.
     pub fn next_video(&self) -> Option<Video> {
+        if self.queue_leads_next {
+            if let Some(v) = self.neighbor(1) {
+                return Some(v);
+            }
+            return self.up_next.first().cloned();
+        }
         self.up_next.first().cloned().or_else(|| self.neighbor(1))
     }
 
-    /// Play the next video (from Up next, or the list).
+    /// Play the next video (from the kept playlist, Up next, or the list).
     pub fn play_next(&mut self, cx: &mut Context<Self>) {
-        let from_queue = !self.up_next.is_empty();
-        let Some(v) = self.next_video() else { return };
+        let playlist_next = self.queue_leads_next.then(|| self.neighbor(1)).flatten();
+        let up_next = self.up_next.first().cloned();
+        let from_playlist = playlist_next.is_some();
+        if !from_playlist {
+            self.queue_leads_next = false;
+        }
+        let next = playlist_next.or(up_next.clone()).or_else(|| self.neighbor(1));
+        let Some(v) = next else { return };
         let title = v.title.clone();
         self.play(v, None, cx);
         // After `play`, which clears notices.
-        if from_queue {
+        if !from_playlist && up_next.is_some() {
             self.notice = Some(format!("Next from Up next: {title}"));
         }
     }
@@ -55,15 +68,53 @@ impl GpuTube {
         cx.notify();
     }
 
-    /// Play `videos` here as the queue, from the first. Up next is emptied first: it would otherwise
-    /// take over at the first Next, and the point of playing a playlist is to hear it through.
-    pub(crate) fn play_all(&mut self, videos: Vec<Video>, cx: &mut Context<Self>) {
-        let Some(first) = videos.first().cloned() else { return };
+    /// Play a list from the first. A non-empty Up next is protected by a Keep/Replace prompt;
+    /// `K` lets the playlist lead while keeping Up next, `R` replaces it, Escape cancels.
+    pub(crate) fn play_all(&mut self, videos: Vec<Video>, label: impl Into<String>, cx: &mut Context<Self>) {
+        if videos.is_empty() {
+            return;
+        }
         if !self.up_next.is_empty() {
+            if self.queue_prompt.is_none() && self.picker.is_none() && self.video_menu.is_none() {
+                self.focus_return = self.kb_focus;
+            }
+            self.queue_prompt = Some(QueuePrompt { videos, label: label.into() });
+            self.notice = None;
+            cx.notify();
+            return;
+        }
+        self.start_queue(videos, cx);
+    }
+
+    fn start_queue(&mut self, videos: Vec<Video>, cx: &mut Context<Self>) {
+        let Some(first) = videos.first().cloned() else { return };
+        self.play_queue(first, Some(videos.into()), true, cx);
+    }
+
+    pub(crate) fn resolve_queue_prompt(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.queue_prompt.take() else { return };
+        self.kb_focus = self.focus_return.take();
+        window.focus(&self.root_focus);
+        if !keep {
             self.up_next.clear();
             let _ = store::save_data("up_next", &self.up_next);
         }
-        self.play(first, Some(videos.into()), cx);
+        let count = p.videos.len();
+        self.start_queue(p.videos, cx);
+        self.notice = Some(if keep {
+            format!("Playing {} ({count}) — Up next kept ({} queued)", p.label, self.up_next.len())
+        } else {
+            format!("Playing {} ({count}) — Up next replaced", p.label)
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_queue_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.queue_prompt.take().is_some() {
+            self.kb_focus = self.focus_return.take();
+            window.focus(&self.root_focus);
+            cx.notify();
+        }
     }
 
     /// Play a playlist here without opening it: all its videos are listed, then the first plays
@@ -74,7 +125,7 @@ impl GpuTube {
             if let Load::Ready(v) = &self.playlists.videos {
                 let videos = self.visible(v);
                 if !videos.is_empty() {
-                    self.play_all(videos, cx);
+                    self.play_all(videos, group.title.clone(), cx);
                     return;
                 }
             }
@@ -85,7 +136,7 @@ impl GpuTube {
                 if videos.is_empty() {
                     self.notice = Some(format!("{} has no videos", group.title));
                 } else {
-                    self.play_all(videos, cx);
+                    self.play_all(videos, group.title.clone(), cx);
                 }
                 cx.notify();
                 return;
@@ -106,7 +157,7 @@ impl GpuTube {
                         this.notice = Some(format!("{} has no videos", group.title));
                         cx.notify();
                     } else {
-                        this.play_all(videos, cx);
+                        this.play_all(videos, group.title.clone(), cx);
                     }
                 }
                 Err(e) => {

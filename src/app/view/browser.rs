@@ -331,8 +331,11 @@ impl GpuTube {
     /// The Downloads tab: videos saved with Download, newest first, played from their files.
     pub(crate) fn render_downloads(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let videos = self.library_videos();
-        let body = if videos.is_empty() {
-            self.status("No matches.")
+        let filtering = !self.list_filter.trim().is_empty();
+        let body = if videos.is_empty() && filtering {
+            self.clear_filter_status("No downloads match this filter.", cx)
+        } else if videos.is_empty() {
+            self.status("No downloads yet. Use Download under the player.")
         } else {
             self.video_list("downloads", &videos, Some(0), cx)
         };
@@ -354,6 +357,13 @@ impl GpuTube {
             } else {
                 self.fetch(cx, "watch-later", |s| &mut s.watch_later, Some("watch-later".into()), |cfg, on| yt::group_videos(cfg, ":ytwatchlater", on));
             }
+        }
+        let watch_later_failed = match &self.watch_later {
+            Load::Failed(e) => Some(e.clone()),
+            _ => None,
+        };
+        if let Some(e) = watch_later_failed {
+            return self.failed_state(&e, cx);
         }
         if let Some(p) = self.placeholder(&self.watch_later, "Watch later is empty.", Rows::Videos) {
             return p;
@@ -767,6 +777,82 @@ impl GpuTube {
         div().p_4().text_sm().text_color(themed(MUTED)).child(msg.into()).into_any_element()
     }
 
+    pub(crate) fn status_with_action(
+        &self,
+        msg: impl Into<SharedString>,
+        id: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        div()
+            .p_4()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .text_sm()
+            .text_color(themed(MUTED))
+            .child(msg.into())
+            .child(
+                self.chip(id, label, false)
+                    .on_click_hinted(&self.hint_reg(), cx, move |this, _, window, cx| action(this, window, cx)),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn clear_filter_status(&self, msg: impl Into<SharedString>, cx: &mut Context<Self>) -> AnyElement {
+        self.status_with_action(msg, "clear-list-filter", "Clear filter", cx, |this, _, cx| {
+            this.list_filter.clear();
+            this.vim_cursor = 0;
+            cx.notify();
+        })
+    }
+
+    fn history_no_shorts(&self, cx: &mut Context<Self>) -> AnyElement {
+        self.status_with_action("No Shorts.", "history-videos", "Show Videos", cx, |this, _, cx| {
+            this.history_view = ChannelView::Videos;
+            cx.notify();
+        })
+    }
+
+    pub(crate) fn failed_state(&mut self, e: &str, cx: &mut Context<Self>) -> AnyElement {
+        let needs_connect = !self.cfg.has_auth() || looks_like_login_error(e);
+        let message = if self.cfg.has_auth() && looks_like_login_error(e) {
+            format!("{}\n\nYour YouTube login isn't working. Settings → Account lets you try again or connect another browser.", session_hint(e.to_string()))
+        } else if self.cfg.has_auth() {
+            e.to_string()
+        } else {
+            format!("{e}\n\n{}", self.needs_login())
+        };
+        div()
+            .p_4()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .text_sm()
+            .text_color(themed(MUTED))
+            .child(message)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        self.chip("retry-load", "Retry", true)
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.retry_current(cx)),
+                    )
+                    .when(needs_connect, |d| {
+                        d.child(
+                            self.chip("open-settings", "Open Settings", false)
+                                .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.select_tab(Tab::Settings, cx)),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
     /// The hint appended to any error while logged out, also shown on its own for a list
     /// that never loaded.
     pub(crate) fn needs_login(&self) -> &'static str {
@@ -800,8 +886,13 @@ impl GpuTube {
     /// while logged out.
     pub(crate) fn render_anon(&mut self, id: &'static str, cx: &mut Context<Self>) -> AnyElement {
         match &self.anon {
-            Load::Failed(e) => return self.status(e.clone()),
-            Load::Ready(v) if v.is_empty() => return self.status("No videos.".to_string()),
+            Load::Failed(e) => {
+                let e = e.clone();
+                return self.failed_state(&e, cx);
+            }
+            Load::Ready(v) if v.is_empty() => {
+                return self.status_with_action("No videos.", "retry-home", "Refresh", cx, |this, _, cx| this.retry_current(cx));
+            }
             // A refresh keeps the previous mix on screen until the new one arrives.
             Load::Ready(v) | Load::Loading(v) if !v.is_empty() => {}
             _ => return skeleton(Rows::Videos),
@@ -847,6 +938,20 @@ impl GpuTube {
                 return self.render_recent_searches(cx);
             }
             Tab::Search => {
+                let failed = match &self.search {
+                    Load::Failed(e) => Some(e.clone()),
+                    _ => None,
+                };
+                if let Some(e) = failed {
+                    return self.failed_state(&e, cx);
+                }
+                if matches!(&self.search, Load::Ready(v) if v.is_empty()) {
+                    return self.status_with_action("No results.", "clear-search", "Clear search", cx, |this, window, cx| {
+                        this.query.clear();
+                        this.search = Load::Idle;
+                        this.open_search(window, cx);
+                    });
+                }
                 return match self.placeholder(&self.search, "No results.", Rows::Videos) {
                     Some(p) => p,
                     None => self.video_list("search", &self.search.items().to_vec(), Some(0), cx),
@@ -870,17 +975,34 @@ impl GpuTube {
         let partial: Vec<_> = if collapsed { Vec::new() } else { self.continuing().cloned().collect() };
         let videos: Arc<[Video]> = self.history_videos().cloned().collect();
         if videos.is_empty() && !self.list_filter.trim().is_empty() {
-            return self.status("No matches.");
+            return self.clear_filter_status("No matches.", cx);
         }
         if videos.is_empty() {
             if self.history_local() {
-                return self.status(if self.history_shorts() { "No Shorts." } else { "Nothing here." });
+                return if self.history_shorts() {
+                    self.history_no_shorts(cx)
+                } else {
+                    self.status("No history yet. Watch something and it appears here.")
+                };
+            }
+            let failed = match &self.yt_history {
+                Load::Failed(e) => Some(e.clone()),
+                _ => None,
+            };
+            if let Some(e) = failed {
+                return self.failed_state(&e, cx);
+            }
+            if matches!(&self.yt_history, Load::Ready(v) if v.is_empty()) {
+                if self.history_shorts() {
+                    return self.history_no_shorts(cx);
+                }
+                return self.status_with_action("Nothing here.", "refresh-history", "Refresh", cx, |this, _, cx| this.retry_current(cx));
             }
             if let Some(p) = self.placeholder(&self.yt_history, "Nothing here.", Rows::Videos) {
                 return p;
             }
             if self.history_shorts() {
-                return self.status("No Shorts.");
+                return self.history_no_shorts(cx);
             }
         }
         if continuing_count == 0 {
@@ -1057,7 +1179,8 @@ impl GpuTube {
                 self.icon_chip("play-all", "play", false, "Play the whole playlist").on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
                     cx.stop_propagation();
                     let videos = this.visible(&this.browser_videos(tab));
-                    this.play_all(videos, cx);
+                    let label = this.browser_ref(tab).open.as_ref().map_or_else(|| "this list".to_string(), |g| g.title.clone());
+                    this.play_all(videos, label, cx);
                 })
             });
             let cast_button = (tab == Tab::Playlists && self.cast_available()).then(|| {
@@ -1079,11 +1202,19 @@ impl GpuTube {
                 ChannelView::Live => "No live streams.",
                 ChannelView::Videos => "No videos.",
             };
+            let videos_failed = match videos {
+                Load::Failed(e) => Some(e.clone()),
+                _ => None,
+            };
             let shown = self.browser_videos(tab);
-            let body = match self.placeholder(videos, empty, Rows::Videos) {
-                Some(p) => p,
-                None if shown.is_empty() && !self.list_filter.trim().is_empty() => self.status("No matches."),
-                None => self.video_list("group", &shown, Some(0), cx),
+            let body = if let Some(e) = videos_failed {
+                self.failed_state(&e, cx)
+            } else {
+                match self.placeholder(videos, empty, Rows::Videos) {
+                    Some(p) => p,
+                    None if shown.is_empty() && !self.list_filter.trim().is_empty() => self.clear_filter_status("No matches.", cx),
+                    None => self.video_list("group", &shown, Some(0), cx),
+                }
             };
             return div()
                 .flex()
@@ -1144,7 +1275,19 @@ impl GpuTube {
                 .child(body)
                 .into_any_element();
         }
+        let groups_failed = match &self.browser_ref(tab).groups {
+            Load::Failed(e) => Some(e.clone()),
+            _ => None,
+        };
+        if let Some(e) = groups_failed {
+            return self.failed_state(&e, cx);
+        }
         let groups = &self.browser_ref(tab).groups;
+        if !self.list_filter.trim().is_empty()
+            && matches!(groups, Load::Ready(v) if self.group_items(tab, &HashMap::new()).is_empty())
+        {
+            return self.clear_filter_status("No matches.", cx);
+        }
         if let Some(p) = self.placeholder(groups, "Nothing here.", Rows::Groups) {
             return p;
         }
@@ -1180,11 +1323,19 @@ impl GpuTube {
                 );
             let body = if self.subs_live {
                 let live = self.live_videos();
-                match self.placeholder(&self.live, "No live streams right now.", Rows::Videos) {
-                    Some(p) => p,
-                    None if live.is_empty() && live_count > 0 => self.status("No matches."),
-                    None if live.is_empty() => self.status("No live streams right now."),
-                    None => self.video_list("live", &live, Some(0), cx),
+                let live_failed = match &self.live {
+                    Load::Failed(e) => Some(e.clone()),
+                    _ => None,
+                };
+                if let Some(e) = live_failed {
+                    self.failed_state(&e, cx)
+                } else {
+                    match self.placeholder(&self.live, "No live streams right now.", Rows::Videos) {
+                        Some(p) => p,
+                        None if live.is_empty() && !self.list_filter.trim().is_empty() => self.clear_filter_status("No matches.", cx),
+                        None if live.is_empty() => self.status_with_action("No live streams right now.", "retry-live", "Refresh", cx, |this, _, cx| this.retry_current(cx)),
+                        None => self.video_list("live", &live, Some(0), cx),
+                    }
                 }
             } else {
                 self.channel_or_playlist_list(tab, list_id, cx)
@@ -1330,7 +1481,14 @@ impl GpuTube {
             return self.render_anon("recs", cx);
         }
         if self.settings.custom_recs && self.settings.rec_topics.trim_matches(|c: char| c == ',' || c.is_whitespace()).is_empty() {
-            return self.status("Add topics in Settings → Recommendations.");
+            return self.status_with_action("No topics selected.", "open-rec-settings", "Open Settings", cx, |this, _, cx| this.select_tab(Tab::Settings, cx));
+        }
+        let recs_failed = match &self.recs {
+            Load::Failed(e) => Some(e.clone()),
+            _ => None,
+        };
+        if let Some(e) = recs_failed {
+            return self.failed_state(&e, cx);
         }
         if let Some(p) = self.placeholder(&self.recs, "No recommendations.", Rows::Videos) {
             return p;

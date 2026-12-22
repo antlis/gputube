@@ -268,6 +268,37 @@ impl GpuTube {
         cx.notify();
     }
 
+    /// Retry the failed list or current video's loaded detail from the same controls.
+    pub(crate) fn retry_current(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.tab, Tab::Settings | Tab::Downloads) {
+            self.load_tab(cx);
+        }
+        if matches!(self.recs, Load::Failed(_)) {
+            self.load_recs(cx);
+        }
+        if matches!(self.anon, Load::Failed(_)) {
+            self.load_anon(cx);
+        }
+        if matches!(self.watch_later, Load::Failed(_)) {
+            self.watch_later = Load::Idle;
+        }
+        if self.current.is_some() {
+            if matches!(self.description, Load::Failed(_)) {
+                self.description_for = None;
+                self.description = Load::Idle;
+            }
+            if matches!(self.transcript, Load::Failed(_)) {
+                self.transcript_for = None;
+                self.transcript = Load::Idle;
+            }
+            if matches!(self.comments, Load::Failed(_)) {
+                self.comments_for = None;
+                self.comments = Load::Idle;
+            }
+        }
+        cx.notify();
+    }
+
     pub(crate) fn load_tab(&mut self, cx: &mut Context<Self>) {
         match self.tab {
             Tab::Settings => {}

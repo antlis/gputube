@@ -166,6 +166,11 @@ impl GpuTube {
 
     /// Play `video`; `queue` is the list it was picked from (None keeps the current one).
     pub(crate) fn play(&mut self, video: Video, queue: Option<Arc<[Video]>>, cx: &mut Context<Self>) {
+        self.play_queue(video, queue, false, cx);
+    }
+
+    /// `play`, choosing whether a kept playlist leads Next before Up next.
+    pub(crate) fn play_queue(&mut self, video: Video, queue: Option<Arc<[Video]>>, leads_next: bool, cx: &mut Context<Self>) {
         // A deliberate replay gets a new retry budget, even for the same ID.
         self.stall_retried = None;
         self.end_retried = None;
@@ -173,6 +178,7 @@ impl GpuTube {
         self.text_sel = None;
         if let Some(queue) = queue {
             self.queue = queue;
+            self.queue_leads_next = leads_next;
         }
         if !self.nav_moving {
             // Playing something new drops what "forward" would have gone to, as in a browser.
@@ -470,7 +476,9 @@ impl GpuTube {
             }
         }
         let quality = self.picked_quality();
-        self.picker = None;
+        if self.picker.take().is_some() && self.video_menu.is_none() && self.queue_prompt.is_none() {
+            self.focus_return = None;
+        }
         self.notice = None;
         // Windows has no console: a player that did not take the video has to say so on screen.
         let url = self.media_path(&video);
