@@ -1,6 +1,6 @@
 [package]
 name = "gputube"
-version = "0.56.0"
+version = "0.57.0"
 edition = "2024"
 default-run = "gputube"
 description = "Lightweight, configurable YouTube desktop client: GPUI, embedded mpv, yt-dlp"

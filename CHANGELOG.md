@@ -4,10 +4,10 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
-## Unreleased
+## 0.57.0 - 2026-12-22
 
 - Refreshed the interface with a warm-tinted, higher-contrast theme (dark and light), a fixed type scale and readable labels, ghost icon buttons, a hover rail for row actions with tooltips above them, and thumbs up/down beside the like count above the channel name.
-- Chapters became **In this video** in the player controls' hover bar (and stays in the action row when the hover bar is off): a picker with Chapters and Transcript tabs. Chapter rows show the title above a time badge; Transcript lines wrap to the available width, and a **Sync to video time** button scrolls back to the playing line.
+- Chapters became **In this video** in the player controls' hover bar (it also stays in the action row when the hover bar is off): a picker with Chapters and Transcript tabs. Chapter rows show the title above a time badge; Transcript lines wrap to the available width, and a **Sync to video time** button scrolls back to the playing line.
 - Select and copy chapter titles, chapter times and transcript lines in the In this video picker with Ctrl+C.
 - When YouTube rate-limits auto-translated captions (HTTP 429), fall back to the original-language auto-captions instead of showing an error.
 - Transcript rows are grouped into multiline paragraphs like YouTube's, captions are prefetched when a video starts and the original auto track is fetched alongside the translated one, and auto-caption phrases count characters rather than bytes (so non-Latin captions no longer split every few words).
