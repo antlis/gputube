@@ -43,6 +43,10 @@ fn search_chip(
 
 impl Render for GpuTube {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "linux")]
+        if let Some(embed) = &self.embed {
+            Embed::sync_workspace(embed, window, cx);
+        }
         if let (true, Some(video)) = (self.fullscreen, self.current.clone()) {
             // Only the video; f / Esc (here, or in mpv with its hotkeys on) and a double click leave fullscreen.
             if window.focused(cx).is_none() {

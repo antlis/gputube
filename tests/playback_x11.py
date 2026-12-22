@@ -17,6 +17,8 @@ from native_sabr import fixture
 
 # TEST_CHAPTERS=1 runs the picker scenario instead, with xdotool on the 1280x900 Xvfb display.
 CHAPTERS = os.getenv("TEST_CHAPTERS") == "1"
+# TEST_WORKSPACES=1 samples the X11 root window across i3 workspace switches.
+WORKSPACES = os.getenv("TEST_WORKSPACES") == "1"
 GPU = os.getenv("TEST_X11_GPU") == "1"
 APP = Path(os.getenv("TEST_APP", "target/debug/gputube")).resolve()
 HELPER = Path("target/debug/sabr-probe").resolve()
@@ -164,6 +166,57 @@ def exercise_chapters(env, cli, visible):
     print("Chapter previews, narrow layout, wrapping, filtering, seeking and both picker close buttons passed")
 
 
+def exercise_workspaces(env, cli):
+    import ctypes as c
+
+    # Read the sidebar and testsrc2 video in one server snapshot. Spawning
+    # ImageMagick for every sample misses flashes lasting just one frame.
+    x = c.CDLL("libX11.so.6")
+    x.XOpenDisplay.restype = x.XGetImage.restype = c.c_void_p
+    display = c.c_void_p(x.XOpenDisplay(env["DISPLAY"].encode()))
+    assert display
+    root = x.XDefaultRootWindow(display)
+
+    def sample():
+        image = c.c_void_p(x.XGetImage(display, root, 30, 120, 1150, 1, -1, 2))
+        assert image
+        try:
+            sidebar = x.XGetPixel(image, 0, 0)
+            pixels = [x.XGetPixel(image, i, 0) for i in range(730, 1080, 25)]
+            colors = [(p & 255, p >> 8 & 255, p >> 16 & 255) for p in pixels]
+            return sidebar, any(max(rgb) - min(rgb) > 150 for rgb in colors)
+        finally:
+            x.XDestroyImage(image)
+
+    def switch(number):
+        sp.run(["i3-msg", "workspace", str(number)], env=env, check=True, timeout=4, stdout=sp.DEVNULL)
+
+    try:
+        sidebar, playing = sample()
+        assert playing
+        for i, delay in enumerate((.15, .5, .25, .6, .2)):
+            if i == 3:
+                assert "state: playing" in cli("status")
+                cli("pause")
+                wait(lambda: "state: paused" in cli("status"))
+            switch(2)
+            wait(lambda: sample()[0] != sidebar)
+            time.sleep(delay)
+            switch(1)
+            deadline = time.monotonic() + 3
+            while True:
+                left, video = sample()
+                assert not video or left == sidebar, "video appeared before the sidebar"
+                if video:
+                    break
+                assert time.monotonic() < deadline, "video did not return"
+                time.sleep(.001)
+        assert "state: paused" in cli("status")
+        print("Workspace switches restored the interface before playing and paused video")
+    finally:
+        x.XCloseDisplay(display)
+
+
 def exercise(root, stack):
     def launch(args, **opts):
         p = sp.Popen(args, text=True, **opts)
@@ -269,6 +322,11 @@ def exercise(root, stack):
     wait(visible)
     print(f"open to screen sample {(time.monotonic()-start)*1000:.0f} ms")
     wait(lambda: "state: playing" in cli("status"))
+    if WORKSPACES:
+        exercise_workspaces(env, cli)
+        cli("quit")
+        proc.wait(timeout=6)
+        return
     if CHAPTERS:
         exercise_chapters(env, cli, visible)
         cli("quit")
