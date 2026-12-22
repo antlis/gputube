@@ -417,6 +417,14 @@ def exercise_theme(session, theme, palette, screenshots, compact):
         return bbox(pixels, session.w, session.h, lambda c: near(c, color, tol),
                     x0, y0, session.w if x1 is None else x1, session.h if y1 is None else y1)
 
+    def row_has(pixels, color, tol=1, y=None):
+        """The row background is painted across the row even if a scrollbar or icon sits at the edge."""
+        y = row0_y if y is None else y
+        top = max(0, y - row_h // 2 + 4)
+        bottom = min(session.h, y + row_h // 2 - 4)
+        return count_matching(pixels, session.w, session.h, lambda c: near(c, color, tol),
+                              0, top, max(0, left_w - 24), bottom) >= 2000
+
     # 1. Theme surface + selected row.
     def selected_ready():
         d = session.capture()
@@ -431,8 +439,7 @@ def exercise_theme(session, theme, palette, screenshots, compact):
     assert sel and row_h - 6 <= sel[3] - sel[1] <= row_h + 6, \
         f"{label}: selected row height {sel}, expected {row_h}"
     row0_y = (sel[1] + sel[3]) // 2
-    assert near(color_at(data, left_w - 8, row0_y), palette["SELECTED"], 1), \
-        f"{theme}: selected row background"
+    assert row_has(data, palette["SELECTED"], 1), f"{theme}: selected row background"
     # More is always visible (not hidden until row hover) and duration sits on the thumbnail.
     more_px = count_matching(
         data, session.w, session.h, lambda c: near(c, palette["MUTED"], 35),
@@ -493,10 +500,8 @@ def exercise_theme(session, theme, palette, screenshots, compact):
     # 3. Hovered row; the selected row keeps its own state.
     yellow_y = (full[1] + full[3]) // 2
     session.move_client(left_w // 2, yellow_y)
-    data = wait(lambda: (d := session.capture()) and
-                near(color_at(d, left_w - 8, yellow_y), palette["HOVER"], 2) and d)
-    assert near(color_at(data, left_w - 8, row0_y), palette["SELECTED"], 1), \
-        f"{theme}: selected row changed on hover"
+    data = wait(lambda: (d := session.capture()) and row_has(d, palette["HOVER"], 2, yellow_y) and d)
+    assert row_has(data, palette["SELECTED"], 1), f"{theme}: selected row changed on hover"
     shot("hover")
     time.sleep(pause)
 
@@ -509,12 +514,10 @@ def exercise_theme(session, theme, palette, screenshots, compact):
     red_x = (red[0] + red[2]) // 2
     red_y = (red[1] + red[3]) // 2
     session.click_client(red_x, red_y)
-    data = wait(lambda: (d := session.capture()) and
-                near(color_at(d, left_w - 8, row0_y), palette["PLAYING"], 2) and d, timeout=8)
+    data = wait(lambda: (d := session.capture()) and row_has(d, palette["PLAYING"], 2) and d, timeout=8)
     # Hovering the playing row must keep its background and show the marker.
     session.move_client(left_w // 2, row0_y)
-    data = wait(lambda: (d := session.capture()) and
-                near(color_at(d, left_w - 8, row0_y), palette["PLAYING"], 2) and d)
+    data = wait(lambda: (d := session.capture()) and row_has(d, palette["PLAYING"], 2) and d)
     playing_accent = count_matching(
         data, session.w, session.h, lambda c: near(c, palette["ACCENT_TEXT"], 14),
         0, row0_y - 32, left_w, row0_y + 32,
@@ -533,9 +536,12 @@ def exercise_theme(session, theme, palette, screenshots, compact):
         time.sleep(0.12)
         data = session.capture()
         ring = has(data, palette["FOCUS"], 10, more_x0, more_y0, more_x1, more_y1)
-        if ring and ring[2] - ring[0] <= 40 and ring[3] - ring[1] <= row_h - 20:
-            more_ring = ring
-            break
+        if ring:
+            rw, rh = ring[2] - ring[0], ring[3] - ring[1]
+            cx, cy = (ring[0] + ring[2]) / 2, (ring[1] + ring[3]) / 2
+            if 24 <= rw <= 42 and 24 <= rh <= 42 and abs(cx - (left_w - 28)) <= 10 and abs(cy - row0_y) <= 10:
+                more_ring = ring
+                break
     assert more_ring, f"{label}: Tab could not reach row More button"
     shot("focus-more")
     session.key("Return")
@@ -596,10 +602,10 @@ def exercise_theme(session, theme, palette, screenshots, compact):
     bounds = wait(lambda: find_menu_bounds(session.capture()), timeout=3)
     menu_top, menu_left = bounds
     session.click_client(menu_left + 120, menu_top + 176)
-    wait(lambda: near(color_at(session.capture(), left_w - 8, row0_y), palette["SELECTED"], 1), timeout=8)
+    wait(lambda: row_has(session.capture(), palette["SELECTED"], 1), timeout=8)
     shot("history-removed")
     session.key("ctrl+z")
-    wait(lambda: near(color_at(session.capture(), left_w - 8, row0_y), palette["PLAYING"], 1), timeout=8)
+    wait(lambda: row_has(session.capture(), palette["PLAYING"], 1), timeout=8)
     shot("history-undone")
     time.sleep(pause)
 
@@ -635,7 +641,7 @@ def exercise_theme(session, theme, palette, screenshots, compact):
     assert chip >= 60, f"{label}: Clear filter action missing in empty filtered list ({chip} px)"
     shot("filter-empty")
     session.click_client(56, 187)
-    wait(lambda: near(color_at(session.capture(), left_w - 8, row0_y), palette["PLAYING"], 1), timeout=8)
+    wait(lambda: row_has(session.capture(), palette["PLAYING"], 1), timeout=8)
     shot("filter-cleared")
     time.sleep(pause)
 
