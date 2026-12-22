@@ -762,6 +762,8 @@ impl GpuTube {
                 self.recs = Load::Ready(Vec::new());
                 return;
             }
+            // Share the request generation so a source change invalidates stale rows.
+            // None disables both reads and writes to the YouTube home cache.
             let mix = self.settings.mix_topics;
             self.fetch(cx, "recs", |s| &mut s.recs, None, move |cfg, on| {
                 yt::topic_recommendations(cfg, topics, mix, on)

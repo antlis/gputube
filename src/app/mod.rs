@@ -672,7 +672,7 @@ impl GpuTube {
             .ok();
         })
         .detach();
-        // Apply topic edits together when the field loses focus (including Enter).
+        // Apply pending edits when leaving Topics without pressing Enter.
         let topics = TEXT_FIELDS.iter().position(|t| t.0 == "Topics").unwrap();
         cx.on_blur(&app.field_focus[topics], window, |this, _, cx| {
             if this.topics_changed {

@@ -69,14 +69,22 @@ impl GpuTube {
                     .cursor_pointer()
                     .hover(|d| d.opacity(0.85))
                     .child(text)
-                    .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                    // Keep the Topics field focused until the click applies the new source.
+                    .when(label == "Source" && self.topics_changed, |d| {
+                        d.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    })
+                    .on_click_hinted(&self.hint_reg(), cx, move |this, _, window, cx| {
+                        let editing_topics = label == "Source" && this.topics_changed;
                         let recs = (this.settings.recommendations, this.settings.custom_recs);
                         let previous = this.settings.native_sabr;
                         let scrollbars = this.settings.scrollbars;
                         set(&mut this.settings, i);
                         this.settings.save();
-                        if recs != (this.settings.recommendations, this.settings.custom_recs) {
+                        if editing_topics || recs != (this.settings.recommendations, this.settings.custom_recs) {
                             this.reset_recs(cx);
+                            if editing_topics {
+                                window.blur();
+                            }
                         } else if scrollbars != this.settings.scrollbars {
                             cx.notify();
                         } else {
@@ -188,6 +196,12 @@ impl GpuTube {
                     })
                     .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                         match edit_text(&mut this.caret, label, field(&mut this.settings), ev, cx) {
+                            Edit::Submit | Edit::Cancel if label == "Topics" => {
+                                if this.topics_changed {
+                                    this.reset_recs(cx);
+                                }
+                                window.blur();
+                            }
                             Edit::Submit | Edit::Cancel => {
                                 window.blur();
                                 // Apply once editing is done, not on every keystroke.
@@ -979,8 +993,9 @@ impl GpuTube {
         let local = self.local_data();
         let show_account = self.cfg.has_auth() || local;
         let custom = self.settings.recommendations && self.settings.custom_recs;
-        let show_recs = matches("Recommendations", "source youtube custom topics interests disabled mix evenly hide watched videos");
+        let show_recs = matches("Recommendations", "source youtube home feed under the player custom topics interests disabled mix evenly hide watched videos");
         let mut toggle_row = |i: usize, &(label, hint, field): &Toggle, cx: &mut Context<Self>| {
+            let editing_topics = label == "Mix topics evenly" && self.topics_changed;
             let on = *field(&mut self.settings);
             let switch = div()
                 .w(px(34.))
@@ -1012,11 +1027,17 @@ impl GpuTube {
                         .child(div().text_xs().text_color(themed(MUTED)).child(self.selectable(format!("settings-toggle-hint-{i}"), hint, cx))),
                 )
                 .child(switch.flex_none().ml_3())
-                .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                .when(editing_topics, |d| {
+                    d.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                })
+                .on_click_hinted(&self.hint_reg(), cx, move |this, _, window, cx| {
                     if this.text_sel.as_ref().is_some_and(|s| !s.range().is_empty()) {
                         return;
                     }
-                    this.toggle(field, cx)
+                    this.toggle(field, cx);
+                    if editing_topics {
+                        window.blur();
+                    }
                 })
                 .into_any_element()
         };

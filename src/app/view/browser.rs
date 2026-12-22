@@ -1231,8 +1231,10 @@ impl GpuTube {
             .filter(|r| Some(&r.id) != current.as_ref())
             .filter(|r| !watched.as_ref().is_some_and(|ids| ids.contains(r.id.as_str())))
             .cloned().collect();
-        if v.is_empty() && watched.is_some() {
-            return self.status("No unwatched recommendations.");
+        if v.is_empty() {
+            // The current video is excluded before applying the watched filter.
+            let had_other_videos = self.recs.items().iter().any(|r| Some(&r.id) != current.as_ref());
+            return self.status(if had_other_videos { "No unwatched recommendations." } else { "No recommendations." });
         }
         self.video_list("recs", &v, None, cx)
     }
