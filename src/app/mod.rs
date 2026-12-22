@@ -58,6 +58,24 @@ pub(crate) struct QueuePrompt {
     pub(crate) label: String,
 }
 
+/// Runtime layout saved on entering Cinematic; leaving restores it exactly.
+pub(crate) struct CinematicSaved {
+    pub(crate) split: f32,
+    pub(crate) player: f32,
+    pub(crate) lower_full: bool,
+    pub(crate) player_full: bool,
+    pub(crate) left_collapsed: bool,
+    pub(crate) right_collapsed: bool,
+    pub(crate) tab: Tab,
+    pub(crate) lower: Lower,
+    pub(crate) kb_focus: Option<GBounds<GPixels>>,
+    pub(crate) focus_return: Option<GBounds<GPixels>>,
+    pub(crate) vim_cursor: usize,
+    pub(crate) vim_list: String,
+    pub(crate) vim_top: usize,
+    pub(crate) history_top: (usize, f32),
+}
+
 /// The last History removal, enough to put the exact entry and its neighbors back.
 pub(crate) struct HistoryUndo {
     pub(crate) id: String,
@@ -189,6 +207,16 @@ pub(crate) struct GpuTube {
     pub(crate) history_undo: Option<HistoryUndo>,
     /// Tab focus ring from before a menu/picker/dialog opened, restored on close.
     pub(crate) focus_return: Option<GBounds<GPixels>>,
+    /// Cinematic viewing mode: narrow library, player-first right column, folded queue strip.
+    pub(crate) cinematic: bool,
+    /// Whether the folded Cinematic queue panel is expanded.
+    pub(crate) cinematic_queue_open: bool,
+    /// Layout, tab, focus and scroll position to restore when leaving Cinematic.
+    pub(crate) cinematic_saved: Option<CinematicSaved>,
+    /// Header tab chooser when the left pane is too narrow for every tab.
+    pub(crate) tab_overflow: bool,
+    /// Direct-search filter panel under the search field.
+    pub(crate) search_filters_open: bool,
     /// Live filter for the left list (channels, a channel's videos, History), and its focus.
     pub(crate) list_filter: String,
     pub(crate) filter_focus: FocusHandle,
@@ -598,6 +626,11 @@ impl GpuTube {
             queue_leads_next: false,
             history_undo: None,
             focus_return: None,
+            cinematic: false,
+            cinematic_queue_open: false,
+            cinematic_saved: None,
+            tab_overflow: false,
+            search_filters_open: false,
             searching: false,
             list_filter: String::new(),
             filter_focus: cx.focus_handle(),

@@ -111,7 +111,8 @@ def build_comment(results, media_urls, failures_note, run_url):
         "Isolated Xvfb + i3 run: local History/Up next fixtures, both themes in Compact and "
         "Comfortable densities, semantic row states, thumbnail-only watched dimming, duration "
         "overlays, focusable More/menu navigation, focus restoration, History Undo, Clear filter "
-        "recovery, Play-all Keep/Replace/Cancel prompts, and an mp4 recording per case.",
+        "recovery, Play-all Keep/Replace/Cancel prompts, narrow tab overflow, direct search "
+        "filters, restore rails, reversible Cinematic focus/scroll layout, and an mp4 recording per case.",
         "",
     ]
     if failures_note:

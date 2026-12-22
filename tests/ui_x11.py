@@ -13,7 +13,11 @@ Comfortable densities, and verifies the design foundations in real pixels:
 - Remove from history offers Undo, and Ctrl+Z restores the exact row;
 - a filtered-empty list offers Clear filter and recovers the list;
 - Play all prompts Keep/Replace when Up next is non-empty, and Esc cancels;
-- Tab focus draws a distinct focus ring and Escape clears it.
+- Tab focus draws a distinct focus ring and Escape clears it;
+- narrow headers keep hidden tabs in a focusable overflow chooser, direct search
+  filters apply and reset without cycling, and collapsed panes leave restore rails;
+- Cinematic mode folds the queue, restores split, focus and scroll on exit, and
+  never changes the saved layout.
 
 Run with the project's Nix environment (or an equivalent system setup):
 
@@ -43,13 +47,13 @@ COMFORTABLE_ROW_H = 84
 THEMES = {
     "dark": dict(
         BG=(15, 14, 12), PANEL=(23, 22, 20), SELECTED=(43, 40, 36), PLAYING=(36, 28, 24),
-        HOVER=(32, 31, 28), TEXT=(238, 236, 232), MUTED=(161, 157, 150), ACCENT_TEXT=(255, 136, 110), FOCUS=(138, 202, 255),
-        ACCENT=(200, 65, 47),
+        HOVER=(32, 31, 28), BORDER=(44, 42, 38), TEXT=(238, 236, 232), MUTED=(161, 157, 150),
+        ACCENT_TEXT=(255, 136, 110), FOCUS=(138, 202, 255), ACCENT=(200, 65, 47),
     ),
     "light": dict(
         BG=(248, 246, 242), PANEL=(240, 237, 232), SELECTED=(221, 216, 206), PLAYING=(243, 231, 225),
-        HOVER=(230, 226, 218), TEXT=(31, 29, 26), MUTED=(87, 79, 71), ACCENT_TEXT=(152, 46, 31), FOCUS=(18, 92, 148),
-        ACCENT=(178, 58, 42),
+        HOVER=(230, 226, 218), BORDER=(214, 209, 200), TEXT=(31, 29, 26), MUTED=(87, 79, 71),
+        ACCENT_TEXT=(152, 46, 31), FOCUS=(18, 92, 148), ACCENT=(178, 58, 42),
     ),
 }
 
@@ -100,7 +104,7 @@ def count_matching(pixels, w, h, pred, x0, y0, x1, y1):
     return found[4] if found else 0
 
 
-def write_fixture(root, theme, compact=True, with_playlists=False):
+def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, extra_history=0):
     cfg = root / "XDG_CONFIG_HOME/gputube"
     cfg.mkdir(parents=True)
     (cfg / "settings.json").write_text(json.dumps(dict(
@@ -108,7 +112,7 @@ def write_fixture(root, theme, compact=True, with_playlists=False):
         compact_rows=compact,
         downloads_tab=False, recommendations=False, prefetch=False, window_buttons=True,
         light_theme=theme == "light", vim=True, shorts=True, continue_height=128.0 if compact else 168.0,
-        player=0.45, split=0.45, mpv_args="--ao=null --vo=null", video_controls=False,
+        player=0.45, split=split, mpv_args="--ao=null --vo=null", video_controls=False,
         notifications=False,
     )))
     data = root / "XDG_DATA_HOME/gputube"
@@ -126,13 +130,19 @@ def write_fixture(root, theme, compact=True, with_playlists=False):
         video(2, "Partial Three", "Channel C", 300, 800),
         video(3, "Finished Four", "Channel D", 90, 90000),
     ]
-    history = {"items": [
+    history_items = [
         dict(video=videos[0], position=65.0, finished=False, watched_at=now - 100),
         dict(video=videos[1], position=240.0, finished=True, watched_at=now - 200),
         dict(video=videos[2], position=40.0, finished=False, watched_at=now - 300),
         dict(video=videos[3], position=90.0, finished=True, watched_at=now - 400),
-    ]}
-    (data / "history.json").write_text(json.dumps(history))
+    ]
+    extras = []
+    for n in range(extra_history):
+        vid = dict(id=f"x{n:010d}", title=f"History scroll entry {n + 1}", channel="Channel X",
+                   duration=120.0, views=1000 + n, short=False, live=False)
+        extras.append(vid)
+        history_items.append(dict(video=vid, position=30.0, finished=False, watched_at=now - 1000 - n))
+    (data / "history.json").write_text(json.dumps({"items": history_items}))
     (data / "up_next.json").write_text(json.dumps([videos[3], videos[2], videos[0]]))
     if with_playlists:
         (data / "local_playlists.json").write_text(json.dumps({
@@ -152,14 +162,19 @@ def write_fixture(root, theme, compact=True, with_playlists=False):
             "ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=c={color}:s=320x180",
             "-frames:v", "1", str(thumbs / f"{v['id']}.jpg"),
         ], check=True)
+    for n, vid in enumerate(extras):
+        shutil.copyfile(thumbs / f"{videos[n % len(videos)]['id']}.jpg", thumbs / f"{vid['id']}.jpg")
 
 
 class Session:
-    def __init__(self, root, theme, out_dir, compact=True, with_playlists=False, label=None):
+    def __init__(self, root, theme, out_dir, compact=True, with_playlists=False, label=None,
+                 split=0.45, extra_history=0):
         self.root = root
         self.theme = theme
         self.compact = compact
         self.with_playlists = with_playlists
+        self.split = split
+        self.extra_history = extra_history
         self.label = label or f"{theme}-{'compact' if compact else 'comfortable'}"
         self.out_dir = out_dir
         self.stack = ExitStack()
@@ -192,7 +207,7 @@ class Session:
                      "XDG_STATE_HOME", "XDG_RUNTIME_DIR"):
             (root / name).mkdir(mode=0o700)
             env[name] = str(root / name)
-        write_fixture(root, self.theme, self.compact, self.with_playlists)
+        write_fixture(root, self.theme, self.compact, self.with_playlists, self.split, self.extra_history)
         env.pop("WAYLAND_DISPLAY", None)
         env.update(LIBGL_ALWAYS_SOFTWARE="1", DBUS_SESSION_BUS_ADDRESS="disabled:",
                    I3SOCK=str(root / "i3.sock"), GPUTUBE_TIMING="1")
@@ -695,6 +710,220 @@ def up_next_count(root):
         return None
 
 
+def vertical_divider(session, data, color):
+    """Strongest full-height BORDER column and its pixel count (the column split divider)."""
+    best = (0, 0)
+    for x in range(100, session.w - 100):
+        count = 0
+        for y in range(50, session.h - 20):
+            i = (y * session.w + x) * 3
+            if all(abs(data[i + k] - color[k]) <= 2 for k in range(3)):
+                count += 1
+        if count > best[0]:
+            best = (count, x)
+    return best
+
+
+def horizontal_divider(session, data, color, x0):
+    """Strongest full-width BORDER row right of x0 (an expanded lower pane)."""
+    best = (0, 0)
+    for y in range(60, session.h - 60):
+        count = 0
+        for x in range(x0 + 10, session.w - 10):
+            i = (y * session.w + x) * 3
+            if all(abs(data[i + k] - color[k]) <= 2 for k in range(3)):
+                count += 1
+        if count > best[0]:
+            best = (count, y)
+    return best
+
+
+def selected_center_y(session, data, color, left_w):
+    b = bbox(data, session.w, session.h, lambda c: near(c, color, 2), 0, 100, left_w, session.h)
+    return (b[1] + b[3]) // 2 if b and b[4] >= 1500 else None
+
+
+def run_adaptive_case(theme, root, out_dir):
+    """Narrow layout: tab overflow, direct filters and pane restore rails."""
+    palette = THEMES[theme]
+    screenshots = []
+    case = dict(name=f"{theme}-adaptive", title=f"{theme.capitalize()} narrow layout, overflow tabs and direct filters",
+                status="passed", duration_ms=0, screenshots=screenshots, video=None)
+    session = Session(root, theme, out_dir, True, True, label=f"{theme}-adaptive", split=0.24)
+    try:
+        with session:
+            try:
+                time.sleep(0.8)
+                data = session.capture()
+                left_w = int(session.w * 0.24)
+                count, divider = vertical_divider(session, data, palette["BORDER"])
+                assert count >= 500 and abs(divider - left_w) <= 6, \
+                    f"{theme}-adaptive: split divider {count} at {divider}, expected {left_w}"
+                screenshots.append(session.save(f"{session.label}-start.png"))
+
+                # Header tabs that do not fit live behind More; choose History from the menu.
+                session.click_client(118, 18)
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["HOVER"], 3),
+                                            94, 38, min(left_w, 298), 122) >= 8000, timeout=4)
+                screenshots.append(session.save(f"{session.label}-overflow.png"))
+                session.click_client(150, 60)
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["HOVER"], 3),
+                                            94, 38, min(left_w, 298), 122) < 8000, timeout=4)
+                time.sleep(0.3)
+                screenshots.append(session.save(f"{session.label}-history.png"))
+
+                # Search filters open directly, apply one option and reset without cycling.
+                session.key("slash")
+                time.sleep(0.35)
+                session.click_client(38, 55)
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["ACCENT"], 5),
+                                            8, 70, left_w - 2, 300) >= 1800, timeout=4)
+                screenshots.append(session.save(f"{session.label}-filters-open.png"))
+                session.click_client(206, 89)  # Upload date
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["HOVER"], 3),
+                                            80, 42, 220, 69) >= 120, timeout=4)
+                screenshots.append(session.save(f"{session.label}-filter-applied.png"))
+                session.click_client(130, 55)  # Reset filters
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["HOVER"], 3),
+                                            80, 42, 220, 69) < 30, timeout=4)
+                screenshots.append(session.save(f"{session.label}-filter-reset.png"))
+                session.key("Escape")
+                time.sleep(0.3)
+
+                # Play a History video: grouped labeled actions stay on the player column.
+                data = session.capture()
+                red = bbox(data, session.w, session.h,
+                           lambda c: abs(c[0] - 204) <= 15 and abs(c[1] - 51) <= 12 and abs(c[2] - 68) <= 12,
+                           0, 100, left_w, session.h)
+                assert red, f"{theme}-adaptive: History red thumbnail not found"
+                session.click_client((red[0] + red[2]) // 2, (red[1] + red[3]) // 2)
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["PLAYING"], 2),
+                                            0, 100, left_w, session.h) >= 1500, timeout=8)
+                session.move_client(session.w - 20, 60)
+                time.sleep(0.4)
+                screenshots.append(session.save(f"{session.label}-player.png"))
+
+                # Collapsing either pane leaves a 24 px restore rail and removes the divider.
+                session.key("b")
+                wait(lambda: vertical_divider(session, session.capture(), palette["BORDER"])[0] < 100, timeout=4)
+                data = session.capture()
+                assert near(session.png(data, 10, session.h - 10), palette["PANEL"], 2), \
+                    f"{theme}-adaptive: left restore rail missing"
+                screenshots.append(session.save(f"{session.label}-rail-left.png"))
+                session.key("b")
+                wait(lambda: (lambda d: vertical_divider(session, d, palette["BORDER"])[0] >= 500 and d)(session.capture()), timeout=4)
+                session.key("shift+b")
+                wait(lambda: vertical_divider(session, session.capture(), palette["BORDER"])[0] < 100, timeout=4)
+                screenshots.append(session.save(f"{session.label}-rail-right.png"))
+                session.key("shift+b")
+                wait(lambda: (lambda d: vertical_divider(session, d, palette["BORDER"])[0] >= 500 and d)(session.capture()), timeout=4)
+            except Exception as e:
+                case["status"] = "failed"
+                case["error"] = f"{type(e).__name__}: {e}"
+                try:
+                    screenshots.append(session.save(f"{session.label}-failed.png"))
+                except Exception:
+                    pass
+    except Exception as e:
+        if case["status"] == "passed":
+            case["status"] = "failed"
+            case["error"] = f"{type(e).__name__}: {e}"
+    return case
+
+
+def run_cinematic_case(theme, root, out_dir):
+    """Cinematic mode narrows playback, folds the queue and restores split, focus and scroll."""
+    palette = THEMES[theme]
+    screenshots = []
+    case = dict(name=f"{theme}-cinematic", title=f"{theme.capitalize()} reversible Cinematic viewing mode",
+                status="passed", duration_ms=0, screenshots=screenshots, video=None)
+    session = Session(root, theme, out_dir, True, False, label=f"{theme}-cinematic",
+                      split=0.45, extra_history=28)
+    try:
+        with session:
+            try:
+                time.sleep(0.9)
+                data = session.capture()
+                left_w = int(session.w * 0.45)
+                count, before_x = vertical_divider(session, data, palette["BORDER"])
+                assert count >= 500 and abs(before_x - left_w) <= 6, \
+                    f"{theme}-cinematic: normal divider {count} at {before_x}"
+                red = bbox(data, session.w, session.h,
+                           lambda c: abs(c[0] - 204) <= 15 and abs(c[1] - 51) <= 12 and abs(c[2] - 68) <= 12,
+                           0, 100, left_w, session.h)
+                assert red, f"{theme}-cinematic: red thumbnail not found"
+                session.click_client((red[0] + red[2]) // 2, (red[1] + red[3]) // 2)
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["PLAYING"], 2),
+                                            0, 100, left_w, session.h) >= 1500, timeout=8)
+                session.move_client(session.w - 20, 60)
+                session.key(*(["j"] * 18))
+                wait(lambda: selected_center_y(session, session.capture(), palette["SELECTED"], left_w) is not None, timeout=4)
+                data = session.capture()
+                selected_y = selected_center_y(session, data, palette["SELECTED"], left_w)
+                assert selected_y and 90 < selected_y < session.h - 40, \
+                    f"{theme}-cinematic: scrolled selection out of view ({selected_y})"
+                session.key("Tab")
+                def focus_bbox():
+                    return bbox(session.capture(), session.w, session.h,
+                                lambda c: near(c, palette["FOCUS"], 10), 0, 0, session.w, session.h)
+                focus_before = wait(focus_bbox, timeout=4)
+                screenshots.append(session.save(f"{session.label}-before.png"))
+
+                session.key("z")
+                wait(lambda: abs(vertical_divider(session, session.capture(), palette["BORDER"])[1] - int(session.w * 0.28)) <= 6, timeout=5)
+                time.sleep(0.3)
+                data = session.capture()
+                strip_hover = count_matching(data, session.w, session.h,
+                                             lambda c: near(c, palette["HOVER"], 3),
+                                             int(session.w * 0.28), session.h - 48, session.w, session.h)
+                assert strip_hover >= 800, f"{theme}-cinematic: folded queue strip missing ({strip_hover} px)"
+                screenshots.append(session.save(f"{session.label}-cinematic.png"))
+
+                # E expands the queue strip; E again folds it.
+                session.key("e")
+                wait(lambda: (lambda d: horizontal_divider(session, d, palette["BORDER"], int(session.w * 0.28))[0] >= 600)(session.capture()), timeout=5)
+                screenshots.append(session.save(f"{session.label}-queue.png"))
+                session.key("e")
+                wait(lambda: (lambda d: horizontal_divider(session, d, palette["BORDER"], int(session.w * 0.28))[0] < 150)(session.capture()), timeout=5)
+                time.sleep(0.25)
+
+                session.key("z")
+                wait(lambda: (lambda d: abs(vertical_divider(session, d, palette["BORDER"])[1] - before_x) <= 4)(session.capture()), timeout=5)
+                time.sleep(0.35)
+                data = session.capture()
+                focus_after = bbox(data, session.w, session.h,
+                                   lambda c: near(c, palette["FOCUS"], 10), 0, 0, session.w, session.h)
+                assert focus_after, f"{theme}-cinematic: focus ring not restored"
+                for i in range(4):
+                    assert abs(focus_after[i] - focus_before[i]) <= 5, \
+                        f"{theme}-cinematic: focus ring moved {focus_before[:4]} -> {focus_after[:4]}"
+                selected_after = selected_center_y(session, data, palette["SELECTED"], left_w)
+                assert selected_after and abs(selected_after - selected_y) <= 8, \
+                    f"{theme}-cinematic: scroll moved {selected_y} -> {selected_after}"
+                settings = json.loads((root / "XDG_CONFIG_HOME/gputube/settings.json").read_text())
+                assert settings["split"] == 0.45, f"{theme}-cinematic: saved split changed to {settings['split']}"
+                screenshots.append(session.save(f"{session.label}-restored.png"))
+            except Exception as e:
+                case["status"] = "failed"
+                case["error"] = f"{type(e).__name__}: {e}"
+                try:
+                    screenshots.append(session.save(f"{session.label}-failed.png"))
+                except Exception:
+                    pass
+    except Exception as e:
+        if case["status"] == "passed":
+            case["status"] = "failed"
+            case["error"] = f"{type(e).__name__}: {e}"
+    return case
+
+
 def run_queue_case(theme, root, out_dir):
     palette = THEMES[theme]
     screenshots = []
@@ -792,6 +1021,20 @@ def main():
                 results["failed"] += 1
                 print(f"FAIL {case['name']} ({case['duration_ms']} ms): {case['error']}")
             results["cases"].append(case)
+        for theme in ("dark", "light"):
+            for name, runner in (("adaptive", run_adaptive_case), ("cinematic", run_cinematic_case)):
+                started = time.monotonic()
+                root = Path(tmp) / f"{theme}-{name}"
+                root.mkdir()
+                case = runner(theme, root, OUT)
+                case["duration_ms"] = round((time.monotonic() - started) * 1000)
+                if case["status"] == "passed":
+                    results["passed"] += 1
+                    print(f"PASS {case['name']} ({case['duration_ms']} ms)")
+                else:
+                    results["failed"] += 1
+                    print(f"FAIL {case['name']} ({case['duration_ms']} ms): {case['error']}")
+                results["cases"].append(case)
     (OUT / "results.json").write_text(json.dumps(results, indent=2))
     print(f"UI e2e: {results['passed']} passed, {results['failed']} failed")
     if results["failed"]:

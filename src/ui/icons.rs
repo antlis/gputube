@@ -46,6 +46,7 @@ const ICONS: &[(&str, &str)] = &[
     ("maximize", icon!(r#"<rect x="5" y="5" width="14" height="14" rx="1"/>"#)),
     ("add", icon!(r#"<path d="M12 5v14M5 12h14"/>"#)),
     ("more", icon!(r#"<circle cx="5" cy="12" r="1.5" fill="black"/><circle cx="12" cy="12" r="1.5" fill="black"/><circle cx="19" cy="12" r="1.5" fill="black"/>"#)),
+    ("cinematic", icon!(r#"<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14M17 5v14M3 9h4M3 15h4M17 9h4M17 15h4"/>"#)),
     ("bell", icon!(r#"<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0"/>"#)),
     ("muted", icon!(r#"<path d="M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.1A10.4 10.4 0 0 1 12 5c7 0 10 7 10 7a13 13 0 0 1-1.7 2.7M6.6 6.6A13.5 13.5 0 0 0 2 12s3 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/>"#)),
     ("search", icon!(r#"<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>"#)),

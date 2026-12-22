@@ -9,7 +9,7 @@ impl GpuTube {
         const MENU_W: f32 = 220.;
         let win = window.viewport_size();
         let win_w = f32::from(win.width);
-        let column_right = if self.left_collapsed || self.right_collapsed { win_w } else { self.settings.split * win_w };
+        let column_right = if self.left_collapsed || self.right_collapsed { win_w } else { self.column_fraction() * win_w };
         let left = f32::from(pos.x).min(column_right - MENU_W - 8.).max(8.);
         let top = f32::from(pos.y).min(f32::from(win.height) - 48. - 28. - 36. * (targets.len() + 9) as f32).max(8.);
         let play_group = group.clone();
@@ -457,7 +457,7 @@ impl GpuTube {
         };
         let anchor_list_max = (ROW_H * 5.5).min((avail - anchor_fixed - PAD).max(ROW_H));
         let anchor_h = (PAD + anchor_fixed + if show_save { anchor_list_max } else { 0. }).min(avail);
-        let column_right = if over_player { win_w } else { self.settings.split * win_w };
+        let column_right = if over_player { win_w } else { self.column_fraction() * win_w };
         let left = f32::from(pos.x).min(column_right - MENU_W - 8.).max(8.);
         let top = f32::from(pos.y).min(win_h - anchor_h - EDGE).max(8.);
         let (v_copy, v_queue, v_later, v_separate) = (video.clone(), video.clone(), video.clone(), video.clone());
@@ -914,7 +914,7 @@ impl GpuTube {
         let list_max = (ROW_H * 5.5).min(win_h - FIXED_H - EDGE).max(ROW_H);
         let list_h = (group_rows.len() as f32 * ROW_H).max(ROW_H).min(list_max);
         // Stay inside the left column: the video is a native window drawn over everything on its side.
-        let column_right = if self.left_collapsed || self.right_collapsed { win_w } else { self.settings.split * win_w };
+        let column_right = if self.left_collapsed || self.right_collapsed { win_w } else { self.column_fraction() * win_w };
         let left = f32::from(pos.x).min(column_right - MENU_W - 8.).max(8.);
         // Too short a window for every row: the menu itself scrolls too.
         let avail = (win_h - EDGE - 8.).max(ROW_H * 4.);

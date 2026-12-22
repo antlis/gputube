@@ -94,8 +94,10 @@ impl GpuTube {
                     cx.notify();
                     return;
                 }
-                // Any other key goes back to being a shortcut (Space pauses again, and so on).
-                _ => self.kb_focus = None,
+                // Any other key goes back to being a shortcut (Space pauses again, and so on),
+                // except Cinematic, which keeps the ring to hand back when the layout returns.
+                _ if !self.cinematic_shortcut(ev) => self.kb_focus = None,
+                _ => {}
             }
         }
         // Escape lets go of a selection — unless Escape is spoken for by something else on
@@ -174,10 +176,19 @@ impl GpuTube {
             return;
         }
         if k.key == "escape" {
-            if self.picker.is_some() { self.close_picker(window, cx); }
-            else if self.searching { self.close_search(window, cx); }
-            else if matches!(self.tab, Tab::Subscriptions | Tab::Playlists) { self.browser(self.tab).open = None; }
-            else { return; }
+            if self.tab_overflow {
+                self.tab_overflow = false;
+            } else if self.searching && self.search_filters_open {
+                self.search_filters_open = false;
+            } else if self.picker.is_some() {
+                self.close_picker(window, cx);
+            } else if self.searching {
+                self.close_search(window, cx);
+            } else if matches!(self.tab, Tab::Subscriptions | Tab::Playlists) {
+                self.browser(self.tab).open = None;
+            } else {
+                return;
+            }
             cx.stop_propagation();
             cx.notify();
             return;
@@ -207,6 +218,7 @@ impl GpuTube {
             Some("lower_full") => self.toggle_lower_full(window, cx),
             Some("right_column") => self.toggle_right_collapsed(cx),
             Some("left_column") => self.toggle_left_collapsed(cx),
+            Some("cinematic") => self.toggle_cinematic_mode(window, cx),
             Some("tab_prev") => self.cycle_tabs(-1, cx),
             Some("tab_next") => self.cycle_tabs(1, cx),
             Some("copy_link_time") => self.copy_link_at_time(cx),
@@ -220,6 +232,26 @@ impl GpuTube {
         }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// Whether this key is bound to Cinematic (so the Tab focus ring survives the toggle).
+    fn cinematic_shortcut(&self, ev: &KeyDownEvent) -> bool {
+        let k = &ev.keystroke;
+        if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
+            return false;
+        }
+        if self.settings.vim {
+            if self.vim_g || self.vim_y || self.vim_w {
+                return false;
+            }
+            let token = match &k.key_char {
+                Some(c) if c != " " => c.as_str(),
+                _ => k.key.as_str(),
+            };
+            self.keys.vim_action(token) == Some("cinematic")
+        } else {
+            self.keys.normal_action(k.key.as_str(), k.key_char.as_deref(), k.modifiers.shift) == Some("cinematic")
+        }
     }
 
     /// Vim mode keys; returns whether the key was used. See VIM_SHORTCUTS.
@@ -291,7 +323,11 @@ impl GpuTube {
                 return true;
             }
             if token == "escape" || token == "backspace" {
-                if self.picker.is_some() {
+                if self.tab_overflow {
+                    self.tab_overflow = false;
+                } else if self.searching && self.search_filters_open {
+                    self.search_filters_open = false;
+                } else if self.picker.is_some() {
                     self.close_picker(window, cx);
                 } else if self.searching {
                     self.close_search(window, cx);
@@ -355,7 +391,7 @@ impl GpuTube {
             "hints" => {
                 let window_size = window.viewport_size();
                 // Only what's on screen (the list may have laid out rows below the fold).
-                let registry = if self.video_menu.is_some() { &self.menu_hint_targets } else { &self.hint_targets };
+                let registry = if self.video_menu.is_some() || self.tab_overflow { &self.menu_hint_targets } else { &self.hint_targets };
                 let targets: Vec<_> = registry
                     .borrow()
                     .iter()
@@ -373,6 +409,7 @@ impl GpuTube {
             "lower_full" => self.toggle_lower_full(window, cx),
             "right_column" => self.toggle_right_collapsed(cx),
             "left_column" => self.toggle_left_collapsed(cx),
+            "cinematic" => self.toggle_cinematic_mode(window, cx),
             "list_tab_prev" => self.cycle_tabs(-1, cx),
             "list_tab_next" => self.cycle_tabs(1, cx),
             "search" => self.open_search(window, cx),
@@ -422,9 +459,9 @@ impl GpuTube {
         } else if self.right_collapsed {
             size.width
         } else {
-            size.width * self.settings.split
+            size.width * self.column_fraction()
         };
-        let registry = if self.video_menu.is_some() { &self.menu_hint_targets } else { &self.hint_targets };
+        let registry = if self.video_menu.is_some() || self.tab_overflow { &self.menu_hint_targets } else { &self.hint_targets };
         let mut targets: Vec<HintTarget> = registry
             .borrow()
             .iter()

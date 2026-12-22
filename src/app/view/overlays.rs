@@ -121,6 +121,73 @@ impl GpuTube {
         )
     }
 
+    /// Overflow chooser for header tabs that do not fit in the current left pane.
+    pub(crate) fn render_tab_overflow_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if !self.tab_overflow {
+            return None;
+        }
+        let win_w = f32::from(window.viewport_size().width);
+        let left_px = if self.right_collapsed { win_w } else { win_w * self.column_fraction() };
+        let (_, hidden, _) = self.header_tabs_layout(left_px);
+        if hidden.is_empty() {
+            return None;
+        }
+        let left = (left_px - 212.).max(8.);
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .child(
+                    div()
+                        .id("tab-overflow-backdrop")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                            this.tab_overflow = false;
+                            window.focus(&this.root_focus);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .id("tab-overflow-menu")
+                        .absolute()
+                        .left(px(left))
+                        .top(px(HEADER_H))
+                        .w(px(204.))
+                        .py_1()
+                        .rounded_md()
+                        .bg(themed(HOVER))
+                        .border_1()
+                        .border_color(themed(BORDER))
+                        .shadow_lg()
+                        .occlude()
+                        .children(hidden.into_iter().enumerate().map(|(i, (label, tab))| {
+                            div()
+                                .id(("tab-overflow-item", i))
+                                .px_3()
+                                .py_2()
+                                .text_sm()
+                                .cursor_pointer()
+                                .text_color(if self.tab == tab { themed(TEXT) } else { themed(MUTED) })
+                                .when(self.tab == tab, |d| d.font_weight(gpui::FontWeight::MEDIUM))
+                                .hover(|d| d.bg(themed(BORDER)).text_color(themed(TEXT)))
+                                .child(label)
+                                .on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, window, cx| {
+                                    this.tab_overflow = false;
+                                    this.select_tab(tab, cx);
+                                    window.focus(&this.root_focus);
+                                })
+                        })),
+                ),
+        )
+    }
+
     /// Notices, Undo and the current video's download status, in the bottom-right corner (under
     /// the controls they'd be covered by the lower pane when the player is short).
     pub(crate) fn render_toasts(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
@@ -172,7 +239,7 @@ impl GpuTube {
         (!rows.is_empty()).then(|| {
             div()
                 .absolute()
-                .bottom(px(16.))
+                .bottom(px(if self.cinematic && !self.cinematic_queue_open { 52. } else { 16. }))
                 .right(px(16.))
                 .flex()
                 .flex_col()

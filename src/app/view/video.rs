@@ -1,10 +1,12 @@
 use super::*;
 
 impl GpuTube {
-    pub(crate) fn render_player(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+    pub(crate) fn render_player(&mut self, width: f32, cx: &mut Context<Self>) -> gpui::Div {
         let Some(video) = self.current.clone() else {
             return div().p_4().text_sm().text_color(themed(MUTED)).child("Pick a video on the left.");
         };
+        let pad = if width < 480. { 12. } else { 16. };
+        let title_size = if self.cinematic { 24. } else { TEXT_TITLE };
         let resume = self.history.position(&video.id);
         let screen = self.screen(&video, false, cx);
         let cast_status = self.casting.as_ref().map(|c| c.status.clone());
@@ -96,7 +98,9 @@ impl GpuTube {
             }
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
+                .gap_y_1()
                 .text_size(px(TEXT_META))
                 .text_color(themed(MUTED))
                 .when(video.live, |d| d.child(div().mr_2().child(live_badge(true))))
@@ -124,7 +128,7 @@ impl GpuTube {
             .flex()
             .flex_col()
             .gap_3()
-            .p_4()
+            .p(px(pad))
             .child(screen)
             .child({
                 // A DeArrow title, with YouTube's own under it, small.
@@ -135,7 +139,7 @@ impl GpuTube {
                     .gap_1()
                     .child(
                         div()
-                            .text_size(px(TEXT_TITLE))
+                            .text_size(px(title_size))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .line_height(relative(1.25))
                             .text_color(themed(TEXT))
@@ -210,7 +214,9 @@ impl GpuTube {
             .when(!self.hover_controls(), |d| d.child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
+                    .gap_y_1()
                     .child(icon_button("play", play_icon, play_tip, true).on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
                         if this.casting.is_some() {
                             this.pause_toggle(cx);
@@ -258,124 +264,142 @@ impl GpuTube {
                     )
                     .when(self.settings.volume_control, |d| d.child(self.volume_bar(cx)))
             ))
-            // Keep trailing actions reachable when the player column is narrow.
-            .child(
+            // Explicit action groups: library actions keep labels; utilities stay quiet.
+            // Each group wraps as a unit so a narrow player column never strands one icon.
+            .child({
+                let rule = || div().flex_none().w(px(1.)).h(px(18.)).mx_1().bg(themed(BORDER));
+                let mut library: Vec<AnyElement> = self.account_buttons_els(cx).into_iter().map(IntoElement::into_any_element).collect();
+                if self.settings.download_button {
+                    let saved = self.library.iter().find(|s| s.video.id == video.id).map(|s| s.path.clone());
+                    let (tip_text, enabled) = match self.downloads.get(&video.id) {
+                        _ if saved.is_some() => (format!("Downloaded to {}", saved.unwrap_or_default()), false),
+                        Some(Download { result: None, progress, .. }) => (format!("Downloading {progress:.0}%"), false),
+                        Some(Download { result: Some(Ok(f)), .. }) => (format!("Downloaded to {f}"), false),
+                        _ => ("Download".to_string(), true),
+                    };
+                    let v = video.clone();
+                    library.push(
+                        icon_button("download", "download", tip_text, enabled)
+                            .when(enabled, |d| d.on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.download(v.clone(), cx)))
+                            .into_any_element(),
+                    );
+                }
+                if self.cast_available() {
+                    let targets = self.cast_targets();
+                    let many = targets.len() > 1;
+                    for (i, name) in targets.into_keys().enumerate() {
+                        let target = name.clone();
+                        library.push(
+                            icon_button(("cast", i), "cast", format!("Cast to {name}{}", if i == 0 && !many { " (T)" } else { "" }), true)
+                                .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.cast_to(Some(target.clone()), cx))
+                                .into_any_element(),
+                        );
+                    }
+                }
+                if self.settings.share_button {
+                    let key = if self.settings.vim { "yy" } else { "C" };
+                    library.push(
+                        icon_button("share", "share", format!("Copy link ({key})"), true)
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.copy_link(cx))
+                            .into_any_element(),
+                    );
+                }
+                if self.settings.share_time_button {
+                    let key = if self.settings.vim { "yt" } else { "⇧C" };
+                    library.push(
+                        icon_button("share-time", "recent", format!("Copy link at the current time ({key})"), true)
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.copy_link_at_time(cx))
+                            .into_any_element(),
+                    );
+                }
+                let mut tools: Vec<AnyElement> = Vec::new();
+                let ready = self.casting.is_none() && self.state.is_some();
+                tools.push(
+                    icon_button("video-refresh", "refresh", "Reload the video at the same position", ready)
+                        .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.refresh_video(cx)))
+                        .into_any_element(),
+                );
+                if !self.hover_controls()
+                    || self.settings.audio_only
+                    || self.picked_quality() == Some(0)
+                    || self.pip
+                    || self.casting.is_some()
+                {
+                    tools.push(
+                        icon_button("player-settings", "settings", "Player settings", true)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
+                                    this.open_player_menu_at(ev.position, window, cx);
+                                }),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                if self.settings.history_buttons {
+                    let (back, next) = self.nav_targets();
+                    let idle = self.casting.is_none();
+                    let (can_back, can_next) = (idle && back.is_some(), idle && next.is_some());
+                    let title = |i: Option<usize>| i.and_then(|i| self.nav.get(i)).map(|v| v.title.clone());
+                    tools.push(
+                        icon_button("nav-back", "arrow-left", format!("Back: {} (Alt+←)", title(back).unwrap_or_else(|| "nothing earlier".into())), can_back)
+                            .when(can_back, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.nav_go(false, cx)))
+                            .into_any_element(),
+                    );
+                    tools.push(
+                        icon_button("nav-forward", "arrow-right", format!("Forward: {} (Alt+→)", title(next).unwrap_or_else(|| "nothing later".into())), can_next)
+                            .when(can_next, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.nav_go(true, cx)))
+                            .into_any_element(),
+                    );
+                }
+                if self.cc_under_player() {
+                    let on = self.state.as_ref().is_some_and(|s| s.sub_on);
+                    let key = if self.settings.vim { "v" } else { "V" };
+                    let tip_text = format!("Subtitles {} ({key})", if on { "on" } else { "off" });
+                    tools.push(
+                        icon_button("subtitles", if on { "cc" } else { "cc-off" }, tip_text, true)
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_subtitles(cx))
+                            .into_any_element(),
+                    );
+                }
+                if (!self.hover_controls() || self.pip)
+                    && self.casting.is_none()
+                    && (self.settings.chapters || self.settings.transcript)
+                {
+                    let ready = has_chapters || self.transcript_on();
+                    let tip = if ready { "In this video" }
+                        else if self.loading { "Loading video…" }
+                        else { "No chapters available" };
+                    tools.push(
+                        icon_button("chapters-button", "chapters", tip, ready)
+                            .flex_none()
+                            .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
+                                this.open_picker(Picker::Chapters, window, cx);
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                if self.settings.browser_button {
+                    tools.push(
+                        icon_button("browser", "browser", if self.settings.vim { "Open in browser (o)" } else { "Open in browser (O)" }, true)
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.open_in_browser(cx))
+                            .into_any_element(),
+                    );
+                }
+                let has_library = !library.is_empty();
+                let has_tools = !tools.is_empty();
                 div()
                     .flex()
                     .flex_none()
                     .flex_wrap()
-                    .gap_y_1()
                     .items_center()
-                    .child({
-                        let ready = self.casting.is_none() && self.state.is_some();
-                        icon_button("video-refresh", "refresh", "Reload the video at the same position", ready)
-                            .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.refresh_video(cx)))
+                    .gap_y_1()
+                    .when(has_library, |d| {
+                        d.child(div().flex().flex_wrap().items_center().gap_y_1().children(library))
                     })
-                            .when(
-                                !self.hover_controls()
-                                    || self.settings.audio_only
-                                    || self.picked_quality() == Some(0)
-                                    || self.pip
-                                    || self.casting.is_some(),
-                                |d| {
-                                    d.child(
-                                        icon_button("player-settings", "settings", "Player settings", true).on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
-                                                this.open_player_menu_at(ev.position, window, cx);
-                                            }),
-                                        ),
-                                    )
-                                },
-                            )
-                            .when(self.settings.history_buttons, |d| {
-                                let (back, next) = self.nav_targets();
-                                let idle = self.casting.is_none();
-                                let (can_back, can_next) = (idle && back.is_some(), idle && next.is_some());
-                                let title = |i: Option<usize>| i.and_then(|i| self.nav.get(i)).map(|v| v.title.clone());
-                                d.child(
-                                    icon_button("nav-back", "arrow-left", format!("Back: {} (Alt+←)", title(back).unwrap_or_else(|| "nothing earlier".into())), can_back)
-                                        .when(can_back, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.nav_go(false, cx))),
-                                )
-                                .child(
-                                    icon_button("nav-forward", "arrow-right", format!("Forward: {} (Alt+→)", title(next).unwrap_or_else(|| "nothing later".into())), can_next)
-                                        .when(can_next, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.nav_go(true, cx))),
-                                )
-                            })
-                            // Thin rule separating the title utilities from the account actions.
-                            .when(self.account_buttons_shown(), |d| {
-                                let buttons = self.account_buttons_els(cx);
-                                let rule = || div().flex_none().w(px(1.)).h(px(18.)).mr_2().bg(themed(BORDER));
-                                d.when(!buttons.is_empty(), |d| {
-                                    d.child(rule()).children(buttons).child(rule())
-                                })
-                            })
-                            .when(self.settings.download_button, |d| {
-                                let saved = self.library.iter().find(|s| s.video.id == video.id).map(|s| s.path.clone());
-                                let (tip_text, enabled) = match self.downloads.get(&video.id) {
-                                    _ if saved.is_some() => (format!("Downloaded to {}", saved.unwrap_or_default()), false),
-                                    Some(Download { result: None, progress, .. }) => (format!("Downloading {progress:.0}%"), false),
-                                    Some(Download { result: Some(Ok(f)), .. }) => (format!("Downloaded to {f}"), false),
-                                    _ => ("Download".to_string(), true),
-                                };
-                                let v = video.clone();
-                                d.child(
-                                    icon_button("download", "download", tip_text, enabled)
-                                        .when(enabled, |d| d.on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.download(v.clone(), cx))),
-                                )
-                            })
-                            .when(self.cast_available(), |d| {
-                                let targets = self.cast_targets();
-                                let many = targets.len() > 1;
-                                d.children(targets.into_keys().enumerate().map(|(i, name)| {
-                                    let target = name.clone();
-                                    icon_button(("cast", i), "cast", format!("Cast to {name}{}", if i == 0 && !many { " (T)" } else { "" }), true)
-                                        .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.cast_to(Some(target.clone()), cx))
-                                }))
-                            })
-                            .when(self.cc_under_player(), |d| {
-                                let on = self.state.as_ref().is_some_and(|s| s.sub_on);
-                                let key = if self.settings.vim { "v" } else { "V" };
-                                let tip_text = format!("Subtitles {} ({key})", if on { "on" } else { "off" });
-                                d.child(
-                                    icon_button("subtitles", if on { "cc" } else { "cc-off" }, tip_text, true)
-                                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_subtitles(cx)),
-                                )
-                            })
-                            .when(self.settings.share_button, |d| {
-                                let key = if self.settings.vim { "yy" } else { "C" };
-                                d.child(
-                                    icon_button("share", "share", format!("Copy link ({key})"), true)
-                                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.copy_link(cx)),
-                                )
-                            })
-                            .when(self.settings.share_time_button, |d| {
-                                let key = if self.settings.vim { "yt" } else { "⇧C" };
-                                d.child(
-                                    icon_button("share-time", "recent", format!("Copy link at the current time ({key})"), true)
-                                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.copy_link_at_time(cx)),
-                                )
-                            })
-                            .when((!self.hover_controls() || self.pip) && self.casting.is_none() && (self.settings.chapters || self.settings.transcript), |d| {
-                                let ready = has_chapters || self.transcript_on();
-                                let tip = if ready { "In this video" }
-                                    else if self.loading { "Loading video…" }
-                                    else { "No chapters available" };
-                                d.child(
-                                    icon_button("chapters-button", "chapters", tip, ready)
-                                        .flex_none()
-                                        .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
-                                            this.open_picker(Picker::Chapters, window, cx);
-                                        })),
-                                )
-                            })
-                            .when(self.settings.browser_button, |d| {
-                                d.child(
-                                    icon_button("browser", "browser", if self.settings.vim { "Open in browser (o)" } else { "Open in browser (O)" }, true)
-                                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.open_in_browser(cx)),
-                                )
-                            })
-                )
+                    .when(has_library && has_tools, |d| d.child(rule()))
+                    .child(div().flex().flex_wrap().items_center().gap_y_1().children(tools))
+            })
     }
 
     /// Mute button and a ten-step volume bar (click a step to set the volume).
@@ -406,7 +430,7 @@ impl GpuTube {
             })))
     }
 
-    /// Subscribe / Save / Watch later icons, as enabled in settings. Greyed until the state is known.
+    /// Subscribe / Save / Watch later labeled actions, as enabled in settings. Greyed until the state is known.
     pub(crate) fn account_buttons_els(&mut self, cx: &mut Context<Self>) -> Vec<Stateful<gpui::Div>> {
         let local = self.local_data();
         let st = self.current_status().cloned();
@@ -420,25 +444,55 @@ impl GpuTube {
             s.subscribed
         };
         let set = &self.settings;
+        let action = |id: &'static str, icon: &'static str, label: &'static str, tooltip_text: String, enabled: bool, active: bool| {
+            let color = if !enabled {
+                themed(MUTED)
+            } else if active {
+                themed(ON_ACCENT)
+            } else {
+                themed(TEXT)
+            };
+            div()
+                .id(id)
+                .flex_none()
+                .mr_1()
+                .h(px(30.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .gap_1()
+                .rounded_md()
+                .when(enabled && active, |d| d.bg(themed(ACCENT)))
+                .when(enabled && !active, |d| d.bg(themed(HOVER)))
+                .when(!enabled, |d| d.opacity(0.45))
+                .when(enabled, |d| d.cursor_pointer().hover(|d| d.opacity(0.85)))
+                .child(svg().path(icons::path(icon)).size(px(14.)).text_color(color))
+                .child(div().text_xs().text_color(color).child(label))
+                .tooltip(tip(tooltip_text))
+        };
         let mut out = Vec::new();
         if set.subscribe_button && (!ready || if local { local_channel.is_some() || s.channel_id.is_some() } else { s.channel_id.is_some() }) {
-            let (icon, tip) = if subscribed { ("subscribed", "Unsubscribe") } else { ("subscribe", "Subscribe") };
+            let (icon, label, tip) = if subscribed { ("subscribed", "Subscribed", "Unsubscribe") } else { ("subscribe", "Subscribe", "Subscribe") };
             out.push(
-                toggle_icon_button("subscribe", icon, tip, ready, ready && !subscribed)
+                action("subscribe", icon, label, tip.to_string(), ready, ready && !subscribed)
                     .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_subscribe(cx))),
             );
         }
         if set.save_button {
-            out.push(icon_button("save", "save", "Save to playlist", save_ready).when(save_ready, |d| {
-                d.on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
-                    if this.picker == Some(Picker::Playlists) { this.close_picker(window, cx) } else { this.open_save(window, cx) }
-                })
-            }));
+            out.push(
+                action("save", "save", "Save", "Save to playlist".to_string(), save_ready, false).when(save_ready, |d| {
+                    d.on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
+                        if this.picker == Some(Picker::Playlists) { this.close_picker(window, cx) } else { this.open_save(window, cx) }
+                    })
+                }),
+            );
         }
         if set.watch_later_button {
-            out.push(icon_button("watch-later", "watch-later", "Watch later (W)", save_ready).when(save_ready, |d| {
-                d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.watch_later(cx))
-            }));
+            out.push(
+                action("watch-later", "watch-later", "Watch later", "Watch later (W)".to_string(), save_ready, false).when(save_ready, |d| {
+                    d.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.watch_later(cx))
+                }),
+            );
         }
         out
     }

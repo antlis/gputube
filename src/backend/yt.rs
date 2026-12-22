@@ -148,14 +148,6 @@ impl Sort {
             Self::Rating => 3,
         }
     }
-    pub(crate) fn next(self) -> Self {
-        match self {
-            Self::Relevance => Self::UploadDate,
-            Self::UploadDate => Self::ViewCount,
-            Self::ViewCount => Self::Rating,
-            Self::Rating => Self::Relevance,
-        }
-    }
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Relevance => "Relevance",
@@ -175,16 +167,6 @@ impl Uploaded {
             Self::Week => 3,
             Self::Month => 4,
             Self::Year => 5,
-        }
-    }
-    pub(crate) fn next(self) -> Self {
-        match self {
-            Self::Any => Self::Hour,
-            Self::Hour => Self::Today,
-            Self::Today => Self::Week,
-            Self::Week => Self::Month,
-            Self::Month => Self::Year,
-            Self::Year => Self::Any,
         }
     }
     pub(crate) fn label(self) -> &'static str {
@@ -208,14 +190,6 @@ impl VideoLength {
             Self::FourTo20Min => 3,
         }
     }
-    pub(crate) fn next(self) -> Self {
-        match self {
-            Self::Any => Self::Under4Min,
-            Self::Under4Min => Self::FourTo20Min,
-            Self::FourTo20Min => Self::Over20Min,
-            Self::Over20Min => Self::Any,
-        }
-    }
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Any => "Any length",
@@ -232,13 +206,6 @@ impl Content {
             Self::Videos => Some(1),
             Self::Any => None,
             Self::Shorts => Some(9),
-        }
-    }
-    pub(crate) fn next(self) -> Self {
-        match self {
-            Self::Videos => Self::Any,
-            Self::Any => Self::Shorts,
-            Self::Shorts => Self::Videos,
         }
     }
     pub(crate) fn label(self) -> &'static str {

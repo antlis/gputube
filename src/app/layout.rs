@@ -12,7 +12,204 @@ pub(crate) fn startup_tab(st: &Settings, local_only: bool, has_auth: bool, downl
         .unwrap_or(Tab::Settings)
 }
 
+const CINEMATIC_SPLIT: f32 = 0.28;
+const CINEMATIC_PLAYER: f32 = 0.58;
+
+/// Rough header tab width: body text plus horizontal padding, rounded to leave breathing room.
+fn header_tab_width(label: &str) -> f32 {
+    (label.chars().count() as f32 * 7.4 + 24.).max(42.)
+}
+
 impl GpuTube {
+    /// Column split currently in effect (Cinematic keeps the user's saved split untouched).
+    pub(crate) fn column_fraction(&self) -> f32 {
+        if self.cinematic { CINEMATIC_SPLIT } else { self.settings.split }
+    }
+
+    /// Player share of the right column when the lower pane is expanded.
+    pub(crate) fn player_fraction(&self) -> f32 {
+        if self.cinematic { CINEMATIC_PLAYER } else { self.settings.player }
+    }
+
+    /// Toggle the reversible Cinematic viewing mode. It never changes playback or saved settings;
+    /// leaving restores the previous split, tab, focus ring and list scroll positions.
+    pub(crate) fn toggle_cinematic_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cinematic {
+            self.cinematic = false;
+            self.cinematic_queue_open = false;
+            if let Some(saved) = self.cinematic_saved.take() {
+                self.settings.split = saved.split;
+                self.settings.player = saved.player;
+                self.lower_full = saved.lower_full;
+                self.player_full = saved.player_full;
+                self.left_collapsed = saved.left_collapsed;
+                self.right_collapsed = saved.right_collapsed;
+                self.tab = saved.tab;
+                self.lower = saved.lower;
+                self.kb_focus = saved.kb_focus;
+                self.focus_return = saved.focus_return;
+                self.vim_cursor = saved.vim_cursor;
+                self.vim_list = saved.vim_list;
+                self.vim_scroll.scroll_to_item(saved.vim_top, ScrollStrategy::Top);
+                self.history_list.scroll_to(gpui::ListOffset {
+                    item_ix: saved.history_top.0,
+                    offset_in_item: px(saved.history_top.1),
+                });
+            }
+            self.tab_overflow = false;
+            self.notice = Some("Restored layout".into());
+        } else {
+            let row_h = video_row_h(self.settings.compact_rows);
+            let vim_top = scroll_window(&self.vim_scroll, row_h, 600.).0;
+            let history_top = self.history_list.logical_scroll_top();
+            self.cinematic_saved = Some(CinematicSaved {
+                split: self.settings.split,
+                player: self.settings.player,
+                lower_full: self.lower_full,
+                player_full: self.player_full,
+                left_collapsed: self.left_collapsed,
+                right_collapsed: self.right_collapsed,
+                tab: self.tab,
+                lower: self.lower,
+                kb_focus: self.kb_focus,
+                focus_return: self.focus_return,
+                vim_cursor: self.vim_cursor,
+                vim_list: self.vim_list.clone(),
+                vim_top,
+                history_top: (history_top.item_ix, f32::from(history_top.offset_in_item)),
+            });
+            self.cinematic = true;
+            self.cinematic_queue_open = false;
+            self.left_collapsed = false;
+            self.right_collapsed = false;
+            self.lower_full = false;
+            self.player_full = false;
+            self.tab_overflow = false;
+            self.notice = Some("Cinematic mode — z or Restore layout returns".into());
+        }
+        self.sync_embed();
+        cx.notify();
+        // Follow the focus ring once more after the new layout has registered its targets.
+        cx.on_next_frame(window, |this, _, cx| {
+            if this.kb_focus.is_some() {
+                cx.notify();
+            }
+        });
+    }
+
+    pub(crate) fn toggle_cinematic_queue(&mut self, cx: &mut Context<Self>) {
+        if self.cinematic {
+            self.cinematic_queue_open = !self.cinematic_queue_open;
+            cx.notify();
+        }
+    }
+
+    /// Header tabs split into the ones that fit and the overflow chooser's entries.
+    pub(crate) fn header_tabs_layout(&self, left_px: f32) -> (Vec<(String, Tab)>, Vec<(String, Tab)>, bool) {
+        let st = &self.settings;
+        let auth = self.cfg.has_auth();
+        let narrow = left_px < 340.;
+        let compact_labels = left_px < 430.;
+        let all: Vec<(String, Tab)> = self
+            .tab_list()
+            .into_iter()
+            .filter(|tab| !auth || *tab != Tab::Settings)
+            .map(|tab| {
+                let (n, more) = match tab {
+                    Tab::Subscriptions if auth || self.local_data() => (self.subs.groups.items().len(), false),
+                    Tab::Playlists if auth || self.local_data() => (self.playlists.groups.items().len(), false),
+                    Tab::History if self.history_local() => (self.history.items.len(), false),
+                    Tab::History => (self.yt_history.items().len(), self.yt_history_next.is_some()),
+                    _ => (0, false),
+                };
+                let label = match (tab, auth) {
+                    (Tab::Subscriptions, false) if !self.local_data() => "Home".to_string(),
+                    (Tab::Settings, false) if !self.local_data() => "Sign in".to_string(),
+                    (Tab::Subscriptions, _) => "Subscriptions".to_string(),
+                    (Tab::Settings, _) => "Settings".to_string(),
+                    (Tab::Playlists, _) => "Playlists".to_string(),
+                    (Tab::History, _) => "History".to_string(),
+                    (Tab::Downloads, _) => "Downloads".to_string(),
+                    (Tab::Search, _) => "Search".to_string(),
+                };
+                let label = if n == 0 || !st.tab_counts || compact_labels {
+                    label
+                } else {
+                    format!("{label} ({n}{})", if more { "+" } else { "" })
+                };
+                (label, tab)
+            })
+            .collect();
+        let icon_space = if narrow { 3. * 30. + 22. } else { 4. * 30. + 34. };
+        let avail = (left_px - icon_space).max(48.);
+        let total: f32 = all.iter().map(|(label, _)| header_tab_width(label)).sum();
+        if total <= avail {
+            return (all, Vec::new(), narrow);
+        }
+        let budget = (avail - 34.).max(40.);
+        let mut chosen = vec![false; all.len()];
+        if let Some(active) = all.iter().position(|(_, tab)| *tab == self.tab) {
+            chosen[active] = true;
+            let mut left = budget - header_tab_width(&all[active].0);
+            for (i, (label, _)) in all.iter().enumerate() {
+                if chosen[i] {
+                    continue;
+                }
+                let w = header_tab_width(label);
+                if w <= left {
+                    chosen[i] = true;
+                    left -= w;
+                }
+            }
+        } else {
+            let mut left = budget;
+            for (i, (label, _)) in all.iter().enumerate() {
+                let w = header_tab_width(label);
+                if w <= left {
+                    chosen[i] = true;
+                    left -= w;
+                }
+            }
+        }
+        let visible: Vec<_> = all.iter().enumerate().filter(|(i, _)| chosen[*i]).map(|(_, item)| item.clone()).collect();
+        let hidden: Vec<_> = all.into_iter().enumerate().filter(|(i, _)| !chosen[*i]).map(|(_, item)| item).collect();
+        (visible, hidden, narrow)
+    }
+
+    /// Folded queue strip shown in Cinematic while the lower pane is collapsed.
+    pub(crate) fn render_cinematic_strip(&self, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+        let tabs = self.lower_tabs();
+        let shown = self.shown_lower(&tabs);
+        let label = match shown {
+            Lower::Description => "Description".to_string(),
+            Lower::Comments => "Comments".to_string(),
+            Lower::WatchLater => "Watch later".to_string(),
+            Lower::Recommended => "Recommended".to_string(),
+            Lower::UpNext if self.up_next.is_empty() => "Up next".to_string(),
+            Lower::UpNext => format!("Up next ({})", self.up_next.len()),
+        };
+        div()
+            .id("cinematic-strip")
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(40.))
+            .px_3()
+            .border_t_1()
+            .border_color(themed(BORDER))
+            .child(div().text_xs().text_color(themed(MUTED)).child(format!("CINEMATIC · {label}")))
+            .child(div().flex_1())
+            .child(
+                self.chip("cinematic-expand", "Expand queue", false)
+                    .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_cinematic_queue(cx)),
+            )
+            .child(
+                self.chip("cinematic-restore", "Restore layout", true)
+                    .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| this.toggle_cinematic_mode(window, cx)),
+            )
+    }
+
     /// At most one column is hidden: hiding one brings the other back.
     pub(crate) fn toggle_left_collapsed(&mut self, cx: &mut Context<Self>) {
         self.left_collapsed = !self.left_collapsed;
@@ -31,6 +228,10 @@ impl GpuTube {
     /// Give the lower pane the whole right column, or take it back. Nothing to do without a lower pane.
     pub(crate) fn toggle_lower_full(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let _ = window;
+        if self.cinematic {
+            self.toggle_cinematic_queue(cx);
+            return;
+        }
         if self.lower_full || self.settings.recommendations || !self.up_next.is_empty() {
             self.lower_full = !self.lower_full;
             self.player_full = false;
@@ -41,6 +242,10 @@ impl GpuTube {
 
     /// Hide the lower pane so the player takes the whole right column, or bring it back.
     pub(crate) fn toggle_player_full(&mut self, cx: &mut Context<Self>) {
+        if self.cinematic {
+            self.toggle_cinematic_queue(cx);
+            return;
+        }
         self.player_full = !self.player_full;
         self.lower_full = false;
         self.sync_embed();
@@ -142,6 +347,9 @@ impl GpuTube {
 
     /// Resize a layout split by `delta` and persist.
     pub(crate) fn resize_split(&mut self, split: Split, delta: f32, cx: &mut Context<Self>) {
+        if self.cinematic && !matches!(split, Split::Continue) {
+            return;
+        }
         match split {
             Split::Columns => {
                 self.left_collapsed = false;
@@ -161,6 +369,9 @@ impl GpuTube {
     }
 
     pub(crate) fn reset_splits(&mut self, cx: &mut Context<Self>) {
+        self.cinematic = false;
+        self.cinematic_queue_open = false;
+        self.cinematic_saved = None;
         self.settings.split = 0.5;
         self.settings.player = 0.5;
         self.left_collapsed = false;

@@ -71,9 +71,11 @@ stay saved on this device whichever mode you choose.
   history into the local stores without an account. Existing local data is kept, duplicates are
   skipped, and importing turns Local only on.
 - **Search**: a search mode with recent searches. Nothing is sent to YouTube until you press
-  Enter. Chips under the field cycle sort (relevance, upload date, views, rating), upload date,
-  length and type (videos, any, Shorts only). YouTube's own search API gets the filters as
-  InnerTube params; the yt-dlp fallback still filters length and Shorts.
+  Enter. **Filters** opens a direct-selection panel for sort (relevance, upload date, views,
+  rating), upload date, length and type (videos, any, Shorts only); the active count and
+  **Reset filters** appear beside it, and Esc closes the panel before leaving search.
+  YouTube's own search API gets the filters as InnerTube params; the yt-dlp fallback still
+  filters length and Shorts.
 - **Play a YouTube link**: paste it into search and press Enter, or press Ctrl+V anywhere
   outside a text field to play the link on the clipboard. Understands `watch?v=`, `youtu.be/`,
   `/shorts/`, `/live/` and `/embed/` links, with a start time from `t=` (`90`, `1m30s`). Channel
@@ -227,6 +229,19 @@ stay saved on this device whichever mode you choose.
   something is downloaded (Settings → Downloads tab hides it).
 - **Comments tab** under the player, off by default (Settings → Comments): the top 40 comments are
   fetched only when you open the tab, and "Load more comments" at the bottom gets 40 more.
+- **Responsive layout**: header tabs that don't fit move behind a `⋯` **More** chooser while
+  the active tab stays visible; narrow headers shorten counts and hide secondary icons. The
+  selected row, tabs and lower-pane controls wrap instead of clipping. Collapsing the left or
+  right column leaves a 24 px restore rail with a chevron (`B` / `⇧B` also restores it).
+- **Cinematic viewing mode**: press `z` or the film button in the header to narrow the left
+  column to 28%, give the player the right column and fold the queue into an **Expand queue**
+  strip at the bottom; `E` expands or collapses that queue while in Cinematic. **Restore layout**
+  (or `z` again) returns the previous split, tab, focus ring and list scroll position. It never
+  writes the Cinematic sizes to settings or interrupts playback.
+- **Player actions**: below the playback row, library actions carry labels
+  (**Subscribe**, **Save**, **Watch later**) beside grouped utility buttons (download, cast,
+  share, refresh, player settings, history, subtitles, chapters and browser) as enabled in
+  Settings. Groups wrap as units in a narrow player column, and the title scales up in Cinematic.
 - **Resizable player**: drag the divider between the video and the lower pane anywhere, up to
   the top; `E` gives the lower pane the whole right column and back; `⇧E` does the same for the player. The left column collapses too
   (`B`, or drag its divider to the edge), and so does the right one (`⇧B`, or drag the divider
@@ -305,6 +320,7 @@ remembered.
 | W | Add the video to Watch later (`w` in Vim mode) |
 | E | Lower pane (Recommended, Description, Watch later, Comments, Up next) full height, and back (`e` in Vim mode) |
 | ⇧E | Player full height (hide the lower pane), and back |
+| z | Cinematic viewing mode: fold the queue, widen the player and back to the previous layout |
 | Tab / ⇧Tab | Move a focus ring through every clickable thing (tabs, rows, buttons, switches); Enter or Space presses it, Esc clears it |
 | 1 – 4 | Switch tab: Subscriptions, Playlists, History, Settings (with the Downloads tab: 1 – 5, and the lower pane's tabs start at 6) |
 | 5 – 9 | Switch lower pane tab: Recommended, Description, Watch later, Comments, Up next (as shown) |

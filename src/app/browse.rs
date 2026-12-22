@@ -487,6 +487,7 @@ impl GpuTube {
                 }
             }
             Edit::Cancel if !self.suggestions.is_empty() => self.clear_suggestions(),
+            Edit::Cancel if self.search_filters_open => self.search_filters_open = false,
             Edit::Cancel => self.close_search(window, cx),
             Edit::Changed => self.request_suggestions(cx),
             Edit::Moved => {}
@@ -601,6 +602,8 @@ impl GpuTube {
     /// Enter search mode (/ or the search icon): full-width field, focused.
     pub(crate) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.left_collapsed = false;
+        self.tab_overflow = false;
+        self.search_filters_open = false;
         if !self.searching {
             self.prev_tab = if self.tab == Tab::Search { Tab::Subscriptions } else { self.tab };
             self.searching = true;
@@ -613,6 +616,7 @@ impl GpuTube {
     /// Leave search mode, back to the tab it was opened from.
     pub(crate) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_suggestions();
+        self.search_filters_open = false;
         self.searching = false;
         self.tab = self.prev_tab;
         window.blur();
@@ -723,6 +727,8 @@ impl GpuTube {
         self.cycle_lower = false;
         self.left_collapsed = false;
         self.searching = false;
+        self.tab_overflow = false;
+        self.search_filters_open = false;
         if tab == Tab::Downloads {
             self.prune_library();
         }
