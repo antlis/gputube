@@ -335,7 +335,7 @@ impl GpuTube {
         let body = if videos.is_empty() && filtering {
             self.clear_filter_status("No downloads match this filter.", cx)
         } else if videos.is_empty() {
-            self.status("No downloads yet. Use Download under the player.")
+            self.status("No downloads yet. Use Download in a video's right-click menu.")
         } else {
             self.video_list("downloads", &videos, Some(0), cx)
         };

@@ -18,6 +18,26 @@ import urllib.parse
 import urllib.request
 
 MARKER = "<!-- ui-e2e-media -->"
+MAX_MEDIA_BYTES = 12 * 1024 * 1024
+BOT_LOGIN = "github-actions[bot]"
+
+
+def md_text(value, limit=200):
+    """One-line artifact text with Markdown/HTML syntax escaped for a comment."""
+    flat = " ".join(str(value).split())[:limit]
+    return "".join("\\" + c if c in "\\`*_{}[]()<>#!|" else c for c in flat)
+
+
+def code_text(value, limit=500):
+    """One-line artifact text safe inside an inline code span."""
+    return " ".join(str(value).split())[:limit].replace("`", "'")
+
+
+def as_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
 
 
 def env(name, default=None):
@@ -124,7 +144,9 @@ def build_comment(results, media_urls, failures_note, run_url):
             failures_note or "The UI test runner exited before producing `results.json`.",
         ]
         return "\n".join(lines)
-    passed, failed = results.get("passed", 0), results.get("failed", 0)
+    if not isinstance(results, dict):
+        results = {}
+    passed, failed = as_int(results.get("passed")), as_int(results.get("failed"))
     lines += [
         f"## UI e2e — {passed} passed, {failed} failed",
         "",
@@ -140,31 +162,43 @@ def build_comment(results, media_urls, failures_note, run_url):
     ]
     if failures_note:
         lines += [failures_note, ""]
-    for case in results.get("cases", []):
+    cases = results.get("cases", [])
+    if not isinstance(cases, list):
+        cases = []
+    for case in cases:
+        if not isinstance(case, dict):
+            continue
         icon = "✅" if case.get("status") == "passed" else "❌"
-        secs = round(case.get("duration_ms", 0) / 1000, 1)
-        lines.append(f"### {icon} {case.get('title', case.get('name', 'UI e2e'))} ({secs}s)")
+        try:
+            secs = round(float(case.get("duration_ms", 0)) / 1000, 1)
+        except (TypeError, ValueError):
+            secs = 0.0
+        title = md_text(case.get("title", case.get("name", "UI e2e")))
+        lines.append(f"### {icon} {title} ({secs}s)")
         if case.get("error"):
-            lines.append(f"`{case['error']}`")
+            lines.append(f"`{code_text(case['error'])}`")
         video = case.get("video")
         preview = case.get("video_preview")
-        if preview and preview in media_urls:
+        if isinstance(preview, str) and preview in media_urls:
             lines += ["", f"![Screen recording preview]({media_urls[preview]})", ""]
-        if video and video in media_urls:
-            if preview and preview in media_urls:
-                lines.append(f"[▶ Full screen recording ({video})]({media_urls[video]})")
+        if isinstance(video, str) and video in media_urls:
+            label = md_text(video, 120)
+            if isinstance(preview, str) and preview in media_urls:
+                lines.append(f"[▶ Full screen recording ({label})]({media_urls[video]})")
             else:
-                lines.append(f"[▶ Screen recording ({video})]({media_urls[video]})")
+                lines.append(f"[▶ Screen recording ({label})]({media_urls[video]})")
         shots = case.get("screenshots") or []
+        if not isinstance(shots, list):
+            shots = []
         if shots:
             failed_case = case.get("status") != "passed"
             if not failed_case:
                 lines += ["", "<details>", "<summary>Screenshots</summary>", ""]
             for shot in shots:
-                if shot in media_urls:
-                    lines.append(f"![{shot}]({media_urls[shot]})")
+                if isinstance(shot, str) and shot in media_urls:
+                    lines.append(f"![{md_text(shot, 120)}]({media_urls[shot]})")
                 else:
-                    lines.append(f"- `{shot}` (see `ui-e2e-media` artifact)")
+                    lines.append(f"- `{code_text(shot, 120)}` (see `ui-e2e-media` artifact)")
                 lines.append("")
             if not failed_case:
                 lines += ["</details>", ""]
@@ -175,11 +209,26 @@ def build_comment(results, media_urls, failures_note, run_url):
     return "\n".join(lines)
 
 
+def is_sticky_comment(comment):
+    return ((comment.get("user") or {}).get("login") == BOT_LOGIN
+            and MARKER in (comment.get("body") or ""))
+
+
+def find_sticky_comment(repo, pr):
+    for page in range(1, 51):
+        status, res = api("GET", f"/repos/{repo}/issues/{pr}/comments?per_page=100&page={page}")
+        if status != 200:
+            raise RuntimeError(f"comments lookup failed: HTTP {status} {res}")
+        if not isinstance(res, list):
+            raise RuntimeError(f"comments lookup returned {type(res).__name__}")
+        existing = next((c for c in res if is_sticky_comment(c)), None)
+        if existing or len(res) < 100:
+            return existing
+    return None
+
+
 def post_or_update_comment(repo, pr, body):
-    status, res = api("GET", f"/repos/{repo}/issues/{pr}/comments?per_page=100")
-    if status != 200:
-        raise RuntimeError(f"comments lookup failed: HTTP {status} {res}")
-    existing = next((c for c in res if MARKER in (c.get("body") or "")), None)
+    existing = find_sticky_comment(repo, pr)
     if existing:
         status, res = api("PATCH", f"/repos/{repo}/issues/comments/{existing['id']}", {"body": body})
         if status != 200:
@@ -218,13 +267,20 @@ def main():
     run_url = f"{env('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{run_id}"
     media = []
     if out_dir.exists():
-        for case in (results or {}).get("cases", []):
+        cases = results.get("cases", []) if isinstance(results, dict) else []
+        if not isinstance(cases, list):
+            cases = []
+        for case in cases:
             if not isinstance(case, dict):
                 continue
             for name in case_media_names(case):
                 path = contained_file(out_dir, name)
-                if path is not None and path not in media:
-                    media.append(path)
+                if path is None or path in media:
+                    continue
+                if path.stat().st_size > MAX_MEDIA_BYTES:
+                    print(f"[ui-e2e] skipping oversized media {name} ({path.stat().st_size} bytes)")
+                    continue
+                media.append(path)
     media_urls = {}
     failures_note = ""
     if media:

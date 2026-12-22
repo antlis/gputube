@@ -64,6 +64,23 @@ class CommentRenderingTests(unittest.TestCase):
         self.assertNotIn("<details>", body)
         self.assertIn("![failed.png](https://example.test/failed.png)", body)
 
+    def test_artifact_text_cannot_inject_markdown(self):
+        results = {"passed": 1, "failed": 0, "cases": [{
+            "status": "passed", "title": "Evil\n[click](https://example.test) <img src=x>",
+            "error": "bad`\nline", "screenshots": ["shot].png"],
+        }]}
+        body = post.build_comment(results, {"shot].png": "https://example.test/shot.png"}, "", "https://example.test/run")
+        self.assertNotIn("\n[click]", body)
+        self.assertNotIn("<img src=x>", body)
+        self.assertIn("\\[click\\]", body)
+        self.assertIn("`bad' line`", body)
+        self.assertIn("![shot\\].png](https://example.test/shot.png)", body)
+
+    def test_sticky_comment_requires_bot_author(self):
+        self.assertTrue(post.is_sticky_comment({"user": {"login": "github-actions[bot]"}, "body": post.MARKER}))
+        self.assertFalse(post.is_sticky_comment({"user": {"login": "someone"}, "body": post.MARKER}))
+        self.assertFalse(post.is_sticky_comment({"user": {"login": "github-actions[bot]"}, "body": "other"}))
+
 
 if __name__ == "__main__":
     unittest.main()

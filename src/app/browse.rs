@@ -273,10 +273,10 @@ impl GpuTube {
         if !matches!(self.tab, Tab::Settings | Tab::Downloads) {
             self.load_tab(cx);
         }
-        if matches!(self.recs, Load::Failed(_)) {
+        if matches!(self.recs, Load::Failed(_)) || matches!(&self.recs, Load::Ready(v) if v.is_empty()) {
             self.load_recs(cx);
         }
-        if matches!(self.anon, Load::Failed(_)) {
+        if matches!(self.anon, Load::Failed(_)) || matches!(&self.anon, Load::Ready(v) if v.is_empty()) {
             self.load_anon(cx);
         }
         if matches!(self.watch_later, Load::Failed(_)) {

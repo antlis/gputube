@@ -743,15 +743,15 @@ impl GpuTube {
                             this.copy_video_link(&v_copy, cx);
                         }),
                     )
-                    .when(self.settings.share_time_button, |d| {
-                        let v_time = video.clone();
-                        d.child(
-                            row("video-menu-time", Some("recent"), "Copy link at current time".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
-                                this.close_video_menu(cx);
-                                this.copy_video_link_at_time(&v_time, cx);
-                            }),
-                        )
-                    })
+                })
+                .when(self.settings.share_time_button, |d| {
+                    let v_time = video.clone();
+                    d.child(
+                        row("video-menu-time", Some("recent"), "Copy link at current time".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
+                            this.close_video_menu(cx);
+                            this.copy_video_link_at_time(&v_time, cx);
+                        }),
+                    )
                 })
                 .child(
                     row("video-menu-separate", Some("pip"), "Play in separate window".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {

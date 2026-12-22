@@ -420,7 +420,8 @@ impl Render for GpuTube {
             .child(div().flex().flex_col().flex_1().min_h_0().child(self.render_list(window, cx)))
 ;
 
-        let player = div().flex().flex_col().min_h_0().child(self.render_player(win_w, cx));
+        let player_w = if self.left_collapsed { win_w } else { win_w * (1. - self.column_fraction()) };
+        let player = div().flex().flex_col().min_h_0().child(self.render_player(player_w, cx));
         let right = div().relative().flex().flex_col().flex_1().min_w_0().bg(themed(PANEL));
         // Windows already has a title bar; a second row of window buttons just duplicates it.
         let right = if self.settings.window_buttons && !cfg!(windows) {
