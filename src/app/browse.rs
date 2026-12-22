@@ -268,34 +268,54 @@ impl GpuTube {
         cx.notify();
     }
 
-    /// Retry the failed list or current video's loaded detail from the same controls.
+    /// Retry the failed list shown in the current tab.
     pub(crate) fn retry_current(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.tab, Tab::Settings | Tab::Downloads) {
-            self.load_tab(cx);
+        match self.tab {
+            Tab::Settings => {}
+            Tab::Downloads => self.prune_library(),
+            // Search re-runs the query with the current filters.
+            Tab::Search => self.run_search(cx),
+            _ => self.load_tab(cx),
         }
-        if matches!(self.recs, Load::Failed(_)) || matches!(&self.recs, Load::Ready(v) if v.is_empty()) {
-            self.load_recs(cx);
-        }
-        if matches!(self.anon, Load::Failed(_)) || matches!(&self.anon, Load::Ready(v) if v.is_empty()) {
-            self.load_anon(cx);
-        }
-        if matches!(self.watch_later, Load::Failed(_)) {
-            self.watch_later = Load::Idle;
-        }
-        if self.current.is_some() {
-            if matches!(self.description, Load::Failed(_)) {
-                self.description_for = None;
-                self.description = Load::Idle;
-            }
-            if matches!(self.transcript, Load::Failed(_)) {
-                self.transcript_for = None;
-                self.transcript = Load::Idle;
-            }
-            if matches!(self.comments, Load::Failed(_)) {
-                self.comments_for = None;
-                self.comments = Load::Idle;
-            }
-        }
+        cx.notify();
+    }
+
+    pub(crate) fn retry_anon(&mut self, cx: &mut Context<Self>) {
+        self.load_anon(cx);
+    }
+
+    pub(crate) fn retry_live(&mut self, cx: &mut Context<Self>) {
+        self.load_live(cx);
+    }
+
+    pub(crate) fn retry_recs(&mut self, cx: &mut Context<Self>) {
+        self.load_recs(cx);
+    }
+
+    pub(crate) fn retry_yt_history(&mut self, cx: &mut Context<Self>) {
+        self.load_yt_history(cx);
+    }
+
+    pub(crate) fn retry_watch_later(&mut self, cx: &mut Context<Self>) {
+        self.watch_later = Load::Idle;
+        cx.notify();
+    }
+
+    pub(crate) fn retry_description(&mut self, cx: &mut Context<Self>) {
+        self.description_for = None;
+        self.description = Load::Idle;
+        cx.notify();
+    }
+
+    pub(crate) fn retry_transcript(&mut self, cx: &mut Context<Self>) {
+        self.transcript_for = None;
+        self.transcript = Load::Idle;
+        cx.notify();
+    }
+
+    pub(crate) fn retry_comments(&mut self, cx: &mut Context<Self>) {
+        self.comments_for = None;
+        self.comments = Load::Idle;
         cx.notify();
     }
 

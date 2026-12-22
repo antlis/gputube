@@ -255,6 +255,9 @@ def main():
     if not token or not repo or not pr:
         print("[ui-e2e] no PR/token context; skipping comment")
         return 0
+    if not pr.isdigit():
+        print(f"[ui-e2e] invalid PR number {pr!r}; skipping comment")
+        return 0
     head_repo = env("GITHUB_HEAD_REPO", "")
     if head_repo and head_repo != repo:
         print(f"[ui-e2e] fork PR from {head_repo}; skipping write comment")

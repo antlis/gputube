@@ -8,7 +8,7 @@ Comfortable densities, and verifies the design foundations in real pixels:
 - playing rows carry an accent bar and speaker marker;
 - duration sits on thumbnails and each row has a visible focusable More button;
 - Comfortable rows are 84px and titles can use two lines;
-- Tab reaches More, Enter opens the contextual menu inside it;
+- Tab reaches More, Enter opens the contextual menu inside it, and a mouse press on More does not play the row;
 - closing a menu restores the Tab focus ring to its opener;
 - Remove from history offers Undo, and Ctrl+Z restores the exact row;
 - a filtered-empty list offers Clear filter and recovers the list;
@@ -506,6 +506,21 @@ def exercise_theme(session, theme, palette, screenshots, compact):
             f"{label}: comfortable title should use two lines {title_span}"
     shot("start")
     time.sleep(pause)
+
+    # 1b. A mouse press on More opens its menu without also activating the row behind it.
+    menu_box = (max(0, left_w - 350), max(0, row0_y - 20), left_w, min(session.h, row0_y + 340))
+    session.click_client(left_w - 28, row0_y)
+    wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                lambda c: near(c, palette["HOVER"], 3),
+                                *menu_box) >= 1500, timeout=8)
+    session.key("Escape")
+    wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                lambda c: near(c, palette["HOVER"], 3),
+                                *menu_box) < 1500, timeout=8)
+    assert count_matching(session.capture(), session.w, session.h,
+                          lambda c: near(c, palette["PLAYING"], 1),
+                          0, 0, left_w, session.h) < 1000, \
+        f"{label}: clicking row More started playback"
 
     # 2. Watched thumbnail dimming in Up next vs the same bright thumbnail in History.
     full = bbox(data, session.w, session.h,

@@ -363,7 +363,7 @@ impl GpuTube {
             _ => None,
         };
         if let Some(e) = watch_later_failed {
-            return self.failed_state(&e, cx);
+            return self.failed_with(&e, cx, Self::retry_watch_later);
         }
         if let Some(p) = self.placeholder(&self.watch_later, "Watch later is empty.", Rows::Videos) {
             return p;
@@ -618,6 +618,7 @@ impl GpuTube {
                     .rounded_md()
                     .bg(themed(row_bg))
                     .opacity(0.)
+                    .occlude()
                     .group_hover("video-row", |s| s.opacity(1.))
                     .children(later)
                     .child(action),
@@ -627,6 +628,7 @@ impl GpuTube {
                 div()
                     .id("row-more")
                     .flex_none()
+                    .occlude()
                     .size(px(32.))
                     .flex()
                     .items_center()
@@ -819,6 +821,15 @@ impl GpuTube {
     }
 
     pub(crate) fn failed_state(&mut self, e: &str, cx: &mut Context<Self>) -> AnyElement {
+        self.failed_with(e, cx, Self::retry_current)
+    }
+
+    pub(crate) fn failed_with(
+        &mut self,
+        e: &str,
+        cx: &mut Context<Self>,
+        retry: fn(&mut Self, &mut Context<Self>),
+    ) -> AnyElement {
         let needs_connect = !self.cfg.has_auth() || looks_like_login_error(e);
         let message = if self.cfg.has_auth() && looks_like_login_error(e) {
             format!("{}\n\nYour YouTube login isn't working. Settings → Account lets you try again or connect another browser.", session_hint(e.to_string()))
@@ -843,7 +854,7 @@ impl GpuTube {
                     .gap_2()
                     .child(
                         self.chip("retry-load", "Retry", true)
-                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.retry_current(cx)),
+                            .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| retry(this, cx)),
                     )
                     .when(needs_connect, |d| {
                         d.child(
@@ -890,10 +901,10 @@ impl GpuTube {
         match &self.anon {
             Load::Failed(e) => {
                 let e = e.clone();
-                return self.failed_state(&e, cx);
+                return self.failed_with(&e, cx, Self::retry_anon);
             }
             Load::Ready(v) if v.is_empty() => {
-                return self.status_with_action("No videos.", "retry-home", "Refresh", cx, |this, _, cx| this.retry_current(cx));
+                return self.status_with_action("No videos.", "retry-home", "Refresh", cx, |this, _, cx| this.retry_anon(cx));
             }
             // A refresh keeps the previous mix on screen until the new one arrives.
             Load::Ready(v) | Load::Loading(v) if !v.is_empty() => {}
@@ -992,13 +1003,13 @@ impl GpuTube {
                 _ => None,
             };
             if let Some(e) = failed {
-                return self.failed_state(&e, cx);
+                return self.failed_with(&e, cx, Self::retry_yt_history);
             }
             if matches!(&self.yt_history, Load::Ready(v) if v.is_empty()) {
                 if self.history_shorts() {
                     return self.history_no_shorts(cx);
                 }
-                return self.status_with_action("Nothing here.", "refresh-history", "Refresh", cx, |this, _, cx| this.retry_current(cx));
+                return self.status_with_action("Nothing here.", "refresh-history", "Refresh", cx, |this, _, cx| this.retry_yt_history(cx));
             }
             if let Some(p) = self.placeholder(&self.yt_history, "Nothing here.", Rows::Videos) {
                 return p;
@@ -1039,7 +1050,7 @@ impl GpuTube {
             );
         let continue_rows = (!collapsed).then(|| {
             let queue = queue.clone();
-            let h = self.settings.continue_height.min(offset as f32 * row_h);
+            let h = self.settings.continue_height.min(offset as f32 * row_h).max(row_h);
             let scrollbars = self.settings.scrollbars;
             div()
                 .child(
@@ -1330,12 +1341,12 @@ impl GpuTube {
                     _ => None,
                 };
                 if let Some(e) = live_failed {
-                    self.failed_state(&e, cx)
+                    self.failed_with(&e, cx, Self::retry_live)
                 } else {
                     match self.placeholder(&self.live, "No live streams right now.", Rows::Videos) {
                         Some(p) => p,
                         None if live.is_empty() && !self.list_filter.trim().is_empty() => self.clear_filter_status("No matches.", cx),
-                        None if live.is_empty() => self.status_with_action("No live streams right now.", "retry-live", "Refresh", cx, |this, _, cx| this.retry_current(cx)),
+                        None if live.is_empty() => self.status_with_action("No live streams right now.", "retry-live", "Refresh", cx, |this, _, cx| this.retry_live(cx)),
                         None => self.video_list("live", &live, Some(0), cx),
                     }
                 }
@@ -1492,7 +1503,7 @@ impl GpuTube {
             _ => None,
         };
         if let Some(e) = recs_failed {
-            return self.failed_state(&e, cx);
+            return self.failed_with(&e, cx, Self::retry_recs);
         }
         if let Some(p) = self.placeholder(&self.recs, "No recommendations.", Rows::Videos) {
             return p;

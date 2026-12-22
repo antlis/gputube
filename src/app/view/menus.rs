@@ -439,14 +439,15 @@ impl GpuTube {
         let save_h = if can_save { ROW_H + if show_save { DIVIDER_H + 24. + SEARCH_H + 4. } else { 0. } } else { 0. };
         let gear_rows = 4 + usize::from(streaming) + usize::from(audio_pickable);
         let context_rows = 2;
-        let share_rows = f32::from(self.settings.share_button) + f32::from(self.settings.share_time_button);
+        let flag = |on: bool| if on { 1. } else { 0. };
+        let share_rows = flag(self.settings.share_button) + flag(self.settings.share_time_button);
         let action_rows = 2.
-            + f32::from(self.settings.browser_button)
-            + f32::from(show_download)
-            + f32::from(downloaded)
+            + flag(self.settings.browser_button)
+            + flag(show_download)
+            + flag(downloaded)
             + share_rows
-            + f32::from(self.menu_history)
-            + f32::from(self.menu_playlist.is_some());
+            + flag(self.menu_history)
+            + flag(self.menu_playlist.is_some());
         let fixed_h = if page.is_some() {
             ROW_H * (1 + option_rows) as f32
         } else if gear {

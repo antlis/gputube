@@ -14,7 +14,7 @@ impl GpuTube {
         let text = match &self.description {
             Load::Failed(e) => {
                 let e = e.clone();
-                return self.failed_state(&e, cx);
+                return self.failed_with(&e, cx, Self::retry_description);
             }
             Load::Ready(v) => v.first().cloned().unwrap_or_default(),
             _ => return skeleton(Rows::Comments),
@@ -147,7 +147,7 @@ impl GpuTube {
             _ => None,
         };
         let body = if let Some(e) = transcript_failed {
-            self.failed_state(&e, cx)
+            self.failed_with(&e, cx, Self::retry_transcript)
         } else {
             match &self.transcript {
                 Load::Ready(v) if v.is_empty() => self.status("No captions in your subtitle languages (Settings → Subtitles)."),
@@ -289,7 +289,7 @@ impl GpuTube {
             _ => None,
         };
         if let Some(e) = comments_failed {
-            return self.failed_state(&e, cx);
+            return self.failed_with(&e, cx, Self::retry_comments);
         }
         if let Some(p) = self.placeholder(&self.comments, "No comments.", Rows::Comments) {
             return p;

@@ -29,6 +29,7 @@ impl GpuTube {
         let mix = self.settings.mix_topics;
         let on = field(&mut self.settings);
         *on = !*on;
+        self.settings.continue_height = self.settings.continue_height.max(crate::ui::video_row_h(self.settings.compact_rows));
         self.settings.save();
         if mix != self.settings.mix_topics {
             self.reset_recs(cx);
