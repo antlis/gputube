@@ -33,6 +33,16 @@ pub(crate) fn themed(c: u32) -> gpui::Rgba {
 
 /// Text and icons on the accent color.
 pub(crate) const ON_ACCENT: u32 = 0xfafafa;
+
+/// UI font family. GPUI falls back to the system UI stack when it is not installed.
+pub(crate) const FONT_UI: &str = "Schibsted Grotesk";
+
+/// Fixed type scale for app chrome (no fluid sizing in density-first desktop UI).
+pub(crate) const TEXT_LABEL: f32 = 11.;
+pub(crate) const TEXT_META: f32 = 12.5;
+pub(crate) const TEXT_BODY: f32 = 14.5;
+pub(crate) const TEXT_TITLE: f32 = 21.;
+
 pub(crate) const ROW_H: f32 = 64.;
 
 /// Height of the column headers (tabs on the left, window buttons on the right), border included.

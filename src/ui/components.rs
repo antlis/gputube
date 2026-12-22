@@ -126,7 +126,7 @@ pub(crate) fn live_badge(big: bool) -> gpui::Div {
         .rounded(px(3.))
         .bg(themed(ACCENT))
         .text_color(themed(ON_ACCENT))
-        .text_size(px(if big { 11. } else { 9. }))
+        .text_size(px(if big { 12. } else { 10. }))
         .font_weight(gpui::FontWeight::BOLD)
         .child("LIVE")
 }
@@ -167,7 +167,8 @@ pub(crate) fn tab_button(label: impl Into<SharedString>, active: bool) -> Statef
         .id(ElementId::Name(id))
         .px_3()
         .py_2()
-        .text_sm()
+        .text_size(px(TEXT_BODY))
+        .when(active, |d| d.font_weight(gpui::FontWeight::MEDIUM))
         .cursor_pointer()
         .border_b_2()
         .border_color(if active { themed(ACCENT).into() } else { Hsla::transparent_black() })

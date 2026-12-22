@@ -546,14 +546,15 @@ impl GpuTube {
                     .child(
                         div()
                             .id("title")
-                            .text_sm()
+                            .text_size(px(TEXT_BODY))
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(themed(TEXT))
                             .truncate()
                             .child(title)
                             .tooltip(tip(title_tip)),
                     )
-                    .child(div().text_xs().text_color(themed(MUTED)).truncate().child(meta))
-                    .when(!dates.is_empty(), |d| d.child(div().text_xs().text_color(themed(MUTED)).truncate().child(dates))),
+                    .child(div().text_size(px(TEXT_META)).text_color(themed(MUTED)).truncate().child(meta))
+                    .when(!dates.is_empty(), |d| d.child(div().text_size(px(TEXT_META)).text_color(themed(MUTED)).truncate().child(dates))),
             )
             .children(remove)
             .children(forget)

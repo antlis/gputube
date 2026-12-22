@@ -514,6 +514,7 @@ impl Render for GpuTube {
             .size_full()
             .relative()
             .flex()
+            .font_family(FONT_UI)
             .track_focus(&self.root_focus)
             .on_key_down(cx.listener(Self::shortcut))
             .on_mouse_down(
