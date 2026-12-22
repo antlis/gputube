@@ -10,7 +10,15 @@ impl GpuTube {
             .flex()
             .flex_col()
             .py_2()
-            .child(div().px_3().pb_1().text_xs().text_color(themed(MUTED)).child("RECENT SEARCHES"))
+            .child(
+                div()
+                    .px_3()
+                    .pb_1()
+                    .text_size(px(TEXT_LABEL))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(themed(MUTED))
+                    .child("RECENT SEARCHES"),
+            )
             .children(self.recent_searches.iter().enumerate().map(|(i, q)| {
                 let q = q.clone();
                 div()
