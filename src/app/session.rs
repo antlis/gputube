@@ -525,6 +525,8 @@ impl GpuTube {
         self.playlist_owner = None;
         self.picker = None;
         self.focus_return = None;
+        self.tab_overflow = false;
+        self.tab_overflow_return = None;
         self.save_editable = None;
         self.menu_lists = None;
         self.video_menu = None;

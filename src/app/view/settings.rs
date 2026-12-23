@@ -998,7 +998,7 @@ impl GpuTube {
                     "Vim mode" => Shortcuts,
                     _ => General,
                 },
-                "PLAYER BUTTONS" => if label == "Download" { Downloads } else { Controls },
+                "PLAYER BUTTONS" => Controls,
                 "PLAYER" | "SUBTITLES" => Playback,
                 "NOTIFICATIONS" => Notifications,
                 "VIDEO INFO" => Browsing,
@@ -1033,7 +1033,7 @@ impl GpuTube {
                 (General, "SHOW") => "GENERAL",
                 (Appearance, "SHOW") => "APPEARANCE",
                 (Browsing, "SHOW") => "BROWSING",
-                (Downloads, "SHOW" | "PLAYER BUTTONS" | "PLAYER") => "DOWNLOADS",
+                (Downloads, "SHOW" | "PLAYER") => "DOWNLOADS",
                 (Shortcuts, "SHOW") => "SHORTCUTS",
                 (Advanced, "SHOW" | "PLAYER") => "ADVANCED",
                 (Playback, "PLAYER") => "PLAYBACK",
@@ -1248,10 +1248,12 @@ impl GpuTube {
             }
         };
         let show_shortcuts = show("Keyboard shortcuts", "keys", Shortcuts);
+        let shortcuts_match_any = self.shortcuts().iter().any(|(k, what)| shortcut_match(k, what));
         let nothing = sections.iter().all(|(_, rows)| rows.is_empty())
             && !show_connect
             && !show_import
-            && !show_shortcuts;
+            && !show_shortcuts
+            && !shortcuts_match_any;
         let focused = self.settings_focus.is_focused(window);
         let search = div()
             .id("settings-search")

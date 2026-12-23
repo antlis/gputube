@@ -67,9 +67,11 @@ impl GpuTube {
                 });
             }
             self.tab_overflow = false;
+            self.tab_overflow_return = None;
             self.kb_hold = self.kb_focus.is_some();
             self.notice = Some("Restored layout".into());
         } else {
+            self.close_tab_overflow();
             let row_h = video_row_h(self.settings.compact_rows);
             let vim_top = scroll_window(&self.vim_scroll, row_h, 600.).0;
             let history_top = self.history_list.logical_scroll_top();
@@ -95,7 +97,6 @@ impl GpuTube {
             self.right_collapsed = false;
             self.lower_full = false;
             self.player_full = false;
-            self.tab_overflow = false;
             self.notice = Some("Cinematic mode — z or Restore layout returns".into());
         }
         self.sync_embed();

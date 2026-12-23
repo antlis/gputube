@@ -75,6 +75,12 @@ impl GpuTube {
             cx.notify();
             return;
         }
+        if k.key == "escape" && self.tab_overflow {
+            self.close_tab_overflow();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if k.key == "tab" && !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
             self.kb_step(k.modifiers.shift, window);
             cx.stop_propagation();
@@ -179,7 +185,7 @@ impl GpuTube {
             if self.picker.is_some() {
                 self.close_picker(window, cx);
             } else if self.tab_overflow {
-                self.tab_overflow = false;
+                self.close_tab_overflow();
             } else if self.searching && self.search_filters_open {
                 self.search_filters_open = false;
             } else if self.searching {
@@ -326,7 +332,7 @@ impl GpuTube {
                 if self.picker.is_some() {
                     self.close_picker(window, cx);
                 } else if self.tab_overflow {
-                    self.tab_overflow = false;
+                    self.close_tab_overflow();
                 } else if self.searching && self.search_filters_open {
                     self.search_filters_open = false;
                 } else if self.searching {

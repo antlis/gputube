@@ -132,7 +132,7 @@ impl GpuTube {
         let left_px = if self.right_collapsed { win_w } else { win_w * self.column_fraction() };
         let (_, hidden, _) = self.header_tabs_layout(left_px);
         if hidden.is_empty() {
-            self.tab_overflow = false;
+            self.close_tab_overflow();
             return None;
         }
         let left = (left_px - 212.).max(8.);
@@ -151,7 +151,7 @@ impl GpuTube {
                         .size_full()
                         .occlude()
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                            this.tab_overflow = false;
+                            this.close_tab_overflow();
                             window.focus(&this.root_focus);
                             cx.notify();
                         })),
@@ -181,7 +181,7 @@ impl GpuTube {
                                 .hover(|d| d.bg(themed(BORDER)).text_color(themed(TEXT)))
                                 .child(label)
                                 .on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, window, cx| {
-                                    this.tab_overflow = false;
+                                    this.close_tab_overflow();
                                     this.select_tab(tab, cx);
                                     window.focus(&this.root_focus);
                                 })

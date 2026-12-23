@@ -622,7 +622,7 @@ impl GpuTube {
     /// Enter search mode (/ or the search icon): full-width field, focused.
     pub(crate) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.left_collapsed = false;
-        self.tab_overflow = false;
+        self.close_tab_overflow();
         self.search_filters_open = false;
         if !self.searching {
             self.prev_tab = if self.tab == Tab::Search { Tab::Subscriptions } else { self.tab };
@@ -742,12 +742,28 @@ impl GpuTube {
         }
     }
 
+    /// Open the header tab chooser, remembering the Tab ring it should return to.
+    pub(crate) fn open_tab_overflow(&mut self) {
+        if !self.tab_overflow {
+            self.tab_overflow_return = self.kb_focus;
+            self.tab_overflow = true;
+        }
+    }
+
+    /// Close the header tab chooser and restore the Tab ring that opened it.
+    pub(crate) fn close_tab_overflow(&mut self) {
+        if self.tab_overflow || self.tab_overflow_return.is_some() {
+            self.tab_overflow = false;
+            self.kb_focus = self.tab_overflow_return.take();
+        }
+    }
+
     pub(crate) fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.tab = tab;
         self.cycle_lower = false;
         self.left_collapsed = false;
         self.searching = false;
-        self.tab_overflow = false;
+        self.close_tab_overflow();
         self.search_filters_open = false;
         if tab == Tab::Downloads {
             self.prune_library();

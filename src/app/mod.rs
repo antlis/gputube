@@ -249,6 +249,8 @@ pub(crate) struct GpuTube {
     pub(crate) cinematic_saved: Option<CinematicSaved>,
     /// Header tab chooser when the left pane is too narrow for every tab.
     pub(crate) tab_overflow: bool,
+    /// Tab focus ring from before the overflow chooser opened.
+    pub(crate) tab_overflow_return: Option<GBounds<GPixels>>,
     /// Direct-search filter panel under the search field.
     pub(crate) search_filters_open: bool,
     /// Live filter for the left list (channels, a channel's videos, History), and its focus.
@@ -665,6 +667,7 @@ impl GpuTube {
             cinematic_queue_open: false,
             cinematic_saved: None,
             tab_overflow: false,
+            tab_overflow_return: None,
             search_filters_open: false,
             searching: false,
             list_filter: String::new(),

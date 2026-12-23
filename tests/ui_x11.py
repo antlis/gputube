@@ -827,13 +827,34 @@ def run_adaptive_case(theme, root, out_dir):
     try:
         with session:
             try:
-                time.sleep(0.8)
-                data = session.capture()
                 left_w = int(session.w * 0.24)
-                count, divider = vertical_divider(session, data, palette["BORDER"])
-                assert count >= 500 and abs(divider - left_w) <= 6, \
-                    f"{theme}-adaptive: split divider {count} at {divider}, expected {left_w}"
+                def painted_split():
+                    d = session.capture()
+                    c, x = vertical_divider(session, d, palette["BORDER"])
+                    return (d, c, x) if c >= 500 and abs(x - left_w) <= 6 else None
+                data, count, divider = wait(painted_split, timeout=6)
                 screenshots.append(session.save(f"{session.label}-start.png"))
+
+                # The keyboard opens the overflow chooser from More; Escape closes it and restores More's ring.
+                session.key("Tab", "Tab")
+                def focus_bbox():
+                    return bbox(session.capture(), session.w, session.h,
+                                lambda c: near(c, palette["FOCUS"], 10), 0, 0, session.w, session.h)
+                time.sleep(0.3)
+                focus_before = wait(focus_bbox, timeout=4)
+                session.key("Return")
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["HOVER"], 3),
+                                            94, 38, min(left_w, 298), 122) >= 8000, timeout=4)
+                session.key("Escape")
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["HOVER"], 3),
+                                            94, 38, min(left_w, 298), 122) < 8000, timeout=4)
+                time.sleep(0.25)
+                focus_after = wait(focus_bbox, timeout=4)
+                for i in range(4):
+                    assert abs(focus_after[i] - focus_before[i]) <= 5, \
+                        f"{theme}-adaptive: overflow close moved focus {focus_before[:4]} -> {focus_after[:4]}"
 
                 # Header tabs that do not fit live behind More; choose History from the menu.
                 session.click_client(118, 18)

@@ -859,7 +859,7 @@ impl GpuTube {
                     .when(needs_connect, |d| {
                         d.child(
                             self.chip("open-settings", "Open Settings", false)
-                                .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.select_tab(Tab::Settings, cx)),
+                                .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.open_settings(SettingsSection::Account, cx)),
                         )
                     }),
             )
@@ -1496,7 +1496,7 @@ impl GpuTube {
             return self.render_anon("recs", cx);
         }
         if self.settings.custom_recs && self.settings.rec_topics.trim_matches(|c: char| c == ',' || c.is_whitespace()).is_empty() {
-            return self.status_with_action("No topics selected.", "open-rec-settings", "Open Settings", cx, |this, _, cx| this.select_tab(Tab::Settings, cx));
+            return self.status_with_action("No topics selected.", "open-rec-settings", "Open Settings", cx, |this, _, cx| this.open_settings(SettingsSection::Recommendations, cx));
         }
         let recs_failed = match &self.recs {
             Load::Failed(e) => Some(e.clone()),

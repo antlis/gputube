@@ -321,7 +321,11 @@ impl Render for GpuTube {
                         .child(svg().path(icons::path("more")).size(px(16.)).text_color(if self.tab_overflow { themed(ACCENT_TEXT) } else { themed(MUTED) }))
                         .when(!self.tab_overflow, |d| d.tooltip(tip_left(overflow_tip)))
                         .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
-                            this.tab_overflow = !this.tab_overflow;
+                            if this.tab_overflow {
+                                this.close_tab_overflow();
+                            } else {
+                                this.open_tab_overflow();
+                            }
                             window.focus(&this.root_focus);
                             cx.notify();
                         }),

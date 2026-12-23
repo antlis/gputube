@@ -37,7 +37,7 @@ jobs:
             libasound2-dev libfontconfig-dev libfreetype-dev \
             libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libssl-dev libzstd-dev libvulkan-dev \
-            xvfb i3 xdotool imagemagick ffmpeg yt-dlp mesa-vulkan-drivers \
+            xvfb i3 xdotool imagemagick ffmpeg yt-dlp mpv libmpv2 mesa-vulkan-drivers \
             libx11-6 libxcb-shape0 libxcb-xkb1 libxcb-randr0 libxcb-xfixes0 libxcb-render0 \
             libxcb-render-util0 libxcb-image0 libxcb-keysyms1 libxcb-icccm4 libxcb-xinerama0 \
             libxkbcommon-x11-0 libgl1 libegl1 libfontconfig1 libfreetype6 libasound2 \
@@ -98,7 +98,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: ui-e2e-media
-          path: e2e-artifacts/ui
+          path: ${{ runner.temp }}/ui-e2e-media
 
       - name: Post PR comment
         if: steps.publisher.outputs.available == 'true'
@@ -107,8 +107,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           GITHUB_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-          E2E_OUT_DIR: e2e-artifacts/ui
-          E2E_RESULTS: e2e-artifacts/ui/results.json
+          E2E_OUT_DIR: ${{ runner.temp }}/ui-e2e-media
+          E2E_RESULTS: ${{ runner.temp }}/ui-e2e-media/results.json
         run: python3 scripts/post_ui_e2e_comment.py
 
   cleanup-media:
