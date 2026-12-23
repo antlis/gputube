@@ -4,7 +4,7 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
-## Unreleased
+## 0.60.0 - 2026-12-24
 
 - **Autoplay switch**: an **Autoplay** toggle now sits in the hover controls' top-right corner, like YouTube's, and the controls shown when hover controls are disabled have the same switch plus an elapsed / total time readout. Both update Settings → Playback → *Autoplay next* immediately without reloading playback; turned off, playback stops at the end of the video, and turning it back on after a video ended applies to the next one instead of starting one right away. **Turn autoplay off/on** is also a command under Ctrl+K.
 
