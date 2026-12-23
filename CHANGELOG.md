@@ -4,6 +4,10 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## Unreleased
+
+- Row hover quick actions (**Watch later** and **Up next**) stay visible and clickable when the pointer moves onto them instead of vanishing before a click.
+
 ## 0.58.0 - 2026-12-23
 
 - **Playback errors now appear in the video square** with a plain-language reason and likely cause, the underlying yt-dlp/player detail when available, and **Retry** and **Open in browser** actions. Anonymous-playback blocks, repeated HTTP 403/429 rejections, unavailable, private or removed videos, network failures and stuck or stalled players each explain what happened and what to try. The explanation scrolls inside small players while the actions stay visible.
