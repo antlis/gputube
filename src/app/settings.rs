@@ -42,7 +42,7 @@ pub(crate) fn option_page(table: &str, label: &str) -> Option<SettingsSection> {
         "VIDEO INFO" => Some(Browsing),
         "DEARROW" => Some(Advanced),
         "RECOMMENDATIONS" => Some(Recommendations),
-        "QUICK JUMP" => Some(Appearance),
+        "QUICK JUMP" => Some(QuickJump),
         _ => None,
     }
 }
@@ -268,6 +268,7 @@ impl GpuTube {
         self.tab_overflow = false;
         self.tab_overflow_return = None;
         self.save_editable = None;
+        self.picker_video = None;
         self.menu_lists = None;
         self.video_menu = None;
         self.playlist_menu = None;

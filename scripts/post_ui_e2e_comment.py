@@ -258,7 +258,7 @@ def build_comment(results, media_urls, failures_note, run_url):
         "overlays, focusable More/menu navigation, focus restoration, History Undo, Clear filter "
         "recovery, Play-all Keep/Replace/Cancel prompts, narrow tab overflow, direct search "
         "filters, restore rails, reversible Cinematic focus/scroll layout, Settings subpages with "
-        "cross-page search and Reduce motion, Ctrl+K quick jump across tabs, Settings pages and exact setting rows, channels, configurable categories and pasted-link routing, with current-video copy/queue actions, "
+        "cross-page search and Reduce motion, Quick jump's own Settings page, Ctrl+K quick jump across tabs, Settings pages and exact setting rows, channels, configurable categories, scoped queries, aliases, recent ordering and pasted-link routing including playlist saves, with current-video copy/queue actions, "
         "a 1004-row History list, toast copy/dismiss, pre-playback right-click menus, and inline "
         "screen-recording previews with full mp4 downloads for the density cases.",
         "",

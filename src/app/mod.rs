@@ -83,6 +83,7 @@ pub(crate) struct CinematicSaved {
 pub(crate) enum SettingsSection {
     General,
     Appearance,
+    QuickJump,
     Playback,
     Controls,
     Browsing,
@@ -95,14 +96,15 @@ pub(crate) enum SettingsSection {
 }
 
 impl SettingsSection {
-    pub(crate) const ALL: [Self; 11] = [
-        Self::General, Self::Appearance, Self::Playback, Self::Controls, Self::Browsing,
+    pub(crate) const ALL: [Self; 12] = [
+        Self::General, Self::Appearance, Self::QuickJump, Self::Playback, Self::Controls, Self::Browsing,
         Self::Recommendations, Self::Downloads, Self::Notifications, Self::Shortcuts,
         Self::Account, Self::Advanced,
     ];
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::General => "General", Self::Appearance => "Appearance", Self::Playback => "Playback",
+            Self::General => "General", Self::Appearance => "Appearance", Self::QuickJump => "Quick jump",
+            Self::Playback => "Playback",
             Self::Controls => "Controls", Self::Browsing => "Browsing", Self::Recommendations => "Recommendations",
             Self::Downloads => "Downloads", Self::Notifications => "Notifications", Self::Shortcuts => "Shortcuts",
             Self::Account => "Account", Self::Advanced => "Advanced",
@@ -209,7 +211,10 @@ pub(crate) struct GpuTube {
     pub(crate) jump_focus: FocusHandle,
     pub(crate) jump_scroll: UniformListScrollHandle,
     pub(crate) jump_return_focus: Option<FocusHandle>,
+    pub(crate) jump_recent: Vec<JumpUse>,
     pub(crate) picker_filter: String,
+    /// The video the Save to playlist picker acts on (the current one by default).
+    pub(crate) picker_video: Option<Video>,
     /// Ids of the playlists the open Save list may offer (YouTube's own list of ones you can add to):
     /// None while it loads, Some(None) when YouTube didn't say (then every playlist is shown).
     pub(crate) save_editable: Option<Option<HashSet<String>>>,
@@ -656,7 +661,9 @@ impl GpuTube {
             jump_focus: cx.focus_handle(),
             jump_scroll: UniformListScrollHandle::new(),
             jump_return_focus: None,
+            jump_recent: store::load_data("quick_jump_recent").unwrap_or_default(),
             picker_filter: String::new(),
+            picker_video: None,
             save_editable: None,
             picker_focus: cx.focus_handle(),
             root_focus,

@@ -37,18 +37,32 @@ impl GpuTube {
     }
 
     pub(crate) fn open_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let video = self.current.clone();
+        self.open_save_video(video, window, cx);
+    }
+
+    /// Open the playlist picker for a resolved pasted-link video instead of the playing one.
+    pub(crate) fn open_save_for(&mut self, video: Video, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_save_video(Some(video), window, cx);
+    }
+
+    fn open_save_video(&mut self, video: Option<Video>, window: &mut Window, cx: &mut Context<Self>) {
         self.open_picker(Picker::Playlists, window, cx);
+        self.picker_video = video.clone();
         self.save_editable = None;
         if self.local_data() {
             self.refresh_local_playlists();
             let editable = self.local_playlists.playlists.iter().map(|p| p.id.clone()).collect();
             self.save_editable = Some(Some(editable));
         } else {
-            if let Some(video) = self.current.as_ref().map(|v| v.id.clone()) {
-                let id = video.clone();
+            if let Some(video) = video {
+                let target_id = video.id.clone();
+                let id = video.id;
                 self.with_account(cx, move |a| a.save_options(&id), move |this, res, cx| {
-                    // Ignore an answer for a video the list has moved on from.
-                    if this.picker == Some(Picker::Playlists) && this.current.as_ref().is_some_and(|c| c.id == video) {
+                    // Ignore an answer for a video the picker has moved on from.
+                    if this.picker == Some(Picker::Playlists)
+                        && this.picker_video.as_ref().is_some_and(|c| c.id == target_id)
+                    {
                         this.save_editable = Some(res.ok().map(|o| o.into_iter().map(|o| o.id).collect()));
                         cx.notify();
                     }
@@ -68,6 +82,7 @@ impl GpuTube {
         }
         self.kb_focus = None;
         self.picker = Some(picker);
+        self.picker_video = None;
         if picker == Picker::Chapters {
             self.chapter_tab = if self.chapter_list().is_empty() { ChapterTab::Transcript } else { ChapterTab::Chapters };
         }
@@ -91,6 +106,7 @@ impl GpuTube {
         if self.picker.take() == Some(Picker::Chapters) {
             self.chapter_shown = None;
         }
+        self.picker_video = None;
         self.kb_focus = self.focus_return.take();
         window.focus(&self.root_focus);
         self.sync_embed();
@@ -526,6 +542,7 @@ impl GpuTube {
         self.watch_later = Load::Idle;
         self.playlist_owner = None;
         self.picker = None;
+        self.picker_video = None;
         self.focus_return = None;
         self.tab_overflow = false;
         self.tab_overflow_return = None;
@@ -1031,7 +1048,7 @@ impl GpuTube {
     }
 
     pub(crate) fn save_to(&mut self, playlist: Group, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(video) = self.current.clone() else { return };
+        let Some(video) = self.picker_video.take().or_else(|| self.current.clone()) else { return };
         self.close_picker(window, cx);
         self.save_video_to(video, playlist, cx);
     }

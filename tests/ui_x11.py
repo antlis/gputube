@@ -22,8 +22,8 @@ Comfortable densities, and verifies the design foundations in real pixels:
   behavior, and Reduce motion persists; a 1000-entry History scrolls to the end;
   Ctrl+K opens the quick-jump palette: arrows move the selection, Enter and a row
   click open tabs, Settings pages, exact Settings rows and channels, Esc and Ctrl+K
-  close it; Settings can hide quick-jump categories, and pasted YouTube links route
-  from the top;
+  close it; scopes (`@`, `:`, etc.), aliases and recent-first ordering work; Settings
+  hide quick-jump categories, and pasted YouTube links route from the top;
 - current-video actions include Copy link and Copy link at current time, copy
   their real URLs to the clipboard, and Up next toggles are reflected in its store;
 - notice toasts copy and dismiss, and right-clicking the player surface opens its menu before playback.
@@ -1202,6 +1202,15 @@ def run_settings_case(theme, root, out_dir):
                                             lambda c: near(c, palette["ACCENT"], 5),
                                             86, 98, 154, 124) >= 300, timeout=8)
                 screenshots.append(session.save(f"{session.label}-search-cleared.png"))
+
+                # Quick jump has its own Settings page, not tucked inside Appearance.
+                session.click_client(207, 111)
+                session.move_client(session.w - 20, 40)
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["ACCENT"], 5),
+                                            172, 98, 244, 124) >= 300, timeout=8)
+                time.sleep(0.25)
+                screenshots.append(session.save(f"{session.label}-quick-jump.png"))
             except Exception:
                 screenshots.append(session.save(f"{session.label}-failed.png"))
                 raise
@@ -1254,11 +1263,12 @@ def run_quick_jump_case(theme, root, out_dir):
                 session.key("ctrl+k")
                 wait(closed, timeout=4)
 
-                # Multi-word settings search: Enter opens the Appearance subpage.
+                # Settings scope + alias: Enter opens the Appearance subpage.
                 session.key("ctrl+k")
                 wait_open()
-                for ch in "settings app":
-                    session.key("space" if ch == " " else ch)
+                session.key("colon")
+                for ch in "app":
+                    session.key(ch)
                 time.sleep(0.25)
                 shot("settings-query")
                 session.key("Return")
@@ -1304,10 +1314,11 @@ def run_quick_jump_case(theme, root, out_dir):
                 time.sleep(0.2)
                 shot("setting-row-highlight")
 
-                # Clicking a fuzzy channel result opens the channel's Videos tab.
+                # Scoped channel query opens the channel's Videos tab.
                 session.key("ctrl+k")
                 wait_open()
-                for ch in "channel a":
+                session.key("at")
+                for ch in " channel a":
                     session.key("space" if ch == " " else ch)
                 time.sleep(0.25)
                 box = wait(lambda: (lambda b: b if b and b[4] >= 40 else None)(bbox(
@@ -1387,6 +1398,14 @@ def run_quick_jump_case(theme, root, out_dir):
                 shot("remove-up-next")
                 session.key("Return")
                 wait(lambda: "bbbbbbbbbbb" not in up_next_ids(), timeout=5)
+                wait(closed, timeout=4)
+
+                # Empty palette puts the most recent/frequent jump first: the Up next action
+                # we just used toggles the video back in.
+                session.key("ctrl+k")
+                wait_open()
+                session.key("Return")
+                wait(lambda: "bbbbbbbbbbb" in up_next_ids(), timeout=5)
                 wait(closed, timeout=4)
 
                 # A pasted YouTube link is the top result and opens through open_link.

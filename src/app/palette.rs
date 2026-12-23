@@ -26,12 +26,35 @@ pub(crate) enum JumpAction {
     Dislike,
 }
 
+/// Quick-jump query scope, from a leading prefix: `>`, `@`, `#`, `:` or `/`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum JumpScope {
+    All,
+    Commands,
+    Channels,
+    Playlists,
+    Settings,
+    Search,
+}
+
+/// How often and when a quick-jump entry was used, so an empty palette can show recent
+/// and frequent destinations first.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct JumpUse {
+    pub key: String,
+    #[serde(default)]
+    pub uses: u32,
+    #[serde(default)]
+    pub last: u64,
+}
+
 /// What a pasted-link quick-jump row does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LinkAction {
     Open,
     Queue,
     WatchLater,
+    Playlist,
     OpenBrowser,
 }
 
@@ -46,6 +69,7 @@ pub(crate) enum JumpTarget {
     Settings(SettingsSection),
     Setting { section: SettingsSection, key: String },
     Action(JumpAction),
+    Search(String),
     Link { link: yt::YtLink, action: LinkAction },
 }
 
@@ -57,18 +81,111 @@ pub(crate) struct JumpItem {
     pub(crate) title: String,
     pub(crate) detail: String,
     pub(crate) keywords: String,
+    pub(crate) aliases: &'static str,
     pub(crate) target: JumpTarget,
 }
 
 impl JumpItem {
     fn new(key: impl Into<String>, icon: &'static str, title: impl Into<String>, detail: impl Into<String>, target: JumpTarget) -> Self {
-        Self { key: key.into(), icon, title: title.into(), detail: detail.into(), keywords: String::new(), target }
+        Self { key: key.into(), icon, title: title.into(), detail: detail.into(), keywords: String::new(), aliases: "", target }
     }
 
     fn with_keywords(mut self, keywords: impl Into<String>) -> Self {
         self.keywords = keywords.into();
         self
     }
+
+    fn with_aliases(mut self, aliases: &'static str) -> Self {
+        self.aliases = aliases;
+        self
+    }
+}
+
+/// Split a leading scope prefix from the rest of a quick-jump query.
+pub(crate) fn quick_jump_scope(query: &str) -> (JumpScope, &str) {
+    let q = query.trim_start();
+    let Some(prefix) = q.chars().next() else {
+        return (JumpScope::All, q);
+    };
+    let scope = match prefix {
+        '>' => JumpScope::Commands,
+        '@' => JumpScope::Channels,
+        '#' => JumpScope::Playlists,
+        ':' => JumpScope::Settings,
+        '/' => JumpScope::Search,
+        _ => return (JumpScope::All, q),
+    };
+    (scope, q[prefix.len_utf8()..].trim_start())
+}
+
+fn jump_item_in_scope(item: &JumpItem, scope: JumpScope) -> bool {
+    match scope {
+        JumpScope::All => true,
+        JumpScope::Commands => matches!(item.target, JumpTarget::Action(_)),
+        JumpScope::Channels => matches!(item.target, JumpTarget::Channel(_)),
+        JumpScope::Playlists => matches!(item.target, JumpTarget::Playlist(_)),
+        JumpScope::Settings => matches!(item.target, JumpTarget::Settings(_) | JumpTarget::Setting { .. }),
+        JumpScope::Search => false,
+    }
+}
+
+fn jump_search_items(query: &str) -> Vec<JumpItem> {
+    let q = query.trim();
+    let title = if q.is_empty() {
+        "Search YouTube".to_string()
+    } else {
+        format!("Search YouTube for “{q}”")
+    };
+    let detail = if q.is_empty() { "Open search" } else { "Press Enter to search" };
+    vec![JumpItem::new("action:search", "search", title, detail, JumpTarget::Search(q.to_string()))]
+}
+
+/// Alias matches rank above title matches; otherwise use the usual fuzzy score.
+pub(crate) fn quick_jump_score_item(query: &str, item: &JumpItem) -> Option<i32> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Some(0);
+    }
+    if item.aliases.split_whitespace().any(|alias| alias == q) {
+        return Some(10_500);
+    }
+    quick_jump_score_query(&q, &item.title, &item.detail, &item.keywords)
+}
+
+fn jump_recency_bucket(entry: &JumpUse, now: u64) -> u64 {
+    const DAY: u64 = 24 * 60 * 60;
+    let age = now.saturating_sub(entry.last);
+    if age < 3 * DAY {
+        4
+    } else if age < 7 * DAY {
+        3
+    } else if age < 30 * DAY {
+        2
+    } else {
+        1
+    }
+}
+
+fn jump_frecency(entry: &JumpUse, now: u64) -> u64 {
+    jump_recency_bucket(entry, now) * 25 + u64::from(entry.uses.min(50))
+}
+
+/// Recent/frequent entries in display order (most useful first).
+pub(crate) fn jump_recent_order(entries: &[JumpUse], now: u64) -> Vec<String> {
+    let mut ordered: Vec<&JumpUse> = entries.iter().collect();
+    ordered.sort_by(|a, b| {
+        jump_frecency(b, now)
+            .cmp(&jump_frecency(a, now))
+            .then_with(|| b.last.cmp(&a.last))
+            .then_with(|| a.key.cmp(&b.key))
+    });
+    ordered.into_iter().map(|entry| entry.key.clone()).collect()
+}
+
+fn unix_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// Match `query` against a title and detail line. Every whitespace-separated word must match,
@@ -200,6 +317,7 @@ pub(crate) fn link_jump_items(link: &yt::YtLink) -> Vec<JumpItem> {
                 item("video:open", "play", "Open video link", &detail, LinkAction::Open),
                 item("video:queue", "queue", "Add linked video to Up next", "Linked video", LinkAction::Queue),
                 item("video:watch-later", "watch-later", "Save linked video to Watch later", "Linked video", LinkAction::WatchLater),
+                item("video:playlist", "save", "Save linked video to a playlist…", "Linked video", LinkAction::Playlist),
                 item("video:browser", "browser", "Open link in browser", &detail, LinkAction::OpenBrowser),
             ]
         }
@@ -336,17 +454,45 @@ impl GpuTube {
     }
 
     fn refresh_jump_results(&mut self) {
-        let link_items = if self.settings.quick_jump_links {
+        let (scope, text) = quick_jump_scope(&self.jump_query);
+        if scope == JumpScope::Search {
+            self.jump_results = jump_search_items(text).into();
+            self.jump_pick = 0;
+            self.jump_scroll.scroll_to_item(0, ScrollStrategy::Top);
+            return;
+        }
+        let link_items = if scope == JumpScope::All && self.settings.quick_jump_links {
             quick_jump_link(&self.jump_query).map(|link| link_jump_items(&link)).unwrap_or_default()
         } else {
             Vec::new()
+        };
+        let recent_rank: HashMap<String, usize> = if text.is_empty() {
+            let now = unix_seconds();
+            jump_recent_order(&self.jump_recent, now)
+                .into_iter()
+                .enumerate()
+                .map(|(rank, key)| (key, rank))
+                .collect()
+        } else {
+            HashMap::new()
         };
         let remaining = QUICK_JUMP_LIMIT.saturating_sub(link_items.len());
         let mut scored: Vec<(i32, usize, JumpItem)> = self
             .jump_candidates
             .iter()
             .enumerate()
-            .filter_map(|(i, item)| quick_jump_score_query(&self.jump_query, &item.title, &item.detail, &item.keywords).map(|score| (score, i, item.clone())))
+            .filter(|(_, item)| jump_item_in_scope(item, scope))
+            .filter_map(|(i, item)| {
+                if text.is_empty() {
+                    let boost = recent_rank
+                        .get(&item.key)
+                        .map(|rank| 1_000_000 - (*rank as i32) * 100)
+                        .unwrap_or(0);
+                    Some((boost, i, item.clone()))
+                } else {
+                    quick_jump_score_item(text, item).map(|score| (score, i, item.clone()))
+                }
+            })
             .collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         scored.truncate(remaining);
@@ -375,7 +521,15 @@ impl GpuTube {
                     Tab::Settings if !auth && !self.local_data() => ("Sign in", "settings"),
                     Tab::Settings => ("Settings", "settings"),
                 };
-                push_jump(&mut items, &mut seen, JumpItem::new(format!("tab:{tab:?}"), icon, label, "Tab", JumpTarget::Tab(tab)));
+                let aliases = match tab {
+                    Tab::Subscriptions => "subs",
+                    Tab::Playlists => "pl",
+                    Tab::History => "hist",
+                    Tab::Downloads => "dl",
+                    Tab::Search => "srch",
+                    Tab::Settings => "set",
+                };
+                push_jump(&mut items, &mut seen, JumpItem::new(format!("tab:{tab:?}"), icon, label, "Tab", JumpTarget::Tab(tab)).with_aliases(aliases));
             }
         }
 
@@ -418,7 +572,14 @@ impl GpuTube {
         if self.settings.quick_jump_panels {
             for lower in self.lower_tabs() {
                 let (key, label, icon) = lower_key(lower);
-                push_jump(&mut items, &mut seen, JumpItem::new(format!("panel:{key}"), icon, label, "Panel", JumpTarget::Lower(lower)));
+                let aliases = match lower {
+                    Lower::WatchLater => "wtl",
+                    Lower::Recommended => "rec",
+                    Lower::Description => "desc",
+                    Lower::Comments => "cmt",
+                    Lower::UpNext => "q",
+                };
+                push_jump(&mut items, &mut seen, JumpItem::new(format!("panel:{key}"), icon, label, "Panel", JumpTarget::Lower(lower)).with_aliases(aliases));
             }
         }
 
@@ -511,13 +672,17 @@ impl GpuTube {
 
         if self.settings.quick_jump_settings {
             for section in SettingsSection::ALL {
+                let aliases = match section {
+                    SettingsSection::Appearance => "app",
+                    _ => "",
+                };
                 push_jump(&mut items, &mut seen, JumpItem::new(
                     format!("settings:{section:?}"),
                     "settings",
                     format!("Settings: {}", section.label()),
                     "Settings",
                     JumpTarget::Settings(section),
-                ));
+                ).with_aliases(aliases));
             }
             let has_account = self.cfg.has_auth() || self.local_data();
             for entry in setting_jump_entries(&self.settings, has_account, self.local_data()) {
@@ -542,7 +707,7 @@ impl GpuTube {
                 if self.cinematic { "Restore layout" } else { "Cinematic viewing mode" },
                 "Action",
                 JumpTarget::Action(JumpAction::Cinematic),
-            ));
+            ).with_aliases("cy"));
             push_jump(&mut items, &mut seen, JumpItem::new("action:shortcuts", "help", "Show keyboard shortcuts", "Action", JumpTarget::Action(JumpAction::Shortcuts)));
             push_jump(&mut items, &mut seen, JumpItem::new("action:refresh", "refresh", "Refresh current list", "Action", JumpTarget::Action(JumpAction::Refresh)));
             push_jump(&mut items, &mut seen, JumpItem::new(
@@ -569,10 +734,23 @@ impl GpuTube {
     }
 
     pub(crate) fn finish_jump_item(&mut self, item: JumpItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.record_jump_use(&item.key);
         self.jump_return_focus = None;
         self.close_quick_jump(window, cx);
         self.activate_jump_target(item.target, window, cx);
         cx.notify();
+    }
+
+    fn record_jump_use(&mut self, key: &str) {
+        let uses = self
+            .jump_recent
+            .iter()
+            .find(|entry| entry.key == key)
+            .map_or(1, |entry| entry.uses.saturating_add(1).min(999));
+        self.jump_recent.retain(|entry| entry.key != key);
+        self.jump_recent.insert(0, JumpUse { key: key.to_string(), uses, last: unix_seconds() });
+        self.jump_recent.truncate(60);
+        let _ = store::save_data("quick_jump_recent", &self.jump_recent);
     }
 
     fn leave_search_for_jump(&mut self) {
@@ -609,6 +787,14 @@ impl GpuTube {
                 self.jump_to_setting(section, key, cx);
                 window.focus(&self.root_focus);
             }
+            JumpTarget::Search(query) => {
+                self.leave_search_for_jump();
+                self.query = query;
+                self.open_search(window, cx);
+                if !self.query.trim().is_empty() {
+                    self.run_search(cx);
+                }
+            }
             JumpTarget::Link { link, action } => {
                 self.leave_search_for_jump();
                 match action {
@@ -617,18 +803,26 @@ impl GpuTube {
                         let url = link_url(&link);
                         self.open_url(&url, cx);
                     }
-                    LinkAction::Queue | LinkAction::WatchLater => {
+                    LinkAction::Queue | LinkAction::WatchLater | LinkAction::Playlist => {
                         let yt::YtLink::Video(video) = link else { return };
-                        let progress = if action == LinkAction::Queue {
-                            "Looking up the linked video for Up next…"
-                        } else {
-                            "Looking up the linked video for Watch later…"
+                        let progress = match action {
+                            LinkAction::Queue => "Looking up the linked video for Up next…",
+                            LinkAction::WatchLater => "Looking up the linked video for Watch later…",
+                            _ => "Looking up the linked video for a playlist…",
                         };
-                        self.resolve_link_video(video, progress, cx, move |this, video, cx| {
-                            if action == LinkAction::Queue {
-                                this.enqueue(video, cx);
-                            } else {
-                                this.add_to_watch_later(video, cx);
+                        self.resolve_link_video(video, progress, window, cx, move |this, video, window, cx| {
+                            match action {
+                                LinkAction::Queue => this.enqueue(video, cx),
+                                LinkAction::WatchLater => this.add_to_watch_later(video, cx),
+                                _ => {
+                                    if this.picker.is_none()
+                                        && this.video_menu.is_none()
+                                        && this.queue_prompt.is_none()
+                                        && !this.quick_jump
+                                    {
+                                        this.open_save_for(video, window, cx);
+                                    }
+                                }
                             }
                         });
                     }
@@ -690,8 +884,9 @@ impl GpuTube {
         &mut self,
         link: yt::VideoLink,
         progress: &'static str,
+        window: &mut Window,
         cx: &mut Context<Self>,
-        done: impl FnOnce(&mut Self, Video, &mut Context<Self>) + 'static,
+        done: impl FnOnce(&mut Self, Video, &mut Window, &mut Context<Self>) + 'static,
     ) {
         self.notice = Some(progress.into());
         let (cfg, id) = (self.cfg.clone(), link.id.clone());
@@ -702,13 +897,13 @@ impl GpuTube {
             }
             yt::video(&cfg, &id)
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let res = task.await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 match res {
                     Ok(video) => {
                         this.notice = None;
-                        done(this, video, cx);
+                        done(this, video, window, cx);
                         cx.notify();
                     }
                     Err(e) => {
@@ -788,17 +983,77 @@ mod tests {
     fn pasted_links_offer_kind_appropriate_actions() {
         let video = quick_jump_link("https://youtu.be/dQw4w9WgXcQ?t=42").unwrap();
         let items = link_jump_items(&video);
-        assert_eq!(items.len(), 4);
+        assert_eq!(items.len(), 5);
         assert!(items[0].detail.contains("starts at"));
         assert!(matches!(items[0].target, JumpTarget::Link { action: LinkAction::Open, .. }));
         assert!(matches!(items[1].target, JumpTarget::Link { action: LinkAction::Queue, .. }));
         assert!(matches!(items[2].target, JumpTarget::Link { action: LinkAction::WatchLater, .. }));
-        assert!(matches!(items[3].target, JumpTarget::Link { action: LinkAction::OpenBrowser, .. }));
+        assert!(matches!(items[3].target, JumpTarget::Link { action: LinkAction::Playlist, .. }));
+        assert!(matches!(items[4].target, JumpTarget::Link { action: LinkAction::OpenBrowser, .. }));
         assert_eq!(link_url(&video), "https://youtu.be/dQw4w9WgXcQ?t=42");
 
         let playlist = quick_jump_link("https://www.youtube.com/playlist?list=PLgputubetest1").unwrap();
         let items = link_jump_items(&playlist);
         assert_eq!(items.len(), 2);
         assert!(items.iter().all(|item| matches!(item.target, JumpTarget::Link { .. })));
+    }
+
+    #[test]
+    fn quick_jump_scopes_strip_prefixes_and_filter_candidate_kinds() {
+        assert_eq!(quick_jump_scope(""), (JumpScope::All, ""));
+        assert_eq!(quick_jump_scope("  @ channel a"), (JumpScope::Channels, "channel a"));
+        assert_eq!(quick_jump_scope("#queue playlist"), (JumpScope::Playlists, "queue playlist"));
+        assert_eq!(quick_jump_scope(":app"), (JumpScope::Settings, "app"));
+        assert_eq!(quick_jump_scope(">cy"), (JumpScope::Commands, "cy"));
+        assert_eq!(quick_jump_scope("/rust video"), (JumpScope::Search, "rust video"));
+
+        let group = Group {
+            id: "id".into(),
+            title: "Channel".into(),
+            url: "url".into(),
+            thumb: None,
+            subscribers: None,
+            privacy: None,
+        };
+        let channel = JumpItem::new("channel:id", "user", "Channel", "Channel", JumpTarget::Channel(group.clone()));
+        let playlist = JumpItem::new("playlist:id", "save", "Playlist", "Playlist", JumpTarget::Playlist(group));
+        let setting = JumpItem::new("settings:Appearance", "settings", "Settings: Appearance", "Settings", JumpTarget::Settings(SettingsSection::Appearance));
+        let action = JumpItem::new("action:cinematic", "cinematic", "Cinematic", "Action", JumpTarget::Action(JumpAction::Cinematic));
+        assert!(jump_item_in_scope(&channel, JumpScope::Channels));
+        assert!(!jump_item_in_scope(&channel, JumpScope::Playlists));
+        assert!(jump_item_in_scope(&playlist, JumpScope::Playlists));
+        assert!(jump_item_in_scope(&setting, JumpScope::Settings));
+        assert!(jump_item_in_scope(&action, JumpScope::Commands));
+        assert!(!jump_item_in_scope(&action, JumpScope::Settings));
+
+        let search = jump_search_items("rust video");
+        assert_eq!(search.len(), 1);
+        assert!(matches!(&search[0].target, JumpTarget::Search(q) if q == "rust video"));
+    }
+
+    #[test]
+    fn quick_jump_aliases_rank_above_fuzzy_matches() {
+        let appearance = JumpItem::new(
+            "settings:Appearance", "settings", "Settings: Appearance", "Settings",
+            JumpTarget::Settings(SettingsSection::Appearance),
+        ).with_aliases("app");
+        let other = JumpItem::new(
+            "tab:Search", "search", "Search", "Tab", JumpTarget::Action(JumpAction::Search),
+        );
+        assert_eq!(quick_jump_score_item("app", &appearance), Some(10_500));
+        assert!(quick_jump_score_item("app", &other).is_none());
+    }
+
+    #[test]
+    fn quick_jump_recent_orders_by_frecency() {
+        const DAY: u64 = 24 * 60 * 60;
+        const NOW: u64 = 100 * DAY;
+        let entries = vec![
+            JumpUse { key: "old-frequent".into(), uses: 20, last: NOW - 100 * DAY },
+            JumpUse { key: "recent".into(), uses: 1, last: NOW - 60 },
+            JumpUse { key: "recent-more".into(), uses: 4, last: NOW - 120 },
+        ];
+        let order = jump_recent_order(&entries, NOW);
+        assert_eq!(order, vec!["recent-more".to_string(), "recent".to_string(), "old-frequent".to_string()]);
     }
 }

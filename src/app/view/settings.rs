@@ -1381,6 +1381,7 @@ impl GpuTube {
             }));
         let page_note = (!searching).then(|| match section {
             Appearance => "Appearance changes apply immediately; no restart is needed.",
+            QuickJump => "Quick jump changes apply the next time the palette opens; no restart is needed.",
             Playback => "Playback changes apply immediately; changing the source or player options restarts the current video in place, not the app.",
             Controls => "Player-button changes apply to the menu and player controls immediately; no restart is needed.",
             Downloads => "Download changes apply immediately; no restart is needed.",
@@ -1595,7 +1596,7 @@ mod tests {
         assert_eq!(option_page("SHOW", "Scrollbars"), Some(Appearance));
         assert_eq!(option_page("SHOW", "Recommendations"), Some(Recommendations));
         for (label, _, _) in &QUICK_JUMP_TOGGLES {
-            assert_eq!(option_page("QUICK JUMP", label), Some(Appearance), "{label}");
+            assert_eq!(option_page("QUICK JUMP", label), Some(QuickJump), "{label}");
         }
         assert_eq!(text_page("Topics"), Some(Recommendations));
         assert_eq!(text_page("Cast command"), Some(Controls));

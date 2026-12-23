@@ -482,7 +482,8 @@ impl GpuTube {
         let results = self.jump_results.clone();
         let list_h = results.len().min(max_rows) as f32 * 44.;
         let focused = self.jump_focus.is_focused(window);
-        let placeholder = "Jump to a channel, playlist, video, setting or action…";
+        let (scope, _) = quick_jump_scope(&self.jump_query);
+        let placeholder = "Jump anywhere…  @channel  #playlist  :setting  >command  /search";
         let input_content = if focused {
             self.caret_text("jump", &self.jump_query, placeholder)
         } else if self.jump_query.is_empty() {
@@ -611,7 +612,14 @@ impl GpuTube {
                     .py_2()
                     .border_t_1()
                     .border_color(themed(BORDER))
-                    .child(div().text_xs().text_color(themed(MUTED)).child("↑↓ Move  ·  Enter Open  ·  Esc Close"))
+                    .child(div().text_xs().text_color(themed(MUTED)).child(match scope {
+                        JumpScope::All => "↑↓ Move  ·  Enter Open  ·  Esc Close  ·  @ # : > / scope",
+                        JumpScope::Commands => "Commands  ·  ↑↓ Move  ·  Enter Open  ·  Esc Close",
+                        JumpScope::Channels => "Channels  ·  ↑↓ Move  ·  Enter Open  ·  Esc Close",
+                        JumpScope::Playlists => "Playlists  ·  ↑↓ Move  ·  Enter Open  ·  Esc Close",
+                        JumpScope::Settings => "Settings  ·  ↑↓ Move  ·  Enter Open  ·  Esc Close",
+                        JumpScope::Search => "YouTube search  ·  Enter Search  ·  Esc Close",
+                    }))
                     .child(div().text_xs().text_color(themed(MUTED)).child(format!(
                         "{} result{}",
                         results.len(),
