@@ -4,7 +4,7 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
-## Unreleased
+## 0.58.0 - 2026-12-23
 
 - **Playback errors now appear in the video square** with a plain-language reason and likely cause, the underlying yt-dlp/player detail when available, and **Retry** and **Open in browser** actions. Anonymous-playback blocks, repeated HTTP 403/429 rejections, unavailable, private or removed videos, network failures and stuck or stalled players each explain what happened and what to try. The explanation scrolls inside small players while the actions stay visible.
 - **Recommendations load more as you reach the bottom** of the signed-in home feed, appending YouTube's next continuation page without repeating videos. A loading footer matching History shows while the next page is fetched.
