@@ -630,6 +630,20 @@ def exercise_theme(session, theme, palette, screenshots, compact):
     shot("playing")
     time.sleep(pause)
 
+    # 4a. The under-video controls include the Autoplay switch; clicking it persists and
+    # flips it back, matching the hover bar's switch and the Settings row.
+    def saved_autoplay():
+        try:
+            return json.loads((session.root / "XDG_CONFIG_HOME/gputube/settings.json").read_text()).get("autoplay")
+        except (OSError, ValueError):
+            return None
+    session.click_client(session.w - 256, 404)
+    wait(lambda: saved_autoplay() is False, timeout=5)
+    time.sleep(0.2)
+    shot("autoplay-off")
+    session.click_client(session.w - 256, 404)
+    wait(lambda: saved_autoplay() is True, timeout=5)
+
     # 4b. Notice toast: copy keeps it open; dismiss closes it immediately.
     session.key("y", "y")
     toast_rect = (max(0, session.w - 650), session.h - 80, session.w - 4, session.h - 4)
@@ -1298,6 +1312,9 @@ def run_quick_jump_case(theme, root, out_dir):
                 shot("commands-disabled")
                 session.key("Escape")
                 wait(closed, timeout=4)
+                session.click_client(540, 240)  # turn quick-jump commands back on
+                wait(lambda: json.loads((root / "XDG_CONFIG_HOME/gputube/settings.json").read_text())
+                     .get("quick_jump_commands") is True, timeout=3)
                 session.click_client(544, 76)  # clear Settings search
                 time.sleep(0.2)
 
@@ -1408,6 +1425,24 @@ def run_quick_jump_case(theme, root, out_dir):
                 session.key("Return")
                 wait(lambda: "bbbbbbbbbbb" in up_next_ids(), timeout=5)
                 wait(closed, timeout=4)
+
+                # Autoplay toggles from Ctrl+K and persists.
+                def saved_autoplay():
+                    try:
+                        return json.loads((root / "XDG_CONFIG_HOME/gputube/settings.json").read_text()).get("autoplay")
+                    except (OSError, ValueError):
+                        return None
+                for expected in (False, True):
+                    session.key("ctrl+k")
+                    wait_open()
+                    for ch in "toggle autoplay":
+                        session.key("space" if ch == " " else ch)
+                    time.sleep(0.25)
+                    if not expected:
+                        shot("autoplay-query")
+                    session.key("Return")
+                    wait(lambda: saved_autoplay() is expected, timeout=5)
+                    wait(closed, timeout=4)
 
                 # A pasted YouTube link is the top result and opens through open_link.
                 link_url = "https://youtu.be/bbbbbbbbbbb?t=42"

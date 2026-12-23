@@ -17,6 +17,7 @@ pub(crate) enum JumpAction {
     Search,
     Filter,
     Cinematic,
+    Autoplay,
     Shortcuts,
     Refresh,
     ToggleLeft,
@@ -957,6 +958,13 @@ impl GpuTube {
                 "Action",
                 JumpTarget::Action(JumpAction::Cinematic),
             ).with_aliases("cy"));
+            push_jump(&mut items, &mut seen, JumpItem::new(
+                "action:autoplay",
+                "play",
+                if self.settings.autoplay { "Turn autoplay off" } else { "Turn autoplay on" },
+                "Action",
+                JumpTarget::Action(JumpAction::Autoplay),
+            ).with_keywords("toggle autoplay autoplay next").with_aliases("ap"));
             push_jump(&mut items, &mut seen, JumpItem::new("action:shortcuts", "help", "Show keyboard shortcuts", "Action", JumpTarget::Action(JumpAction::Shortcuts)));
             push_jump(&mut items, &mut seen, JumpItem::new("action:refresh", "refresh", "Refresh current list", "Action", JumpTarget::Action(JumpAction::Refresh)));
             push_jump(&mut items, &mut seen, JumpItem::new(
@@ -1094,6 +1102,7 @@ impl GpuTube {
                     self.leave_search_for_jump();
                     self.toggle_cinematic_mode(window, cx);
                 }
+                JumpAction::Autoplay => self.toggle_autoplay(cx),
                 JumpAction::Shortcuts => {
                     self.show_keys = !self.show_keys;
                     self.sync_embed();

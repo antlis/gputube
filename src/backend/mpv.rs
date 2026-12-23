@@ -35,6 +35,8 @@ pub(crate) struct Mpv {
     bound: bool,
     /// Volume (0-100) for the next mpv start; a running mpv is changed with `set_volume`.
     volume: f32,
+    /// Autoplay switch on the hover bar; sent to the running mpv as user data.
+    autoplay: bool,
 }
 
 impl Mpv {
@@ -42,7 +44,7 @@ impl Mpv {
         let dir = paths::runtime_dir();
         // Sockets of gputube instances that were killed (and so never cleaned up after themselves).
         ipc::remove_stale_sockets(&dir, "gputube-mpv-");
-        Self { socket: ipc::mpv_path(&dir, std::process::id()), child: None, host: None, inproc: false, inline: None, options: Vec::new(), live: false, bound: false, volume }
+        Self { socket: ipc::mpv_path(&dir, std::process::id()), child: None, host: None, inproc: false, inline: None, options: Vec::new(), live: false, bound: false, volume, autoplay: true }
     }
 
     pub fn alive(&mut self) -> bool {
@@ -286,6 +288,8 @@ impl Mpv {
     /// Sent once mpv answers, since its IPC socket isn't up right after start.
     pub fn bind_mouse(&mut self) {
         if !self.bound && self.alive() {
+            let autoplay = if self.autoplay { "yes" } else { "no" };
+            let _ = self.command(json!(["set", "user-data/gputube/autoplay", autoplay]));
             // "?" over the video: flag it for us (read in `query`) instead of mpv's own help.
             // Volume keys over the video (mpv's default Up/Down seek a minute).
             self.bound = self.command(json!(["keybind", "MBTN_LEFT", "cycle pause"])).is_ok()
@@ -310,6 +314,18 @@ impl Mpv {
     /// Reset the "?" flag after acting on it.
     pub fn clear_help(&self) {
         let _ = self.command(json!(["set", "user-data/gputube/help", "no"]));
+    }
+
+    /// The hover bar's autoplay switch; explicit so toggling never needs a reload.
+    pub fn set_autoplay(&mut self, on: bool) {
+        if self.autoplay == on {
+            return;
+        }
+        self.autoplay = on;
+        if self.bound {
+            let value = if on { "yes" } else { "no" };
+            let _ = self.command(json!(["set", "user-data/gputube/autoplay", value]));
+        }
     }
 
     /// Show the hover bar after a menu over the video closed (the pointer may not trigger a

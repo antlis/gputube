@@ -314,6 +314,7 @@ impl GpuTube {
         let paused = self.state.as_ref().is_none_or(|s| s.paused);
         let changed = self.player.config_changed(&self.cfg, &self.settings, self.pip);
         self.player.set_speed(self.settings.speed);
+        self.player.set_autoplay(self.settings.autoplay);
         let reload_source = source_changed && self.casting.is_none();
         if (changed || reload_source) && self.current.is_some() {
             let paused = if reload_source {

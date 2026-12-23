@@ -446,6 +446,8 @@ impl GpuTube {
             yt::timing(&format!("playback attempt={} result=replaced", self.load_attempt), self.load_requested);
         }
         self.playback_error = None;
+        // A restart of the same video is a new playback, not the end already handled.
+        self.ended = None;
         prefetch::clear_failure(&video.id);
         self.load_attempt += 1;
         self.load_requested = Instant::now();
@@ -909,6 +911,15 @@ impl GpuTube {
         self.link_start = Some(position);
         self.start(video, paused);
         self.sync_embed();
+        cx.notify();
+    }
+
+    /// Autoplay switch on the hover bar and under the video (Settings → Playback: Autoplay next).
+    pub(crate) fn toggle_autoplay(&mut self, cx: &mut Context<Self>) {
+        self.settings.autoplay = !self.settings.autoplay;
+        self.settings.save();
+        self.player.set_autoplay(self.settings.autoplay);
+        self.notice = Some(format!("Autoplay: {}", if self.settings.autoplay { "on" } else { "off" }));
         cx.notify();
     }
 
