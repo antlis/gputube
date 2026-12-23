@@ -5,7 +5,7 @@
 use crate::backend::auth::Auth;
 use crate::backend::oauth;
 use crate::backend::store::Config;
-use crate::backend::yt::{Comment, Group, Video};
+use crate::backend::yt::{Comment, Group, SearchBundle, Video};
 use serde_json::{Value, json};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -530,6 +530,13 @@ impl Account {
         }
         let first = self.post("search", body)?;
         self.paged(false, "search", first, limit, collect_videos, |v| &v.id, on)
+    }
+
+    /// The first page of search results, split into channels, videos and playlists. Used by
+    /// quick jump so it can offer live destinations without affecting the Search tab.
+    pub fn search_mixed(&self, query: &str, limit: usize) -> Result<SearchBundle, String> {
+        let page = self.post("search", json!({ "query": query }))?;
+        Ok(collect_search_mixed(&page, limit))
     }
 
     /// A video's watch page data (`next`): its like and subscribe state, the way to its comments.
@@ -1459,22 +1466,105 @@ fn collect_comments(page: &Value) -> Vec<(String, Comment)> {
 
 /// The channels listed on a page (`channelRenderer`s, as on the subscriptions page, and the
 /// `gridChannelRenderer`s of its other layouts).
+fn channel_group(c: &Value) -> Option<Group> {
+    let id = c["channelId"].as_str().filter(|id| id.starts_with("UC"))?;
+    let title = full_text(&c["title"]).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())?;
+    let thumb = c["thumbnail"]["thumbnails"].as_array().and_then(|t| t.last()).and_then(|t| t["url"].as_str()).map(|u| match u.starts_with("//") {
+        true => format!("https:{u}"),
+        false => u.to_string(),
+    });
+    // Since handles, the subscriber count sits where the video count was (and the handle
+    // where the subscriber count was): take whichever says "subscribers".
+    let subscribers = [&c["subscriberCountText"], &c["videoCountText"]].into_iter().filter_map(full_text).find_map(|t| parse_views(&t));
+    Some(Group { id: id.to_string(), title, url: format!("https://www.youtube.com/channel/{id}/videos"), thumb, subscribers, privacy: None })
+}
+
 fn collect_channels(page: &Value) -> Vec<Group> {
     let mut out = Vec::new();
     walk(page, &mut |key, c| {
-        if key != "channelRenderer" && key != "gridChannelRenderer" {
-            return;
+        if matches!(key, "channelRenderer" | "gridChannelRenderer") {
+            if let Some(group) = channel_group(c) {
+                out.push(group);
+            }
         }
-        let Some(id) = c["channelId"].as_str().filter(|id| id.starts_with("UC")) else { return };
-        let Some(title) = full_text(&c["title"]).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) else { return };
-        let thumb = c["thumbnail"]["thumbnails"].as_array().and_then(|t| t.last()).and_then(|t| t["url"].as_str()).map(|u| match u.starts_with("//") {
-            true => format!("https:{u}"),
-            false => u.to_string(),
+    });
+    out
+}
+
+fn search_playlist_renderer(p: &Value) -> Option<Group> {
+    let id = p["playlistId"].as_str()?;
+    let title = full_text(&p["title"])?;
+    let thumb = p["thumbnailRenderer"]["playlistVideoThumbnailRenderer"]["thumbnail"]["thumbnails"]
+        .as_array()
+        .or_else(|| p["thumbnailRenderer"]["playlistCustomThumbnailRenderer"]["thumbnail"]["thumbnails"].as_array())
+        .or_else(|| p["thumbnails"].as_array())
+        .and_then(|t| t.last())
+        .and_then(|t| {
+            let url = t["url"].as_str()?;
+            Some(if url.starts_with("//") { format!("https:{url}") } else { url.to_string() })
         });
-        // Since handles, the subscriber count sits where the video count was (and the handle
-        // where the subscriber count was): take whichever says "subscribers".
-        let subscribers = [&c["subscriberCountText"], &c["videoCountText"]].into_iter().filter_map(full_text).find_map(|t| parse_views(&t));
-        out.push(Group { id: id.to_string(), title, url: format!("https://www.youtube.com/channel/{id}/videos"), thumb, subscribers, privacy: None });
+    Some(Group { id: id.to_string(), title, url: format!("https://www.youtube.com/playlist?list={id}"), thumb, subscribers: None, privacy: None })
+}
+
+fn search_playlist_lockup(v: &Value) -> Option<Group> {
+    if !matches!(v["contentType"].as_str(), Some("LOCKUP_CONTENT_TYPE_PLAYLIST" | "LOCKUP_CONTENT_TYPE_COURSE")) {
+        return None;
+    }
+    let id = v["contentId"].as_str()?;
+    let title = v["metadata"]["lockupMetadataViewModel"]["title"]["content"].as_str()?.to_string();
+    let thumb = v["contentImage"]["collectionThumbnailViewModel"]["primaryThumbnail"]["thumbnailViewModel"]["image"]["sources"]
+        .as_array()
+        .and_then(|s| s.first())
+        .and_then(|s| s["url"].as_str())
+        .map(String::from);
+    Some(Group { id: id.to_string(), title, url: format!("https://www.youtube.com/playlist?list={id}"), thumb, subscribers: None, privacy: None })
+}
+
+fn collect_search_mixed(page: &Value, limit: usize) -> SearchBundle {
+    let mut out = SearchBundle::default();
+    let mut seen_channels = std::collections::HashSet::new();
+    let mut seen_videos = std::collections::HashSet::new();
+    let mut seen_playlists = std::collections::HashSet::new();
+    walk(page, &mut |key, v| match key {
+        "videoRenderer" | "gridVideoRenderer" | "compactVideoRenderer" => {
+            if let Some(video) = renderer_video(v)
+                && out.videos.len() < limit
+                && seen_videos.insert(video.id.clone())
+            {
+                out.videos.push(video);
+            }
+        }
+        "channelRenderer" | "gridChannelRenderer" => {
+            if let Some(group) = channel_group(v)
+                && out.channels.len() < limit
+                && seen_channels.insert(group.id.clone())
+            {
+                out.channels.push(group);
+            }
+        }
+        "playlistRenderer" => {
+            if let Some(group) = search_playlist_renderer(v)
+                && out.playlists.len() < limit
+                && seen_playlists.insert(group.id.clone())
+            {
+                out.playlists.push(group);
+            }
+        }
+        "lockupViewModel" => {
+            if let Some(video) = history_video(v, "")
+                && out.videos.len() < limit
+                && seen_videos.insert(video.id.clone())
+            {
+                out.videos.push(video);
+            }
+            if let Some(group) = search_playlist_lockup(v)
+                && out.playlists.len() < limit
+                && seen_playlists.insert(group.id.clone())
+            {
+                out.playlists.push(group);
+            }
+        }
+        _ => {}
     });
     out
 }
@@ -1928,6 +2018,55 @@ mod tests {
         let channels = tv_subscribed_channels(&page);
         assert_eq!(channels.len(), 1);
         assert_eq!(channels[0].id, "UCtab");
+    }
+
+    #[test]
+    fn mixed_search_splits_channels_videos_playlists_and_limits_each() {
+        let page = json!({ "contents": [{ "itemSectionRenderer": { "contents": [
+            { "channelRenderer": {
+                "channelId": "UCabc",
+                "title": { "simpleText": "Channel Name" },
+                "subscriberCountText": { "simpleText": "12K subscribers" },
+                "thumbnail": { "thumbnails": [{ "url": "//example/avatar.jpg" }] }
+            } },
+            { "videoRenderer": {
+                "videoId": "dQw4w9WgXcQ",
+                "title": { "runs": [{ "text": "Video One" }] },
+                "longBylineText": { "runs": [{ "text": "Channel Name", "navigationEndpoint": { "browseEndpoint": { "browseId": "UCabc" } } }] },
+                "lengthText": { "simpleText": "1:02" },
+                "viewCountText": { "simpleText": "1.2K views" }
+            } },
+            { "videoRenderer": { "videoId": "dQw4w9WgXcQ", "title": { "simpleText": "Duplicate" } } },
+            { "playlistRenderer": {
+                "playlistId": "PLold",
+                "title": { "simpleText": "Old Playlist" },
+                "thumbnailRenderer": { "playlistVideoThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "//example/p.jpg" }] } } }
+            } },
+            { "lockupViewModel": {
+                "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+                "contentId": "PLnew",
+                "metadata": { "lockupMetadataViewModel": { "title": { "content": "New Playlist" } } },
+                "contentImage": { "collectionThumbnailViewModel": { "primaryThumbnail": { "thumbnailViewModel": { "image": { "sources": [{ "url": "https://example/n.jpg" }] } } } } }
+            } },
+            { "lockupViewModel": {
+                "contentType": "LOCKUP_CONTENT_TYPE_COURSE",
+                "contentId": "PLcourse",
+                "metadata": { "lockupMetadataViewModel": { "title": { "content": "Course" } } }
+            } }
+        ] } }] });
+        let bundle = collect_search_mixed(&page, 10);
+        assert_eq!(bundle.channels.len(), 1);
+        assert_eq!((bundle.channels[0].id.as_str(), bundle.channels[0].title.as_str()), ("UCabc", "Channel Name"));
+        assert_eq!(bundle.channels[0].subscribers, Some(12_000));
+        assert_eq!(bundle.channels[0].thumb.as_deref(), Some("https://example/avatar.jpg"));
+        assert_eq!(bundle.videos.len(), 1);
+        assert_eq!((bundle.videos[0].id.as_str(), bundle.videos[0].title.as_str()), ("dQw4w9WgXcQ", "Video One"));
+        assert_eq!(bundle.videos[0].duration, Some(62.0));
+        assert_eq!(bundle.videos[0].views, Some(1200));
+        assert_eq!(bundle.videos[0].channel_url.as_deref(), Some("https://www.youtube.com/channel/UCabc"));
+        assert_eq!(bundle.playlists.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["PLold", "PLnew", "PLcourse"]);
+        let limited = collect_search_mixed(&page, 1);
+        assert_eq!((limited.channels.len(), limited.videos.len(), limited.playlists.len()), (1, 1, 1));
     }
 
     #[test]

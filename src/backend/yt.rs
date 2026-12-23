@@ -245,6 +245,14 @@ pub struct Group {
     pub privacy: Option<String>,
 }
 
+/// One page of YouTube search results, split by destination type.
+#[derive(Clone, Debug, Default)]
+pub struct SearchBundle {
+    pub channels: Vec<Group>,
+    pub playlists: Vec<Group>,
+    pub videos: Vec<Video>,
+}
+
 #[derive(Deserialize)]
 struct Thumb {
     url: String,
@@ -1302,6 +1310,15 @@ fn parse_suggestions(v: &serde_json::Value) -> Vec<String> {
         .filter_map(|s| s.as_str().or_else(|| s.get(0).and_then(serde_json::Value::as_str)))
         .map(str::to_string)
         .collect()
+}
+
+/// A live quick search for channels, playlists and videos (one InnerTube page, up to `limit`
+/// of each). Signed in when possible, otherwise an anonymous request.
+pub fn search_live(cfg: &Config, query: &str, limit: usize) -> Result<SearchBundle, String> {
+    match cfg.has_auth() {
+        true => crate::backend::account::with_shared(cfg, |a| a.search_mixed(query, limit)),
+        false => Account::anonymous().search_mixed(query, limit),
+    }
 }
 
 pub fn search(cfg: &Config, query: &str, filter: SearchFilter, on: &mut dyn FnMut(Video)) -> Result<(), String> {

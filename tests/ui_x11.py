@@ -114,12 +114,12 @@ def count_matching(pixels, w, h, pred, x0, y0, x1, y1):
     return found[4] if found else 0
 
 
-def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, extra_history=0, reduce_motion=True, with_channels=False):
+def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, extra_history=0, reduce_motion=True, with_channels=False, with_live=False):
     cfg = root / "XDG_CONFIG_HOME/gputube"
     cfg.mkdir(parents=True)
     (cfg / "settings.json").write_text(json.dumps(dict(
         welcome_seen=True, local_only=True, subscriptions=False, playlists=with_playlists, history=True,
-        compact_rows=compact,
+        compact_rows=compact, quick_jump_live=with_live,
         downloads_tab=False, recommendations=False, prefetch=False, window_buttons=True,
         light_theme=theme == "light", vim=True, shorts=True, continue_height=128.0 if compact else 168.0,
         player=0.45, split=split, mpv_args="--ao=null --vo=null", video_controls=False,
@@ -185,7 +185,7 @@ def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, e
 
 class Session:
     def __init__(self, root, theme, out_dir, compact=True, with_playlists=False, label=None,
-                 split=0.45, extra_history=0, reduce_motion=True, with_channels=False):
+                 split=0.45, extra_history=0, reduce_motion=True, with_channels=False, with_live=False):
         self.root = root
         self.theme = theme
         self.compact = compact
@@ -194,6 +194,7 @@ class Session:
         self.extra_history = extra_history
         self.reduce_motion = reduce_motion
         self.with_channels = with_channels
+        self.with_live = with_live
         self.label = label or f"{theme}-{'compact' if compact else 'comfortable'}"
         self.out_dir = out_dir
         self.stack = ExitStack()
@@ -228,7 +229,7 @@ class Session:
             (root / name).mkdir(mode=0o700)
             env[name] = str(root / name)
         write_fixture(root, self.theme, self.compact, self.with_playlists, self.split, self.extra_history,
-                      self.reduce_motion, self.with_channels)
+                      self.reduce_motion, self.with_channels, self.with_live)
         env.pop("WAYLAND_DISPLAY", None)
         env.update(LIBGL_ALWAYS_SOFTWARE="1", DBUS_SESSION_BUS_ADDRESS="disabled:",
                    I3SOCK=str(root / "i3.sock"), GPUTUBE_TIMING="1")

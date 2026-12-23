@@ -480,6 +480,7 @@ impl GpuTube {
         let win_h = f32::from(window.viewport_size().height);
         let max_rows = (((win_h - 170.).max(44.)) / 44.).floor().clamp(1., 8.) as usize;
         let results = self.jump_results.clone();
+        let result_count = results.iter().filter(|item| !item.is_header()).count();
         let list_h = results.len().min(max_rows) as f32 * 44.;
         let focused = self.jump_focus.is_focused(window);
         let (scope, _) = quick_jump_scope(&self.jump_query);
@@ -522,11 +523,11 @@ impl GpuTube {
                 row_results.len(),
                 cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                     range
-                        .map(|i| {
+                        .map(|i|                         {
                             let item = row_results[i].clone();
                             let selected = i == pick;
                             let click_item = item.clone();
-                            div()
+                            let row = div()
                                 .id(("quick-jump-row", i))
                                 .relative()
                                 .w_full()
@@ -534,26 +535,38 @@ impl GpuTube {
                                 .px_3()
                                 .flex()
                                 .items_center()
-                                .gap_3()
-                                .cursor_pointer()
-                                .when(selected, |d| d.bg(themed(SELECTED)))
-                                .when(!selected, |d| d.hover(|d| d.bg(themed(HOVER))))
-                                .when(selected, |d| {
-                                    d.child(div().absolute().left_0().top_0().h_full().w(px(2.)).bg(themed(ACCENT)))
-                                })
-                                .child(
-                                    svg()
-                                        .path(icons::path(item.icon))
-                                        .size(px(16.))
-                                        .flex_none()
-                                        .text_color(if selected { themed(ACCENT_TEXT) } else { themed(MUTED) }),
+                                .gap_3();
+                            if item.is_header() {
+                                row.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(themed(MUTED))
+                                        .child(item.title.clone()),
                                 )
-                                .child(div().flex_1().min_w_0().truncate().text_sm().text_color(themed(TEXT)).child(item.title.clone()))
-                                .child(div().flex_none().max_w(px(220.)).truncate().text_xs().text_color(themed(MUTED)).child(item.detail.clone()))
-                                .on_click_hinted(&this.hint_reg(), cx, move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.finish_jump_item(click_item.clone(), window, cx);
-                                })
+                            } else {
+                                row.cursor_pointer()
+                                    .when(selected, |d| d.bg(themed(SELECTED)))
+                                    .when(!selected, |d| d.hover(|d| d.bg(themed(HOVER))))
+                                    .when(selected, |d| {
+                                        d.child(div().absolute().left_0().top_0().h_full().w(px(2.)).bg(themed(ACCENT)))
+                                    })
+                                    .child(
+                                        svg()
+                                            .path(icons::path(item.icon))
+                                            .size(px(16.))
+                                            .flex_none()
+                                            .text_color(if selected { themed(ACCENT_TEXT) } else { themed(MUTED) }),
+                                    )
+                                    .child(div().flex_1().min_w_0().truncate().text_sm().text_color(themed(TEXT)).child(item.title.clone()))
+                                    .child(div().flex_none().max_w(px(220.)).truncate().text_xs().text_color(themed(MUTED)).child(item.detail.clone()))
+                                    .on_click_hinted(&this.hint_reg(), cx, move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.finish_jump_item(click_item.clone(), window, cx);
+                                    })
+                            }
                         })
                         .collect()
                 }),
@@ -622,8 +635,8 @@ impl GpuTube {
                     }))
                     .child(div().text_xs().text_color(themed(MUTED)).child(format!(
                         "{} result{}",
-                        results.len(),
-                        if results.len() == 1 { "" } else { "s" }
+                        result_count,
+                        if result_count == 1 { "" } else { "s" }
                     ))),
             );
         let overlay = div()

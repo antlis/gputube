@@ -25,7 +25,7 @@ pub(crate) const TOGGLES: &[Toggle] = &[
 ];
 
 /// Ctrl+K quick jump: which kinds of results and commands appear.
-pub(crate) const QUICK_JUMP_TOGGLES: [Toggle; 9] = [
+pub(crate) const QUICK_JUMP_TOGGLES: [Toggle; 10] = [
     ("Quick jump: tabs", "Include header tabs such as Subscriptions, History and Settings", |s| &mut s.quick_jump_tabs),
     ("Quick jump: channels", "Include subscribed channels, the open channel and the current video's channel", |s| &mut s.quick_jump_channels),
     ("Quick jump: playlists", "Include your playlists and the open playlist", |s| &mut s.quick_jump_playlists),
@@ -35,6 +35,7 @@ pub(crate) const QUICK_JUMP_TOGGLES: [Toggle; 9] = [
     ("Quick jump: current-video actions", "Include Copy link, Save to playlist, Up next, Like and other actions for the playing video", |s| &mut s.quick_jump_actions),
     ("Quick jump: commands", "Include Search, Filter, Cinematic, Keyboard shortcuts, Refresh and column toggles", |s| &mut s.quick_jump_commands),
     ("Quick jump: pasted links", "Show YouTube video, playlist and channel links (and yt:<id>) as the top result", |s| &mut s.quick_jump_links),
+    ("Quick jump: live YouTube search", "Search YouTube for channels, videos and playlists when local results are thin or after /", |s| &mut s.quick_jump_live),
 ];
 
 pub(crate) const PLAYER_TOGGLES: [Toggle; 8] = [

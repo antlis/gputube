@@ -4,6 +4,13 @@ use crate::app::session::video_link_at;
 /// Most quick-jump results kept after filtering.
 pub(crate) const QUICK_JUMP_LIMIT: usize = 60;
 
+/// Live quick-search results fetched per destination type.
+pub(crate) const JUMP_LIVE_LIMIT: usize = 8;
+/// How long a live search answer is reused without asking YouTube again.
+const JUMP_LIVE_TTL: Duration = Duration::from_secs(5 * 60);
+/// Local matches below this count also trigger a live search.
+const JUMP_LIVE_THRESHOLD: usize = 5;
+
 /// Commands offered by the quick-jump palette.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum JumpAction {
@@ -71,6 +78,7 @@ pub(crate) enum JumpTarget {
     Action(JumpAction),
     Search(String),
     Link { link: yt::YtLink, action: LinkAction },
+    Header,
 }
 
 /// One searchable quick-jump entry.
@@ -99,6 +107,115 @@ impl JumpItem {
         self.aliases = aliases;
         self
     }
+
+    fn header(key: &str, title: impl Into<String>) -> Self {
+        Self {
+            key: format!("header:{key}"),
+            icon: "",
+            title: title.into(),
+            detail: String::new(),
+            keywords: String::new(),
+            aliases: "",
+            target: JumpTarget::Header,
+        }
+    }
+
+    pub(crate) fn is_header(&self) -> bool {
+        matches!(self.target, JumpTarget::Header)
+    }
+}
+
+fn jump_live_query(scope: JumpScope, text: &str, local_count: usize, is_link: bool) -> Option<String> {
+    let query = text.trim();
+    if query.chars().count() < 2 {
+        return None;
+    }
+    let eligible = match scope {
+        JumpScope::Search => true,
+        JumpScope::All | JumpScope::Channels | JumpScope::Playlists => {
+            !is_link && local_count < JUMP_LIVE_THRESHOLD
+        }
+        JumpScope::Commands | JumpScope::Settings => false,
+    };
+    eligible.then(|| query.to_lowercase())
+}
+
+fn live_jump_sections(
+    scope: JumpScope,
+    bundle: &yt::SearchBundle,
+    seen: &mut HashSet<String>,
+    show_subs: bool,
+) -> Vec<JumpItem> {
+    let mut out = Vec::new();
+    let group = |key: &str, title: &str, items: Vec<JumpItem>, out: &mut Vec<JumpItem>| {
+        if items.is_empty() {
+            return;
+        }
+        out.push(JumpItem::header(key, title));
+        out.extend(items);
+    };
+    let channels = if matches!(scope, JumpScope::All | JumpScope::Channels | JumpScope::Search) {
+        bundle
+            .channels
+            .iter()
+            .filter_map(|channel| {
+                let key = format!("channel:{}", channel.id);
+                if !seen.insert(key.clone()) {
+                    return None;
+                }
+                let detail = match channel.subscribers.filter(|_| show_subs) {
+                    Some(n) => format!("Channel · {} subscribers", fmt_count(n)),
+                    None => "Channel".to_string(),
+                };
+                Some(JumpItem::new(key, "user", channel.title.clone(), detail, JumpTarget::Channel(channel.clone())))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    group("live-channels", "Channels", channels, &mut out);
+
+    let videos = if matches!(scope, JumpScope::All | JumpScope::Search) {
+        let queue: Arc<[Video]> = bundle.videos.clone().into();
+        bundle
+            .videos
+            .iter()
+            .filter_map(|video| {
+                let key = format!("video:{}", video.id);
+                if !seen.insert(key.clone()) {
+                    return None;
+                }
+                Some(JumpItem::new(
+                    key,
+                    "play",
+                    video.title.clone(),
+                    video_jump_detail(video),
+                    JumpTarget::Video { video: video.clone(), queue: Some(queue.clone()) },
+                ))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    group("live-videos", "Videos", videos, &mut out);
+
+    let playlists = if matches!(scope, JumpScope::All | JumpScope::Playlists | JumpScope::Search) {
+        bundle
+            .playlists
+            .iter()
+            .filter_map(|playlist| {
+                let key = format!("playlist:{}", playlist.id);
+                if !seen.insert(key.clone()) {
+                    return None;
+                }
+                Some(JumpItem::new(key, "save", playlist.title.clone(), "Playlist", JumpTarget::Playlist(playlist.clone())))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    group("live-playlists", "Playlists", playlists, &mut out);
+    out
 }
 
 /// Split a leading scope prefix from the rest of a quick-jump query.
@@ -385,7 +502,7 @@ impl GpuTube {
         self.jump_query.clear();
         self.caret = Caret { id: "jump", pos: 0, anchor: 0 };
         self.quick_jump = true;
-        self.refresh_jump_results();
+        self.refresh_jump_results(cx, false);
         window.focus(&self.jump_focus);
         self.sync_embed();
         cx.notify();
@@ -400,6 +517,7 @@ impl GpuTube {
         self.jump_candidates.clear();
         self.jump_results = Arc::from(Vec::<JumpItem>::new());
         self.jump_pick = 0;
+        self.cancel_jump_live();
         if let Some(focus) = self.jump_return_focus.take() {
             window.focus(&focus);
         } else {
@@ -436,7 +554,7 @@ impl GpuTube {
         match edit_text(&mut self.caret, "jump", &mut self.jump_query, ev, cx) {
             Edit::Submit => self.activate_quick_jump_pick(window, cx),
             Edit::Cancel => self.close_quick_jump(window, cx),
-            Edit::Changed => self.refresh_jump_results(),
+            Edit::Changed => self.refresh_jump_results(cx, false),
             Edit::Moved | Edit::Ignored => {}
         }
         cx.stop_propagation();
@@ -445,22 +563,31 @@ impl GpuTube {
 
     fn jump_move(&mut self, delta: isize) {
         let n = self.jump_results.len();
-        if n == 0 {
+        if n == 0 || !self.jump_results.iter().any(|item| !item.is_header()) {
             return;
         }
-        let next = (self.jump_pick as isize + delta).rem_euclid(n as isize) as usize;
-        self.jump_pick = next;
-        self.jump_scroll.scroll_to_item(next, ScrollStrategy::Center);
+        let mut next = self.jump_pick as isize;
+        for _ in 0..n {
+            next = (next + delta).rem_euclid(n as isize);
+            let index = next as usize;
+            if !self.jump_results[index].is_header() {
+                self.jump_pick = index;
+                self.jump_scroll.scroll_to_item(index, ScrollStrategy::Center);
+                return;
+            }
+        }
     }
 
-    fn refresh_jump_results(&mut self) {
+    fn refresh_jump_results(&mut self, cx: &mut Context<Self>, keep_pick: bool) {
+        let previous_key = keep_pick
+            .then(|| {
+                self.jump_results
+                    .get(self.jump_pick)
+                    .filter(|item| !item.is_header())
+                    .map(|item| item.key.clone())
+            })
+            .flatten();
         let (scope, text) = quick_jump_scope(&self.jump_query);
-        if scope == JumpScope::Search {
-            self.jump_results = jump_search_items(text).into();
-            self.jump_pick = 0;
-            self.jump_scroll.scroll_to_item(0, ScrollStrategy::Top);
-            return;
-        }
         let link_items = if scope == JumpScope::All && self.settings.quick_jump_links {
             quick_jump_link(&self.jump_query).map(|link| link_jump_items(&link)).unwrap_or_default()
         } else {
@@ -477,32 +604,154 @@ impl GpuTube {
             HashMap::new()
         };
         let remaining = QUICK_JUMP_LIMIT.saturating_sub(link_items.len());
-        let mut scored: Vec<(i32, usize, JumpItem)> = self
-            .jump_candidates
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| jump_item_in_scope(item, scope))
-            .filter_map(|(i, item)| {
-                if text.is_empty() {
-                    let boost = recent_rank
-                        .get(&item.key)
-                        .map(|rank| 1_000_000 - (*rank as i32) * 100)
-                        .unwrap_or(0);
-                    Some((boost, i, item.clone()))
-                } else {
-                    quick_jump_score_item(text, item).map(|score| (score, i, item.clone()))
-                }
-            })
-            .collect();
+        let mut scored: Vec<(i32, usize, JumpItem)> = if scope == JumpScope::Search {
+            Vec::new()
+        } else {
+            self.jump_candidates
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| jump_item_in_scope(item, scope))
+                .filter_map(|(i, item)| {
+                    if text.is_empty() {
+                        let boost = recent_rank
+                            .get(&item.key)
+                            .map(|rank| 1_000_000 - (*rank as i32) * 100)
+                            .unwrap_or(0);
+                        Some((boost, i, item.clone()))
+                    } else {
+                        quick_jump_score_item(text, item).map(|score| (score, i, item.clone()))
+                    }
+                })
+                .collect()
+        };
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         scored.truncate(remaining);
         let mut results = link_items;
-        results.extend(scored.into_iter().map(|(_, _, item)| item));
-        self.jump_results = results.into();
-        self.jump_pick = 0;
-        if !self.jump_results.is_empty() {
-            self.jump_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        if scope == JumpScope::Search {
+            results.extend(jump_search_items(text));
+        } else {
+            results.extend(scored.into_iter().map(|(_, _, item)| item));
         }
+        let local_count = results.len();
+        let is_link = quick_jump_link(&self.jump_query).is_some();
+        let live_key = self
+            .settings
+            .quick_jump_live
+            .then(|| jump_live_query(scope, text, local_count, is_link))
+            .flatten();
+        if let Some(key) = live_key {
+            self.ensure_jump_live(&key, cx);
+            if self.jump_live_query == key {
+                let mut seen: HashSet<String> = results.iter().map(|item| item.key.clone()).collect();
+                if let Some(bundle) = self.jump_live_results.clone() {
+                    let before = results.len();
+                    let sections = live_jump_sections(scope, &bundle, &mut seen, self.settings.show_subs);
+                    if !sections.is_empty() {
+                        results.extend(sections);
+                    } else if matches!(scope, JumpScope::Search) || before == 0 {
+                        results.push(JumpItem::header("live-empty", "No YouTube results"));
+                    }
+                } else if self.jump_live_loading {
+                    results.push(JumpItem::header("live-loading", "Searching YouTube…"));
+                } else if let Some(error) = &self.jump_live_error {
+                    results.push(JumpItem::header("live-error", format!("YouTube search failed: {error}")));
+                }
+            }
+        } else {
+            self.cancel_jump_live();
+        }
+        results.truncate(QUICK_JUMP_LIMIT);
+        let had_previous = previous_key.is_some();
+        self.jump_pick = previous_key
+            .and_then(|key| results.iter().position(|item| !item.is_header() && item.key == key))
+            .or_else(|| results.iter().position(|item| !item.is_header()))
+            .unwrap_or(0);
+        self.jump_results = results.into();
+        if !self.jump_results.is_empty() {
+            if keep_pick && had_previous {
+                self.jump_scroll.scroll_to_item(self.jump_pick, ScrollStrategy::Center);
+            } else {
+                self.jump_scroll.scroll_to_item(0, ScrollStrategy::Top);
+            }
+        }
+    }
+
+    fn cancel_jump_live(&mut self) {
+        self.jump_live_generation = self.jump_live_generation.wrapping_add(1);
+        self.jump_live_query.clear();
+        self.jump_live_loading = false;
+        self.jump_live_error = None;
+        self.jump_live_results = None;
+    }
+
+    fn ensure_jump_live(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.jump_live_query == key {
+            return;
+        }
+        if let Some((at, bundle)) = self.jump_live_cache.get(key) {
+            if at.elapsed() < JUMP_LIVE_TTL {
+                self.jump_live_generation = self.jump_live_generation.wrapping_add(1);
+                self.jump_live_query = key.to_string();
+                self.jump_live_loading = false;
+                self.jump_live_error = None;
+                self.jump_live_results = Some(bundle.clone());
+                return;
+            }
+            self.jump_live_cache.remove(key);
+        }
+        self.jump_live_generation = self.jump_live_generation.wrapping_add(1);
+        let generation = self.jump_live_generation;
+        self.jump_live_query = key.to_string();
+        self.jump_live_loading = true;
+        self.jump_live_error = None;
+        self.jump_live_results = None;
+        let query = key.to_string();
+        let cfg = self.cfg.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(180)).await;
+            let live = this
+                .update(cx, |this, _| {
+                    this.quick_jump && this.jump_live_generation == generation && this.jump_live_query == query
+                })
+                .unwrap_or(false);
+            if !live {
+                return;
+            }
+            let q = query.clone();
+            let res = blocking::unblock(move || yt::search_live(&cfg, &q, JUMP_LIVE_LIMIT)).await;
+            this.update(cx, |this, cx| {
+                if this.jump_live_generation != generation || this.jump_live_query != query {
+                    return;
+                }
+                this.jump_live_loading = false;
+                match res {
+                    Ok(bundle) => {
+                        if this.jump_live_cache.len() >= 32
+                            && let Some(oldest) = this
+                                .jump_live_cache
+                                .iter()
+                                .min_by(|a, b| a.1.0.cmp(&b.1.0))
+                                .map(|(key, _)| key.clone())
+                        {
+                            this.jump_live_cache.remove(&oldest);
+                        }
+                        this.jump_live_cache.insert(query.clone(), (Instant::now(), bundle.clone()));
+                        this.jump_live_results = Some(bundle);
+                        this.jump_live_error = None;
+                    }
+                    Err(error) => {
+                        this.jump_live_results = None;
+                        this.jump_live_error = Some(error);
+                    }
+                }
+                if this.quick_jump {
+                    this.refresh_jump_results(cx, true);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn build_jump_candidates(&self) -> Vec<JumpItem> {
@@ -734,6 +983,9 @@ impl GpuTube {
     }
 
     pub(crate) fn finish_jump_item(&mut self, item: JumpItem, window: &mut Window, cx: &mut Context<Self>) {
+        if item.is_header() {
+            return;
+        }
         self.record_jump_use(&item.key);
         self.jump_return_focus = None;
         self.close_quick_jump(window, cx);
@@ -787,6 +1039,7 @@ impl GpuTube {
                 self.jump_to_setting(section, key, cx);
                 window.focus(&self.root_focus);
             }
+            JumpTarget::Header => {}
             JumpTarget::Search(query) => {
                 self.leave_search_for_jump();
                 self.query = query;
@@ -1042,6 +1295,63 @@ mod tests {
         );
         assert_eq!(quick_jump_score_item("app", &appearance), Some(10_500));
         assert!(quick_jump_score_item("app", &other).is_none());
+    }
+
+    #[test]
+    fn live_search_triggers_for_thin_local_matches_and_slash_scope() {
+        assert_eq!(jump_live_query(JumpScope::Search, "rust", 99, false), Some("rust".into()));
+        assert_eq!(jump_live_query(JumpScope::All, "rust", 4, false), Some("rust".into()));
+        assert_eq!(jump_live_query(JumpScope::All, "rust", 5, false), None);
+        assert_eq!(jump_live_query(JumpScope::All, "r", 0, false), None);
+        assert_eq!(jump_live_query(JumpScope::All, "rust", 0, true), None);
+        assert_eq!(jump_live_query(JumpScope::Channels, " Rust ", 0, false), Some("rust".into()));
+        assert_eq!(jump_live_query(JumpScope::Commands, "rust", 0, false), None);
+    }
+
+    #[test]
+    fn live_search_groups_channels_videos_playlists_and_dedupes() {
+        let group = |id: &str, title: &str| Group {
+            id: id.into(),
+            title: title.into(),
+            url: format!("https://www.youtube.com/{id}"),
+            thumb: None,
+            subscribers: None,
+            privacy: None,
+        };
+        let video = Video {
+            id: "vid12345678".into(),
+            title: "Live Video".into(),
+            channel: Some("Live Channel".into()),
+            channel_url: None,
+            duration: Some(60.0),
+            short: false,
+            views: Some(10),
+            watched: None,
+            live: false,
+        };
+        let bundle = yt::SearchBundle {
+            channels: vec![group("UC1", "Live Channel")],
+            videos: vec![video],
+            playlists: vec![group("PL1", "Live Playlist")],
+        };
+        let mut seen = HashSet::new();
+        let items = live_jump_sections(JumpScope::All, &bundle, &mut seen, false);
+        assert_eq!(
+            items.iter().map(|item| item.title.as_str()).collect::<Vec<_>>(),
+            vec!["Channels", "Live Channel", "Videos", "Live Video", "Playlists", "Live Playlist"]
+        );
+        assert!(items[0].is_header());
+        assert!(!items[1].is_header());
+        assert!(matches!(&items[3].target, JumpTarget::Video { queue: Some(queue), .. } if queue.len() == 1));
+
+        let mut seen = HashSet::from(["channel:UC1".to_string()]);
+        assert!(live_jump_sections(JumpScope::Channels, &bundle, &mut seen, false).is_empty());
+        let mut seen = HashSet::new();
+        let playlists = live_jump_sections(JumpScope::Playlists, &bundle, &mut seen, false);
+        assert_eq!(
+            playlists.iter().map(|item| item.title.as_str()).collect::<Vec<_>>(),
+            vec!["Playlists", "Live Playlist"]
+        );
     }
 
     #[test]

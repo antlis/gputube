@@ -552,6 +552,7 @@ pub struct Settings {
     pub quick_jump_actions: bool,
     pub quick_jump_commands: bool,
     pub quick_jump_links: bool,
+    pub quick_jump_live: bool,
     pub subscribe_button: bool,
     pub save_button: bool,
     pub like_button: bool,
@@ -675,6 +676,7 @@ impl Default for Settings {
             quick_jump_actions: true,
             quick_jump_commands: true,
             quick_jump_links: true,
+            quick_jump_live: true,
             subscribe_button: true,
             save_button: true,
             like_button: false,
@@ -834,7 +836,7 @@ mod tests {
         assert_eq!(settings.reduce_motion, Settings::default().reduce_motion);
         assert!(settings.quick_jump_tabs && settings.quick_jump_channels && settings.quick_jump_playlists);
         assert!(settings.quick_jump_videos && settings.quick_jump_panels && settings.quick_jump_settings);
-        assert!(settings.quick_jump_actions && settings.quick_jump_commands && settings.quick_jump_links);
+        assert!(settings.quick_jump_actions && settings.quick_jump_commands && settings.quick_jump_links && settings.quick_jump_live);
     }
 
     #[test]
