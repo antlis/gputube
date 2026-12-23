@@ -563,6 +563,28 @@ def exercise_theme(session, theme, palette, screenshots, compact):
     shot("hover")
     time.sleep(pause)
 
+    # 3b. The row quick-action overlay stays visible and clickable once the pointer reaches it.
+    action_x = left_w - 87
+    session.move_client(action_x, yellow_y)
+
+    def action_hovered():
+        d = session.capture()
+        n = count_matching(d, session.w, session.h, lambda c: near(c, palette["BORDER"], 2),
+                           action_x - 16, yellow_y - 16, action_x + 16, yellow_y + 16)
+        return d if n >= 150 else None
+    wait(action_hovered, timeout=8)
+    shot("hover-action")
+    session.click_client(action_x, yellow_y)
+
+    def in_watch_later():
+        try:
+            lists = json.loads((session.root / "XDG_DATA_HOME/gputube/local_playlists.json").read_text())
+        except (OSError, ValueError):
+            return False
+        return any(v["id"] == "ddddddddddd" for g in lists.get("playlists", [])
+                   if g.get("id") == "WL" for v in g.get("videos", []))
+    wait(in_watch_later, timeout=8)
+
     # 4. Playing row from a click on Finished Two's red thumbnail. Playing moves
     # that History entry to the top (and into Continue watching), so check row 0.
     red = bbox(data, session.w, session.h,

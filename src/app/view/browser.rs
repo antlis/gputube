@@ -627,6 +627,9 @@ impl GpuTube {
                     .opacity(0.)
                     .occlude()
                     .group_hover("video-row", |s| s.opacity(1.))
+                    // Occluding blocks the row's hover hitbox once the pointer reaches these
+                    // actions, so keep the overlay shown from its own hover state too.
+                    .hover(|s| s.opacity(1.))
                     .children(later)
                     .child(action),
             )
