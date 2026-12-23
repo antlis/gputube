@@ -446,6 +446,8 @@ impl GpuTube {
             yt::timing(&format!("playback attempt={} result=replaced", self.load_attempt), self.load_requested);
         }
         self.playback_error = None;
+        // A restart of the same video is a new playback, not the end already handled.
+        self.ended = None;
         prefetch::clear_failure(&video.id);
         self.load_attempt += 1;
         self.load_requested = Instant::now();

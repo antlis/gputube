@@ -318,6 +318,9 @@ impl Mpv {
 
     /// The hover bar's autoplay switch; explicit so toggling never needs a reload.
     pub fn set_autoplay(&mut self, on: bool) {
+        if self.autoplay == on {
+            return;
+        }
         self.autoplay = on;
         if self.bound {
             let value = if on { "yes" } else { "no" };

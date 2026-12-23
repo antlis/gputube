@@ -1056,10 +1056,10 @@ impl GpuTube {
             // Mark the end whether or not autoplay is on, so turning it on afterwards
             // applies to the next video instead of starting one immediately.
             self.ended = Some(v.id.clone());
+            if self.queue_leads_next && self.neighbor(1).is_none() {
+                self.queue_leads_next = false;
+            }
             if self.settings.autoplay {
-                if self.queue_leads_next && self.neighbor(1).is_none() {
-                    self.queue_leads_next = false;
-                }
                 if let Some(next) = self.next_video() {
                     self.play(next, None, cx);
                     return;
