@@ -52,6 +52,79 @@ pub(crate) use subscriptions::*;
 pub(crate) use settings::*;
 pub(crate) use hints::*;
 
+/// A Play-all request waiting for the user to decide what happens to Up next.
+pub(crate) struct QueuePrompt {
+    pub(crate) videos: Vec<Video>,
+    pub(crate) label: String,
+}
+
+/// Runtime layout saved on entering Cinematic; leaving restores it exactly.
+pub(crate) struct CinematicSaved {
+    pub(crate) split: f32,
+    pub(crate) player: f32,
+    pub(crate) lower_full: bool,
+    pub(crate) player_full: bool,
+    pub(crate) left_collapsed: bool,
+    pub(crate) right_collapsed: bool,
+    pub(crate) tab: Tab,
+    pub(crate) lower: Lower,
+    pub(crate) kb_focus: Option<GBounds<GPixels>>,
+    pub(crate) focus_return: Option<GBounds<GPixels>>,
+    pub(crate) vim_cursor: usize,
+    pub(crate) vim_list: String,
+    pub(crate) vim_top: usize,
+    pub(crate) history_top: (usize, f32),
+}
+
+/// Settings subpage; search still looks across every page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SettingsSection {
+    General,
+    Appearance,
+    Playback,
+    Controls,
+    Browsing,
+    Recommendations,
+    Downloads,
+    Notifications,
+    Shortcuts,
+    Account,
+    Advanced,
+}
+
+impl SettingsSection {
+    pub(crate) const ALL: [Self; 11] = [
+        Self::General, Self::Appearance, Self::Playback, Self::Controls, Self::Browsing,
+        Self::Recommendations, Self::Downloads, Self::Notifications, Self::Shortcuts,
+        Self::Account, Self::Advanced,
+    ];
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::General => "General", Self::Appearance => "Appearance", Self::Playback => "Playback",
+            Self::Controls => "Controls", Self::Browsing => "Browsing", Self::Recommendations => "Recommendations",
+            Self::Downloads => "Downloads", Self::Notifications => "Notifications", Self::Shortcuts => "Shortcuts",
+            Self::Account => "Account", Self::Advanced => "Advanced",
+        }
+    }
+}
+
+/// A playback failure shown over the video square with Retry / Open in browser.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PlaybackError {
+    pub(crate) title: String,
+    pub(crate) explanation: String,
+    pub(crate) detail: Option<String>,
+}
+
+/// The last History removal, enough to put the exact entry and its neighbors back.
+pub(crate) struct HistoryUndo {
+    pub(crate) id: String,
+    pub(crate) message: String,
+    pub(crate) local: Option<(usize, store::Watched)>,
+    pub(crate) remote: Option<(usize, Video)>,
+    pub(crate) at: Instant,
+}
+
 pub(crate) struct GpuTube {
     pub(crate) cfg: Arc<Config>,
     pub(crate) settings: Settings,
@@ -74,8 +147,14 @@ pub(crate) struct GpuTube {
     /// When YouTube's history was last asked for in this session (the startup list is the one
     /// saved last time).
     pub(crate) yt_history_asked: Option<Instant>,
+    /// The current playback failure, drawn over the video square until Retry or another video.
+    pub(crate) playback_error: Option<PlaybackError>,
     pub(crate) playlists: Browser,
     pub(crate) recs: Load<Video>,
+    /// InnerTube continuation token for the next recommendations page, if any.
+    pub(crate) recs_next: Option<String>,
+    /// A bottom scroll already requested the next recommendations page.
+    pub(crate) recs_more_requested: bool,
     pub(crate) topics_changed: bool,
     /// Watch later, for its tab under the player; fetched when the tab is first shown.
     pub(crate) watch_later: Load<Video>,
@@ -150,8 +229,12 @@ pub(crate) struct GpuTube {
     pub(crate) vim_positions: HashMap<String, usize>,
     /// Clickable elements and their click actions, collected every frame (Vim mode) for `f`.
     pub(crate) hint_targets: Rc<RefCell<Vec<HintTarget>>>,
+    /// Clickable items inside the open video menu (keyboard navigation stays inside it).
+    pub(crate) menu_hint_targets: Rc<RefCell<Vec<HintTarget>>>,
     /// The element the Tab focus ring is on (where it was last seen); None when the ring is off.
     pub(crate) kb_focus: Option<GBounds<GPixels>>,
+    /// Keep a just-restored focus ring where it is for one frame instead of following stale targets.
+    pub(crate) kb_hold: bool,
     /// `[` / `]` are cycling in the lower pane's tabs (otherwise in the header tabs).
     pub(crate) cycle_lower: bool,
     /// Hint mode: the targets when `f` was pressed, and the letters typed so far.
@@ -162,6 +245,30 @@ pub(crate) struct GpuTube {
     pub(crate) casting: Option<Casting>,
     /// Closing the window was asked while casting: the dialog offers to stop the receiver too.
     pub(crate) quit_prompt: bool,
+    /// Focused while the queue decision is open so its K/R/Esc keys work after a click too.
+    pub(crate) queue_prompt_focus: FocusHandle,
+    /// A Play-all request waiting for the Keep/Replace Up next decision.
+    pub(crate) queue_prompt: Option<QueuePrompt>,
+    /// Whether the queue decision already received initial keyboard focus.
+    pub(crate) queue_prompt_focused: bool,
+    /// While a kept playlist plays, its next video comes before Up next.
+    pub(crate) queue_leads_next: bool,
+    /// Last removed History entry, for Undo on its toast.
+    pub(crate) history_undo: Option<HistoryUndo>,
+    /// Tab focus ring from before a menu/picker/dialog opened, restored on close.
+    pub(crate) focus_return: Option<GBounds<GPixels>>,
+    /// Cinematic viewing mode: narrow library, player-first right column, folded queue strip.
+    pub(crate) cinematic: bool,
+    /// Whether the folded Cinematic queue panel is expanded.
+    pub(crate) cinematic_queue_open: bool,
+    /// Layout, tab, focus and scroll position to restore when leaving Cinematic.
+    pub(crate) cinematic_saved: Option<CinematicSaved>,
+    /// Header tab chooser when the left pane is too narrow for every tab.
+    pub(crate) tab_overflow: bool,
+    /// Tab focus ring from before the overflow chooser opened.
+    pub(crate) tab_overflow_return: Option<GBounds<GPixels>>,
+    /// Direct-search filter panel under the search field.
+    pub(crate) search_filters_open: bool,
     /// Live filter for the left list (channels, a channel's videos, History), and its focus.
     pub(crate) list_filter: String,
     pub(crate) filter_focus: FocusHandle,
@@ -195,7 +302,7 @@ pub(crate) struct GpuTube {
     pub(crate) confirm_delete_group: Option<String>,
     /// Channel waiting for the second click on "Unsubscribe?".
     pub(crate) confirm_unsub: Option<String>,
-    /// The lower pane (Recommended, Chapters, Up next) takes the whole right column.
+    /// The lower pane (Recommended, Up next, and the optional tabs) takes the whole right column.
     pub(crate) lower_full: bool,
     /// The lower pane is hidden; the player takes the whole right column.
     pub(crate) player_full: bool,
@@ -223,6 +330,9 @@ pub(crate) struct GpuTube {
     pub(crate) playlist_owner: Option<Owner>,
     /// The list the right-clicked video is in, for "Cast from here"; None on the playing video.
     pub(crate) menu_queue: Option<Arc<[Video]>>,
+    /// The open row menu is for a History entry / a video in this playlist.
+    pub(crate) menu_history: bool,
+    pub(crate) menu_playlist: Option<Group>,
     /// The playlists that menu offers for the video id, with whether it is in each; None while loading.
     pub(crate) menu_lists: Option<(String, Option<Vec<account::SaveOption>>)>,
     /// Filter typed into the right-click video menu's Save to playlist list, and its focus.
@@ -261,6 +371,7 @@ pub(crate) struct GpuTube {
     /// The keyboard shortcuts card (opened with ?).
     pub(crate) show_keys: bool,
     pub(crate) settings_filter: String,
+    pub(crate) settings_section: SettingsSection,
     pub(crate) settings_focus: FocusHandle,
     /// Focus of the settings text fields, in TEXT_FIELDS order.
     pub(crate) field_focus: [FocusHandle; TEXT_FIELDS.len()],
@@ -491,8 +602,11 @@ impl GpuTube {
             posted: store::load_data::<HashMap<String, String>>("posted").unwrap_or_default(),
             posted_asked: HashSet::new(),
             yt_history_asked: None,
+            playback_error: None,
             playlists: Browser::new(),
             recs: Load::Idle,
+            recs_next: None,
+            recs_more_requested: false,
             topics_changed: false,
             watch_later: Load::Idle,
             description: Load::Idle,
@@ -540,6 +654,8 @@ impl GpuTube {
             confirm_clear_watched: false,
             playlist_owner: None,
             menu_queue: None,
+            menu_history: false,
+            menu_playlist: None,
             player_menu: false,
             gear_menu: false,
             quality: None,
@@ -561,6 +677,18 @@ impl GpuTube {
             pip: false,
             casting: None,
             quit_prompt: false,
+            queue_prompt_focus: cx.focus_handle(),
+            queue_prompt: None,
+            queue_prompt_focused: false,
+            queue_leads_next: false,
+            history_undo: None,
+            focus_return: None,
+            cinematic: false,
+            cinematic_queue_open: false,
+            cinematic_saved: None,
+            tab_overflow: false,
+            tab_overflow_return: None,
+            search_filters_open: false,
             searching: false,
             list_filter: String::new(),
             filter_focus: cx.focus_handle(),
@@ -590,10 +718,13 @@ impl GpuTube {
             vim_w: false,
             vim_positions: HashMap::new(),
             hint_targets: Rc::new(RefCell::new(Vec::new())),
+            menu_hint_targets: Rc::new(RefCell::new(Vec::new())),
             kb_focus: None,
+            kb_hold: false,
             cycle_lower: false,
             hints: None,
             settings_filter: String::new(),
+            settings_section: SettingsSection::General,
             settings_focus: cx.focus_handle(),
             field_focus: std::array::from_fn(|_| cx.focus_handle()),
             generations: HashMap::new(),
@@ -725,6 +856,10 @@ impl GpuTube {
     /// line after 6. Watching the value here keeps every place that sets them simple.
     pub(crate) fn expire_notices(&mut self, cx: &mut Context<Self>) {
         let now = std::time::Instant::now();
+        if self.history_undo.as_ref().is_some_and(|u| u.at.elapsed() > Duration::from_secs(15)) {
+            self.history_undo = None;
+            cx.notify();
+        }
         match (&self.notice, &self.notice_seen) {
             (None, _) => self.notice_seen = None,
             (Some(n), Some((seen, at))) if n == seen => {
@@ -737,14 +872,13 @@ impl GpuTube {
             (Some(n), _) => self.notice_seen = Some((n.clone(), now)),
         }
         if !self.menu_hovered && self.channel_menu.as_ref().is_some_and(|(_, _, at)| at.elapsed() > Duration::from_secs(2)) {
-            self.channel_menu = None;
-            self.confirm_unsub = None;
+            self.close_channel_menu();
             cx.notify();
         }
         // Context menus stay open until an outside click or Escape; the gear menu sits above the
         // controls, away from the pointer that opened it.
         if !self.menu_hovered && self.playlist_menu.as_ref().is_some_and(|m| m.2.elapsed() > Duration::from_secs(2)) {
-            self.playlist_menu = None;
+            self.close_playlist_menu();
             cx.notify();
         }
         // Re-render once when a finished download's line should disappear.
@@ -840,7 +974,7 @@ impl GpuTube {
             self.show_keys = !self.show_keys;
             cx.notify();
         }
-        let state = state.filter(|s| !s.idle && !self.loading);
+        let state = if self.playback_error.is_some() { None } else { state.filter(|s| !s.idle && !self.loading) };
         if let (Some(s), Some(v), true) = (&state, &self.current, self.casting.is_none()) {
             // Finished videos restart from the beginning next time, and show as watched.
             let finished = s.duration > 0. && s.position > s.duration - 15.;
@@ -874,6 +1008,9 @@ impl GpuTube {
         if let (true, Some(s), Some(v)) = (self.settings.autoplay, &state, &self.current) {
             if s.ended && self.ended.as_ref() != Some(&v.id) {
                 self.ended = Some(v.id.clone());
+                if self.queue_leads_next && self.neighbor(1).is_none() {
+                    self.queue_leads_next = false;
+                }
                 if let Some(next) = self.next_video() {
                     self.play(next, None, cx);
                     return;

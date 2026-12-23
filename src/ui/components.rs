@@ -25,6 +25,19 @@ pub(crate) enum Rows {
     Comments,
 }
 
+/// Short entrance fade for optional menus and confirmations; skipped when reduced motion is on.
+pub(crate) fn fade_in<E: Styled + IntoElement + 'static>(id: impl Into<ElementId>, reduce_motion: bool, el: E) -> AnyElement {
+    if reduce_motion {
+        return el.into_any_element();
+    }
+    el.with_animation(
+        id,
+        Animation::new(Duration::from_millis(170)).with_easing(gpui::ease_out_quint()),
+        |d, t| d.opacity(t),
+    )
+    .into_any_element()
+}
+
 /// Fade an element in and out, as a loading placeholder.
 pub(crate) fn pulse(id: impl Into<ElementId>, el: gpui::Div) -> AnyElement {
     el.with_animation(
@@ -44,11 +57,11 @@ pub(crate) fn skeleton(rows: Rows) -> AnyElement {
         match rows {
             Rows::Videos => div()
                 .h(px(ROW_H))
-                .px_3()
+                .px(px(ROW_PX))
                 .flex()
                 .items_center()
-                .gap_3()
-                .child(div().w(px(96.)).h(px(54.)).flex_none().rounded(px(4.)).bg(themed(HOVER)))
+                .gap(px(ROW_GAP))
+                .child(div().w(px(THUMB_W)).h(px(THUMB_H)).flex_none().rounded(px(THUMB_RADIUS)).bg(themed(HOVER)))
                 .child(div().flex_1().flex().flex_col().gap_2().child(bar(w, 12.)).child(bar(w * 0.45, 10.))),
             Rows::Comments => div().px_3().py_2().flex().flex_col().gap_2().child(bar(0.3, 10.)).child(bar(w, 12.)).child(bar(w * 0.6, 12.)),
             Rows::Groups => div()
@@ -72,7 +85,7 @@ pub(crate) fn loading_bar(id: &'static str) -> impl IntoElement {
             .top_0()
             .h_full()
             .w(relative(0.3))
-            .bg(themed(ACCENT))
+            .bg(themed(ACCENT_TEXT))
             .with_animation(id, Animation::new(Duration::from_millis(1200)).repeat(), |d, t| {
                 d.left(relative(t * 1.3 - 0.3))
             }),
@@ -97,6 +110,8 @@ pub(crate) struct Tip(SharedString, TipPlace);
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let tip = div()
+            .flex()
+            .flex_col()
             .whitespace_nowrap()
             .px_2()
             .py_1()
@@ -106,7 +121,9 @@ impl Render for Tip {
             .border_color(themed(BORDER))
             .text_xs()
             .text_color(themed(TEXT))
-            .child(self.0.clone());
+            .children(self.0.split('\n').enumerate().map(|(i, line)| {
+                div().when(i > 0, |d| d.text_color(themed(MUTED))).child(line.to_string())
+            }));
         match self.1 {
             TipPlace::Pointer => tip,
             // A zero-width anchor at the pointer, with the tooltip hanging off to its left.
@@ -159,6 +176,34 @@ pub(crate) fn icon_button(
         .rounded_md()
         .child(svg().path(icons::path(icon)).size(px(16.)).text_color(if enabled { themed(TEXT) } else { themed(BORDER) }))
         .when(enabled, |d| d.cursor_pointer().hover(|d| d.bg(themed(HOVER))))
+        .tooltip(tip(tooltip))
+}
+
+/// Icon button that turns into a filled accent toggle when `active`, with an ON_ACCENT icon.
+pub(crate) fn toggle_icon_button(
+    id: impl Into<ElementId>,
+    icon: &str,
+    tooltip: impl Into<SharedString>,
+    enabled: bool,
+    active: bool,
+) -> Stateful<gpui::Div> {
+    let color = if !enabled {
+        themed(BORDER)
+    } else if active {
+        themed(ON_ACCENT)
+    } else {
+        themed(TEXT)
+    };
+    div()
+        .id(id)
+        .mr_2()
+        .p(px(7.))
+        .rounded_md()
+        .when(active && enabled, |d| d.bg(themed(ACCENT)))
+        .child(svg().path(icons::path(icon)).size(px(16.)).text_color(color))
+        .when(enabled, |d| {
+            d.cursor_pointer().hover(move |d| if active { d.opacity(0.85) } else { d.bg(themed(HOVER)) })
+        })
         .tooltip(tip(tooltip))
 }
 

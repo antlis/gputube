@@ -13,12 +13,26 @@ impl GpuTube {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        if self.video_menu.is_none()
+            && self.picker.is_none()
+            && self.queue_prompt.is_none()
+            && self.channel_menu.is_none()
+            && self.playlist_menu.is_none()
+        {
+            self.focus_return = self.kb_focus;
+        }
         self.channel_menu = None;
+        self.playlist_menu = None;
+        self.confirm_unsub = None;
+        self.confirm_delete_playlist = None;
+        self.kb_focus = None;
         self.menu_queue = queue;
+        self.menu_history = false;
+        self.menu_playlist = None;
         // The left column's menu stays inside it; anywhere else it may cover the video.
         let left_only = !self.left_collapsed
             && !self.right_collapsed
-            && f32::from(pos.x) < self.settings.split * f32::from(window.viewport_size().width);
+            && f32::from(pos.x) < self.column_fraction() * f32::from(window.viewport_size().width);
         self.video_menu = Some((video, pos, !left_only, Instant::now()));
         self.player_menu = player;
         self.gear_menu = false;
@@ -63,6 +77,23 @@ impl GpuTube {
         cx.notify();
     }
 
+    /// Open the right-click video menu for a list row, retaining its History/playlist context.
+    pub(crate) fn open_row_video_menu(
+        &mut self,
+        video: Video,
+        queue: Arc<[Video]>,
+        pos: gpui::Point<Pixels>,
+        in_history: bool,
+        playlist: Option<Group>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_video_menu(video, Some(queue), pos, false, window, cx);
+        self.menu_history = in_history;
+        self.menu_playlist = playlist;
+        cx.notify();
+    }
+
     /// Convert a position from the embedded player to the app window.
     fn embed_position(&self, at: (f64, f64), window: &Window) -> Option<gpui::Point<Pixels>> {
         let embed = self.embed.clone()?;
@@ -75,6 +106,12 @@ impl GpuTube {
     /// pixels): the context menu. The player's window hides while it is open.
     pub(crate) fn open_player_menu(&mut self, at: (f64, f64), window: &Window, cx: &mut Context<Self>) {
         let Some(pos) = self.embed_position(at, window).filter(|_| self.current.is_some()) else { return };
+        self.open_player_context_menu_at(pos, window, cx);
+    }
+
+    /// Right click over the player's GPUI surface (thumbnail/loading/idle) opens the same context
+    /// menu as right-clicking the embedded video, so its actions work before playback starts.
+    pub(crate) fn open_player_context_menu_at(&mut self, pos: gpui::Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         let Some(video) = self.current.clone() else { return };
         self.open_video_menu(video, None, pos, true, window, cx);
         if let Some(m) = &mut self.video_menu {
@@ -103,9 +140,62 @@ impl GpuTube {
         cx.notify();
     }
 
+    /// Open the channel list's right-click menu and remember the Tab ring to restore.
+    pub(crate) fn open_channel_menu(&mut self, group: Group, pos: gpui::Point<Pixels>) {
+        if self.channel_menu.is_none()
+            && self.playlist_menu.is_none()
+            && self.video_menu.is_none()
+            && self.picker.is_none()
+            && self.queue_prompt.is_none()
+        {
+            self.focus_return = self.kb_focus;
+        }
+        self.confirm_unsub = None;
+        self.confirm_delete_playlist = None;
+        self.playlist_menu = None;
+        self.video_menu = None;
+        self.kb_focus = None;
+        self.channel_menu = Some((group, pos, Instant::now()));
+        self.menu_hovered = false;
+    }
+
+    /// Close the channel menu and return the Tab focus ring to the row that opened it.
+    pub(crate) fn close_channel_menu(&mut self) {
+        if self.channel_menu.take().is_some() || self.confirm_unsub.take().is_some() {
+            self.kb_focus = self.focus_return.take();
+        }
+    }
+
+    /// Open the playlist list's right-click menu and remember the Tab ring to restore.
+    pub(crate) fn open_playlist_menu(&mut self, group: Group, pos: gpui::Point<Pixels>) {
+        if self.playlist_menu.is_none()
+            && self.channel_menu.is_none()
+            && self.video_menu.is_none()
+            && self.picker.is_none()
+            && self.queue_prompt.is_none()
+        {
+            self.focus_return = self.kb_focus;
+        }
+        self.confirm_delete_playlist = None;
+        self.confirm_unsub = None;
+        self.channel_menu = None;
+        self.video_menu = None;
+        self.kb_focus = None;
+        self.playlist_menu = Some((group, pos, Instant::now()));
+        self.menu_hovered = false;
+    }
+
+    /// Close the playlist menu and return the Tab focus ring to the row that opened it.
+    pub(crate) fn close_playlist_menu(&mut self) {
+        if self.playlist_menu.take().is_some() {
+            self.kb_focus = self.focus_return.take();
+        }
+    }
+
     pub(crate) fn close_video_menu(&mut self, cx: &mut Context<Self>) {
         let over_player = self.video_menu.as_ref().is_some_and(|m| m.2);
         self.video_menu = None;
+        self.kb_focus = self.focus_return.take();
         self.player_menu = false;
         self.gear_menu = false;
         self.quality_menu = false;

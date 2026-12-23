@@ -504,6 +504,10 @@ pub struct Settings {
     pub subscriptions: bool,
     pub playlists: bool,
     pub history: bool,
+    /// Compact 64px video rows; off uses 84px rows with two-line titles.
+    pub compact_rows: bool,
+    /// History's Continue watching list is collapsed to its heading.
+    pub continue_collapsed: bool,
     /// Use subscriptions, playlists and history saved on this device instead of YouTube's.
     pub local_only: bool,
     /// Counts next to the Subscriptions, Playlists and History tabs.
@@ -514,7 +518,7 @@ pub struct Settings {
     pub rec_topics: String,
     pub mix_topics: bool,
     pub hide_watched_recs: bool,
-    /// Chapters tab under the player, for videos that have chapters.
+    /// In this video picker in the player controls, for videos that have chapters.
     pub chapters: bool,
     /// Description tab under the player; the description is fetched when the tab is opened.
     pub description: bool,
@@ -536,6 +540,8 @@ pub struct Settings {
     /// Draw minimize / maximize / close, for desktops (or tiling WMs) without a title bar.
     pub window_buttons: bool,
     pub light_theme: bool,
+    /// Skip optional menu, panel and toast fades; playback controls stay immediate.
+    pub reduce_motion: bool,
     pub subscribe_button: bool,
     pub save_button: bool,
     pub like_button: bool,
@@ -627,6 +633,8 @@ impl Default for Settings {
             subscriptions: true,
             playlists: true,
             history: true,
+            compact_rows: true,
+            continue_collapsed: false,
             local_only: false,
             tab_counts: true,
             scrollbars: ScrollbarMode::default(),
@@ -647,6 +655,7 @@ impl Default for Settings {
             notify_minutes: 15,
             window_buttons: !cfg!(windows),
             light_theme: true,
+            reduce_motion: false,
             subscribe_button: true,
             save_button: true,
             like_button: false,
@@ -790,6 +799,20 @@ mod tests {
         let loaded: Settings = serde_json::from_str(&saved).unwrap();
         assert_eq!(loaded.rec_topics, settings.rec_topics);
         assert!(Settings::default().recommendations);
+        assert!(!settings.reduce_motion && !Settings::default().reduce_motion);
+    }
+
+    #[test]
+    fn older_settings_files_default_newer_fields_without_resetting_the_rest() {
+        let legacy = r#"{"recommendations":false,"rec_topics":"Rust, cooking","vim":true,"scrollbars":"always"}"#;
+        let settings: Settings = serde_json::from_str(legacy).unwrap();
+        assert!(!settings.recommendations);
+        assert_eq!(settings.rec_topics, "Rust, cooking");
+        assert!(settings.vim);
+        assert_eq!(settings.scrollbars, ScrollbarMode::Always);
+        assert_eq!(settings.compact_rows, Settings::default().compact_rows);
+        assert_eq!(settings.continue_collapsed, Settings::default().continue_collapsed);
+        assert_eq!(settings.reduce_motion, Settings::default().reduce_motion);
     }
 
     #[test]

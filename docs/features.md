@@ -25,7 +25,7 @@ stay saved on this device whichever mode you choose.
 
 ## Browsing
 
-- **Scrollbars** under Settings → Show controls visibility across lists, panels, and menus.
+- **Scrollbars** under Settings → Appearance controls visibility across lists, panels, and menus.
   **On hover** (default) shows a bar while the pointer is over a scrollable area.
   **Always visible** keeps it visible whenever content overflows. **Hidden** leaves
   wheel, touchpad, and keyboard scrolling available. Drag the thumb or click the track to move.
@@ -40,7 +40,7 @@ stay saved on this device whichever mode you choose.
   a folder icon in the list marks channels that are in a group (hover for the names). Groups are
   kept only in this app (`groups.json` in the data folder), not on YouTube.
 - **Mute a channel**: hide its uploads from New uploads without unsubscribing.
-- **Hide videos by keyword**: Settings → Hide videos with words takes comma-separated words or
+- **Hide videos by keyword**: Settings → Advanced → Hide videos with words takes comma-separated words or
   phrases (`reaction, prank, #shorts`); a video whose title says one, as a word of its own
   ("art" hides "Art school", not "start"; list "reactions" too if you want both), is hidden from
   feeds, channels, recommendations, Live and search, and gets no upload notification. Your own
@@ -48,12 +48,14 @@ stay saved on this device whichever mode you choose.
 - **Upload notifications**: turn the bell on in a channel's header to get a desktop
   notification when it uploads (checked every 5–60 minutes, configurable).
 - **Playlists**: Watch later, Liked videos and your own playlists, loaded in full.
-- **History**: *Continue watching* (started but not finished, resizable with a drag bar), then
-  your YouTube history in YouTube's own order, each entry with the day you watched it
-  ("Today", "Saturday", …), then what only this app has seen. Local history rows show when
-  they were watched ("Today, 14:32", "Dec 20, 14:32"). With Shorts on, Videos and Shorts
-  have their own tabs.
-- **Local only mode**: Settings → SHOW → **Local only** uses subscriptions, playlists and history
+- **History**: *Continue watching* (started but not finished, with remaining time, a count and
+  **Hide/Show**, resizable with a drag bar), then your YouTube history in YouTube's own order,
+  each entry with the day you watched it ("Today", "Saturday", …), then what only this app has
+  seen. Local history rows show when they were watched ("Today, 14:32", "Dec 20, 14:32"). With
+  Shorts on, Videos and Shorts have their own tabs. **Remove from history** hides the row with
+  an **Undo (Ctrl+Z)** toast that restores its exact position, finished state, watched time and
+  local progress; the toast says when YouTube's own history may sync the entry back on refresh.
+- **Local only mode**: Settings → Advanced → **Local only** uses subscriptions, playlists and history
   stored on this device instead of your YouTube account's, even while you are signed in. Local
   subscriptions can be added/removed from channels and videos; local playlists can be created,
   renamed, deleted and filled from the Save menu, with a built-in **Watch later**; history and
@@ -69,9 +71,11 @@ stay saved on this device whichever mode you choose.
   history into the local stores without an account. Existing local data is kept, duplicates are
   skipped, and importing turns Local only on.
 - **Search**: a search mode with recent searches. Nothing is sent to YouTube until you press
-  Enter. Chips under the field cycle sort (relevance, upload date, views, rating), upload date,
-  length and type (videos, any, Shorts only). YouTube's own search API gets the filters as
-  InnerTube params; the yt-dlp fallback still filters length and Shorts.
+  Enter. **Filters** opens a direct-selection panel for sort (relevance, upload date, views,
+  rating), upload date, length and type (videos, any, Shorts only); the active count and
+  **Reset filters** appear beside it, and Esc closes the panel before leaving search.
+  YouTube's own search API gets the filters as InnerTube params; the yt-dlp fallback still
+  filters length and Shorts.
 - **Play a YouTube link**: paste it into search and press Enter, or press Ctrl+V anywhere
   outside a text field to play the link on the clipboard. Understands `watch?v=`, `youtu.be/`,
   `/shorts/`, `/live/` and `/embed/` links, with a start time from `t=` (`90`, `1m30s`). Channel
@@ -80,7 +84,7 @@ stay saved on this device whichever mode you choose.
 - **Cast**: a button (and **T**) sends the playing video to another device by running a command you
   set up per target in `config.toml`, for example a TV box running mpv ([see below](integrations.md#cast-targets)).
 - **Subtitles**: subtitles are off by default. A CC button next to the player's other buttons
-  (or **V**) turns them on or off and keeps that choice for later videos. Settings → Subtitles has the
+  (or **V**) turns them on or off and keeps that choice for later videos. Settings → Playback → Subtitles has the
   on/off switch, the language (or several, `en,ru`; empty uses your system language), whether
   YouTube's auto-generated and auto-translated captions count, and the size. The captions are
   downloaded with yt-dlp (and cached for two weeks), because YouTube refuses to serve them to mpv
@@ -92,9 +96,24 @@ stay saved on this device whichever mode you choose.
   videos, history. This is local and instant, with no request to YouTube.
 - **Video info**: views, upload date and subscriber count for the playing video (needs your login),
   view counts in lists that provide them, subscriber counts in the channel list. Each is a Settings toggle.
-- Watched videos are dimmed, and partly watched ones show a progress bar on the thumbnail.
+- **Video rows**: **Compact** (64 px, default) and **Comfortable** (84 px, two-line titles)
+  densities under Settings → Appearance → *Compact video rows*. Duration sits on the thumbnail with
+  partial progress; watched thumbnails dim while titles, metadata and progress stay readable.
+  The playing row shows a speaker marker and accent bar, selected rows keep their own
+  background, and Tab draws a separate focus ring. Every row has a visible **⋯ More** button,
+  reachable with Tab/Enter (or Vim hints), opening the same contextual menu as right-click:
+  queue, Watch later, playlist actions, History removal, download and copy actions. Hovering a
+  row also shows quick Add to Up next / Watch later buttons without reserving a hidden rail.
+- **Recommendations continue as you scroll**: reaching the bottom of the signed-in home feed
+  fetches YouTube's next continuation page and appends only new videos, showing a loading footer
+  like History while it runs.
 - Lists appear instantly from a local cache and refresh in the background; long lists stream
-  in as yt-dlp produces them.
+  in as yt-dlp produces them. History stays virtualized with thousands of entries (rolling
+  1,000-entry local history), and visible rows share one history lookup for progress, finished
+  state and watched time. Failed loads offer **Retry** (and **Open Settings** when the login
+  needs reconnecting); a filter with no matches offers **Clear filter**, and an empty Shorts
+  History offers **Show Videos**. Closing a menu or picker returns the Tab focus ring to the
+  control that opened it.
 
 ## Playlists done right
 
@@ -102,9 +121,9 @@ stay saved on this device whichever mode you choose.
   Enter. It lists the playlists you can add to (what YouTube's own Save menu offers) and Watch
   later, not the ones you only saved from other people; those stay in the Playlists tab. In
   Local only mode it lists your local playlists and Watch later instead.
-- **Remove from playlist**: hover a video in an open playlist and click the trash icon (in
-  Liked videos this unlikes it). It removes that one entry; if the video is in the playlist
-  several times, the first copy goes.
+- **Remove from playlist**: right-click a video in an open playlist or use its **⋯ More**
+  button, then **Remove from …** (in Liked videos this unlikes it). It removes that one entry;
+  if the video is in the playlist several times, the first copy goes.
 - **Create, rename and delete your playlists**: **+ Playlist** in the Playlists tab makes a new
   private one; right-click a playlist for **Rename** and **Delete** (asks for a second click;
   the videos themselves stay on YouTube). In Local only mode these edit local playlists and the
@@ -119,28 +138,50 @@ stay saved on this device whichever mode you choose.
   (unlisted) or a globe (public). The **Mine** and **Saved** chips show only your own playlists or
   only the ones you saved from other people.
 - **Add a whole playlist to Up next** with one button in the playlist header.
-- **Right-click any video** (Recommended, History, a channel's videos, New uploads, Up next, Watch
-  later, search results): **Copy link**, **Add to Up next** (or remove it), **Save to Watch later**,
-  and below a divider your own playlists in a scrolling list (the ones YouTube's Save menu offers),
-  ticked where the video already is; a filter field narrows the playlists, and clicking one adds
-  the video or a ticked one removes it. Logged out you get Copy link and Up next only. Escape or a
-  click elsewhere closes it.
+- **Right-click any video or use its ⋯ More button** (Recommended, History, a channel's videos,
+  New uploads, up next, Watch later, search results): **Cast** targets (when configured), **Open
+  in browser**, **Download** (or **Delete downloaded file** once saved), **Copy link** and **Copy
+  link at current time** together, **Play in separate window**, **Add to Up next** (or remove it),
+  **Save to Watch later**, and below a divider your own playlists in a scrolling list (the ones
+  YouTube's Save menu offers), ticked where the video already is; a filter field narrows the
+  playlists, and clicking one adds the video or a ticked one removes it. History rows also offer
+  **Remove from history**; open playlists offer **Remove from …**. Cast, Open in browser, Download,
+  Copy link and Copy link at current time follow their toggles under Settings → Controls (all
+  on by default). Escape or a click elsewhere closes the menu, and while it is open Tab moves the
+  focus ring through its actions.
 - **Player menus**: the hover-bar gear (also in fullscreen) opens the settings panel anchored to
   the video's bottom-right: quality, playback speed, audio track (when there are several), Audio
-  only, loop and sleep timer. Right-clicking the playing video opens a separate context menu at
-  the pointer with Loop, **Stats**, copy link at current time, casting, separate window, copy link,
-  Up next, downloaded-file and Watch later actions. On X11 the menus open over the still-playing
-  video; they stay open until an outside click or Escape (which closes the menu first, then leaves
-  fullscreen on mpv).
+  only, loop and sleep timer. Right-clicking the playing video opens the same video context menu
+  at the pointer with Loop and **Stats** first, then Cast, Open in browser, Download, Copy link,
+  Copy link at current time, Play in separate window, Up next, history and Watch later actions. On
+  X11 the menus open over the still-playing video; they stay open until an outside click or Escape
+  (which closes the menu first, then leaves fullscreen on mpv). Right-clicking the player
+  surface also opens the menu before playback starts (thumbnail, loading or idle), so Copy link
+  and the other video actions remain reachable.
 - A notice confirms every action (or says why YouTube refused it, e.g. for playlists you
-  saved from someone else, which you can't edit).
+  saved from someone else, which you can't edit). Notice toasts, including error messages,
+  carry copy and dismiss buttons: copy puts the full message on the clipboard without
+  selecting it, and dismissing closes the toast immediately.
 
 ## Player
 
 - mpv **embedded in the window**, with chapters, time display, prev/next, ±10 s, fullscreen and speed.
   Hover over the seek bar on the video for a preview when available. With hover controls
   disabled, click the seek bar below the video to jump to a position.
-- **mpv source** appears under Settings → Player.
+- **Player action row**: the channel avatar, name, subscriber count and **Subscribe** pill sit beside one
+  wrapping toolbar: Like / Dislike counts, icon-only **Save** and **Watch later**, **Refresh**, the
+  previous/next arrows, and any shown player settings, subtitles or **In this video** buttons. Views,
+  date and DeArrow source stay under the title; the elapsed/total time line and empty metadata row
+  are omitted there. Controls wrap to the left edge in a narrow pane. Hovering the channel shows its
+  name above "Show this channel's videos". The seek bar shows progress, and with hover controls on
+  the hover bar also shows elapsed and total time.
+- **Playback errors** show inside the video square with a plain-language explanation of what
+  failed and likely causes — anonymous-playback or verification blocks, repeated 403/429
+  rejections, unavailable/private/removed videos, network failures, or a stuck/stalled player —
+  plus the underlying player detail when available. **Retry** starts a fresh lookup at the saved
+  position, and **Open in browser** opens the video on YouTube. Long details scroll inside the
+  square while both actions stay pinned at the bottom.
+- **mpv source** appears under Settings → Playback.
   Direct is the default. Native SABR (experimental) uses a separate
   [helper](../tools/sabr-probe/README.md) with no WebView. It can add up to
   eight seconds of startup delay before falling back to Direct if the helper
@@ -156,8 +197,10 @@ stay saved on this device whichever mode you choose.
 - **Up next** queue (add with the `+` on any row); otherwise Next/autoplay continues through the
   list you picked the video from. When Next takes a video from Up next, a notice says so (and
   the Next button's tooltip names it).
-  Playing a whole playlist (the **Play** icon in its header, or right-click, **Play**) empties
-  Up next first, so Next follows the playlist.
+  Playing a whole playlist (the **Play** icon in its header, or right-click, **Play**) when
+  Up next is non-empty asks first: **Keep Up next and play (K)** lets the playlist play through
+  first while leaving Up next intact for afterward, **Replace Up next and play (R)** clears the
+  old queue, and **Esc** cancels without changing anything.
 - **Picture-in-picture**: move playback into a small always-on-top mpv window and keep
   browsing.
 - **Play in separate window** (right click on a video, in a list or on the player): the video
@@ -166,27 +209,30 @@ stay saved on this device whichever mode you choose.
   quality, login and SponsorBlock settings; it closes with the app.
 - **Volume**: mute button and a volume bar in the player controls, or `↑`/`↓` (`+`/`-` in Vim
   mode), also while the pointer is over the video. Remembered between runs.
-- **Chapters tab** under the player for videos that have chapters: click one to jump there; the
-  current chapter is highlighted and kept in view. The **In this video** button in the player
-  controls opens a picker with **Chapters** and **Transcript** tabs; chapter rows show the title
-  above its time. Chapter titles and times can be selected and copied with Ctrl+C.
-- **Description tab** under the player (Settings → Description turns it off): the video's
+- **In this video** in the player controls is a picker with **Chapters** and **Transcript** tabs
+  for videos that have chapters: click one to jump there; the current chapter is highlighted and
+  kept in view. Chapter rows show the title above its time. Chapter titles and times can be
+  selected and copied with Ctrl+C.
+- **Description tab** under the player (Settings → Browsing turns it off): the video's
   description, fetched when you open the tab. Timestamps in it (`12:34`, `1:02:03`) jump the
   video there, `#tags` are searched for, `@handles` and YouTube links open in the app, and other
   links in the browser; the same works in comments.
-- **Likes and dislikes** of the playing video in the line under its title ("412 likes · 23
-  dislikes"), from the [Return YouTube Dislike](https://returnyoutubedislike.com) project: YouTube
-  hides dislikes, so the number is the project's estimate. Works logged out too. The request
-  tells the project which video you watch; Settings → Likes and dislikes turns it off.
+- **Likes and dislikes** of the playing video, from the
+  [Return YouTube Dislike](https://returnyoutubedislike.com) project: YouTube hides dislikes, so
+  the number is the project's estimate. When the Like and Dislike buttons are on they form one
+  YouTube-style segmented pill with the counts beside each icon (hidden while loading or when
+  zero); without those buttons the counts stay in the line under the title ("412 likes · 23
+  dislikes"). Works logged out too. The request tells the project which video you watch;
+  Settings → Browsing turns it off.
 - **Better titles and thumbnails (DeArrow)**, off by default: titles and thumbnails the
   community wrote to replace clickbait ones, from the [DeArrow](https://dearrow.ajay.app) project
-  (by the SponsorBlock authors). Settings → DeArrow turns titles and thumbnails on separately. A
+  (by the SponsorBlock authors). Settings → Advanced → DeArrow turns titles and thumbnails on separately. A
   replaced title shows YouTube's own when you hover it in a list, and under it on the player.
   Only what is on screen is asked for, by the first 4 hex digits of the SHA-256 of the video id
   (as the browser extension does), so DeArrow doesn't learn which video; without a submission,
   or when DeArrow can't be reached, YouTube's title and thumbnail stay.
 - **Subtitles**: the CC button or **V** toggles subtitles on or off and remembers the choice
-  for later videos; subtitles start off. Settings → Subtitles sets the language(s), automatic
+  for later videos; subtitles start off. Settings → Playback → Subtitles sets the language(s), automatic
   captions and size; the Transcript tab follows the same language setting.
 - **Sleep timer**: the hover-bar gear → Sleep timer: Off, End of this video, or 15 to 90 minutes.
   When the time is up the video pauses (the receiver too while casting); "End of this video"
@@ -194,7 +240,7 @@ stay saved on this device whichever mode you choose.
   for ("Sleep in 23 min"); the same menu turns it off.
 - **Quality picker**: the hover-bar gear → Quality shows the playing quality and a
   list (Auto, 2160p … 144p, Audio only); a pick reloads the video at once from where it was, for
-  this video only (the next one plays at Settings → Max quality again). A height is a maximum:
+  this video only (the next one plays at Settings → Playback → Max quality again). A height is a maximum:
   a video without it plays the best below. Not for downloaded files or while casting.
 - **Transcript tab** in the In this video menu: the video's captions grouped into wrapped,
   multiline paragraphs like YouTube's, with a time badge; the paragraph being said is
@@ -203,14 +249,30 @@ stay saved on this device whichever mode you choose.
   Enter to jump there. A **Sync to video time** button scrolls back to the paragraph being
   said. Captions are fetched when the video starts (translated and original auto tracks at
   once), so the tab usually opens instantly. It uses the same captions as the subtitles
-  (Settings → Subtitles: languages, auto-generated captions) and the same cache. Settings →
-  Transcript hides it.
+  (Settings → Playback → Subtitles: languages, auto-generated captions) and the same cache. Settings →
+  Browsing hides it.
 - **Downloads tab**: videos saved with the Download button, newest first, with a filter. They
   play from the file, so also offline (and logged out). Right-click → "Delete downloaded file"
   deletes it; a file deleted or moved outside the app drops off the list. The tab shows once
-  something is downloaded (Settings → Downloads tab hides it).
-- **Comments tab** under the player, off by default (Settings → Comments): the top 40 comments are
+  something is downloaded (Settings → Downloads hides it).
+- **Comments tab** under the player, off by default (Settings → Browsing): the top 40 comments are
   fetched only when you open the tab, and "Load more comments" at the bottom gets 40 more.
+- **Responsive layout**: header tabs that don't fit move behind a `⋯` **More** chooser while
+  the active tab stays visible; narrow headers shorten counts and hide secondary icons. The
+  selected row, tabs and lower-pane controls wrap instead of clipping. Collapsing the left or
+  right column leaves a 24 px restore rail with a chevron (`B` / `⇧B` also restores it).
+- **Cinematic viewing mode**: press `z` or the film button in the header to narrow the left
+  column to 28%, give the player the right column and fold the queue into an **Expand queue**
+  strip at the bottom; `E` expands or collapses that queue while in Cinematic. **Restore layout**
+  (or `z` again) returns the previous split, tab, focus ring and list scroll position. It never
+  writes the Cinematic sizes to settings or interrupts playback.
+- **Player actions**: the channel details and **Subscribe** pill sit on the left of one wrapping
+  action toolbar, with the Like / Dislike count pill, icon-only **Save** and **Watch later**,
+  refresh, history previous/next and other enabled tools (player settings, subtitles, chapters)
+  on the same level. The elapsed/total time readout under the title is gone; the seek bar and
+  hover controls show position. Cast, Download, Open in browser, Copy link and Copy link at
+  current time live in the video's right-click menu instead. Controls wrap as units in a narrow
+  player column, and the title scales up in Cinematic.
 - **Resizable player**: drag the divider between the video and the lower pane anywhere, up to
   the top; `E` gives the lower pane the whole right column and back; `⇧E` does the same for the player. The left column collapses too
   (`B`, or drag its divider to the edge), and so does the right one (`⇧B`, or drag the divider
@@ -221,7 +283,7 @@ stay saved on this device whichever mode you choose.
   fullscreen on the right. The gear opens the settings panel (quality, speed, audio track, audio
   only, loop, sleep timer); right-clicking the video opens the context menu instead. The CC button under the player then
   only shows where the bar can't be used (hover controls off, picture-in-picture, casting);
-  both follow Settings → Player buttons → Subtitles. A player-settings button under the video
+  both follow Settings → Controls → Subtitles. A player-settings button under the video
   opens the gear menu where the hover bar can't be used (hover controls off, audio only,
   picture-in-picture, casting). The gear menu also works in fullscreen. Seeking or buffering shows a spinner over
   the video. It hides itself after a moment. With it on, the
@@ -234,32 +296,43 @@ stay saved on this device whichever mode you choose.
   controls and hotkeys*) if you want mpv's `osc`, wheel volume, `s` for screenshots and so on.
 - Click the video to pause, double-click for fullscreen. The app's own shortcuts work with the
   pointer over the video too, since mpv's key bindings are off by default.
-- **Watch later tab** under the player (off by default, Settings → Watch later tab): your Watch
-  later list, loaded when you open the tab, with a remove button on each row.
+- **Watch later tab** under the player (off by default, Settings → Browsing): your Watch
+  later list, loaded when you open the tab; **Remove from history / playlist** and **Watch
+  later** actions stay in each row's **⋯ More** menu.
 
 ## Account actions
 
-Subscribe/unsubscribe, save to playlist, Watch later (one click, `W`; also on every video row), like, dislike, copy link (also at the current time), open in browser and download, all as
-icon buttons with tooltips. Each one can be hidden in Settings (like and dislike are hidden by
-default). In Local only mode, subscribe, save and Watch later work on local data (also without a
+The player row beside the title shows the avatar, channel name and subscriber count, with the
+**Subscribe** pill spaced beside them (inverted fill like YouTube; "Subscribed" with a quiet
+outline after subscribing). Subscribe/unsubscribe, save to playlist, Watch later (one click,
+`W`; also on every video row), like, dislike, copy link (also at the current time), open in
+browser and download remain configurable controls with tooltips. Each one can be hidden in Settings (like
+and dislike are hidden by default; vote counts move onto the segmented Like/Dislike pill when
+those buttons are shown). In Local only mode, subscribe, save and Watch later work on local data (also without a
 login); like and dislike stay YouTube-only.
 
 ## Settings
 
-Everything is a toggle or a field on the Settings page, which has its own search box:
+The Settings page is split into subpages with a search box that still searches every page and
+shows matching settings directly. **Reduce motion** (Appearance) skips the short 170 ms fades on
+optional menus, panels, confirmations and toasts; seeking, dragging, selection and playback stay
+immediate either way. Affected pages note whether changes apply right away or restart playback in place:
+app settings apply without an app restart, while changing the mpv source or player options
+restarts the current video in place. The footer repeats that no app restart is needed.
 
-| Group | Options |
+| Page | Options |
 | --- | --- |
-| Account | **Sign in with Google** (TV device-code sign-in; add or switch saved accounts), or **Use browser cookies instead** and import a `cookies.txt` (see [Login](login.md)) |
-| Tabs & lists | Subscriptions, Playlists, History, Downloads, Description, Chapters, Transcript, Comments and Watch later tabs (the last two off by default), **Shorts** (everywhere), **Local only** (keep subscriptions, playlists and history on this device) |
+| General | Subscriptions, Playlists, History, **Tab counters**, **Shorts** |
+| Appearance | **Scrollbars** (Hidden, On hover, Always visible), **Compact video rows** (off gives 84 px Comfortable rows), **Window buttons** (Linux), **Light theme**, **Reduce motion** |
+| Playback | Max quality (480p–4K), autoplay, **audio only**, prefer hardware-friendly codecs (skip AV1), hardware decoding, Load videos ahead, hover controls on the video, mpv's own controls and hotkeys, **Skip sponsored segments** and its categories, **mpv source**, extra mpv options, default speed, subtitles (on/off, languages, auto-generated captions, size) |
+| Controls | Back / forward, Subscribe, Save to playlist, Watch later, Like, Dislike, Volume, Subtitles (under-player button), plus Cast, Share, Share at current time, Open in browser and Download as entries in the video's right-click menu, and the Cast command |
+| Browsing | Chapters, Description, Transcript, Comments and Watch later tabs, and **Views**, **upload date**, **likes and dislikes** (playing video), **subscriber counts** (channels) |
 | Recommendations | Source, comma-separated topics, **Mix topics evenly**, **Hide watched videos** |
-| Buttons | Back / forward, Subscribe, Save to playlist, Watch later, Like, Dislike, Volume, Subtitles, Cast, Share, Share at current time, Open in browser, Download |
-| Subtitles | On/off, language(s), auto-generated captions, size |
-| Player | Max quality (480p–4K), autoplay, **audio only**, prefer hardware-friendly codecs (skip AV1), hardware decoding, hover controls on the video, mpv's own controls and hotkeys, speed |
-| SponsorBlock | **Skip sponsored segments**, choosing which: sponsor, self-promotion, like/subscribe reminders, intro, credits, preview, filler, non-music |
-| Video info | **Views**, **upload date**, **likes and dislikes** (playing video), **subscriber counts** (channels) |
-| Network | **Connection**: Direct, **Bypass slowdown** (three methods) or **Proxy** (Tor and ByeDPI presets, or any address), **Test connection** (see [below](network.md)) |
-| Other | Extra mpv options, download folder, words to hide videos by, upload notifications and their interval, Vim mode, window buttons (Linux), **light theme** |
+| Downloads | **Downloads tab** and download folder |
+| Notifications | Upload notifications and their check interval |
+| Shortcuts | Vim mode and the full keyboard shortcut list |
+| Account | **Sign in with Google** (TV device-code sign-in; add or switch saved accounts), **Use browser cookies instead**, import a `cookies.txt` (see [Login](login.md)), and **Import data** |
+| Advanced | **Local only**, words to hide videos by, **Better titles / thumbnails (DeArrow)**, and **Network** (**Connection**: Direct, **Bypass slowdown** (three methods) or **Proxy** (Tor and ByeDPI presets, or any address), **Test connection**; see [network.md](network.md)) |
 
 At the very bottom of the page, a **GitHub** button opens the project's page and the installed version is shown next to it. Labels, descriptions, status lines and shortcuts on the Settings page (and the welcome/login screens) can be selected with the mouse and copied with Ctrl+C.
 
@@ -286,11 +359,12 @@ remembered.
 | ⇧C | Copy the link at the current time (`y t` in Vim mode) |
 | O | Open the video in your browser (`o` in Vim mode) |
 | W | Add the video to Watch later (`w` in Vim mode) |
-| E | Lower pane (Recommended, Description, Chapters, Watch later, Comments, Up next) full height, and back (`e` in Vim mode) |
+| E | Lower pane (Recommended, Description, Watch later, Comments, Up next) full height, and back (`e` in Vim mode) |
 | ⇧E | Player full height (hide the lower pane), and back |
+| z | Cinematic viewing mode: fold the queue, widen the player and back to the previous layout |
 | Tab / ⇧Tab | Move a focus ring through every clickable thing (tabs, rows, buttons, switches); Enter or Space presses it, Esc clears it |
 | 1 – 4 | Switch tab: Subscriptions, Playlists, History, Settings (with the Downloads tab: 1 – 5, and the lower pane's tabs start at 6) |
-| 5 – 9 | Switch lower pane tab: Recommended, Description, Chapters, Watch later, Comments, Up next (as shown; the first five) |
+| 5 – 9 | Switch lower pane tab: Recommended, Description, Watch later, Comments, Up next (as shown) |
 | [ / ] | Previous / next tab: through 1–4, then 5–9, wrapping around |
 | B | Hide or show the left column (`b` in Vim mode) |
 | ⇧B | Hide or show the right column |

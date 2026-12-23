@@ -9,17 +9,19 @@ pub(crate) const TOGGLES: &[Toggle] = &[
     ("History", "What you watched, on YouTube or this device", |s| &mut s.history),
     ("Local only", "Keep subscriptions, playlists and history on this device; don't sync or write them to YouTube", |s| &mut s.local_only),
     ("Tab counters", "Counts next to the Subscriptions, Playlists and History tabs", |s| &mut s.tab_counts),
-    ("Chapters", "In this video button in the player controls (with a Transcript tab) and chapters tab for videos that have chapters", |s| &mut s.chapters),
+    ("Chapters", "In this video button in the player controls (Chapters and Transcript tabs) for videos that have chapters", |s| &mut s.chapters),
     ("Description", "Description tab under the player, loaded when you open it", |s| &mut s.description),
     ("Transcript", "Transcript tab in the In this video menu: the captions as text, searchable; click a line to jump there", |s| &mut s.transcript),
     ("Comments", "Comments tab under the player, loaded when you open it", |s| &mut s.comments),
     ("Downloads tab", "Videos you downloaded, played from the file (also offline); shows once there is one", |s| &mut s.downloads_tab),
     ("Watch later tab", "Your Watch later list under the player (needs your login or Local only), loaded when you open it", |s| &mut s.watch_later_tab),
+    ("Compact video rows", "64px video rows; turn off for taller 84px rows with two-line titles", |s| &mut s.compact_rows),
     ("Shorts", "Shorts tab on channels, and Shorts in feeds and search", |s| &mut s.shorts),
     ("Vim mode", "j/k move, Enter opens, h goes back, ⇧F shows click hints; ? lists all keys", |s| &mut s.vim),
     #[cfg(not(windows))]
     ("Window buttons", "Minimize, maximize and close, top right", |s| &mut s.window_buttons),
     ("Light theme", "Light colors instead of dark", |s| &mut s.light_theme),
+    ("Reduce motion", "Skip optional menu, panel and toast fades; selection, seeking and playback stay immediate", |s| &mut s.reduce_motion),
 ];
 
 pub(crate) const PLAYER_TOGGLES: [Toggle; 8] = [
@@ -109,17 +111,17 @@ pub(crate) const BUTTON_TOGGLES: [Toggle; 13] = [
     ("Dislike", "Dislike the video, or remove your dislike", |s| &mut s.dislike_button),
     ("Volume", "Mute button and volume bar on the player controls", |s| &mut s.volume_control),
     ("Subtitles", "CC button: subtitles on / off for the video (V); on the hover bar over the video, or under the player without it (hover controls off, picture-in-picture, casting); language and size are under Subtitles", |s| &mut s.subtitles_button),
-    ("Cast", "Send the video to another device (T); the button shows once a Cast command (Settings) or a [cast] target (config.toml) exists", |s| &mut s.cast_button),
-    ("Share", "Copy the video's link", |s| &mut s.share_button),
-    ("Share at current time", "Copy the video's link so it opens at the current time", |s| &mut s.share_time_button),
-    ("Open in browser", "Open the video's page in your default browser", |s| &mut s.browser_button),
-    ("Download", "Save the video to your Downloads folder", |s| &mut s.download_button),
+    ("Cast", "Show Cast targets in the video's right-click menu (T casts to the first); appears once a Cast command (Settings) or a [cast] target (config.toml) exists", |s| &mut s.cast_button),
+    ("Share", "Show Copy link in the video's right-click menu", |s| &mut s.share_button),
+    ("Share at current time", "Show Copy link at current time in the video's right-click menu", |s| &mut s.share_time_button),
+    ("Open in browser", "Show Open in browser in the video's right-click menu", |s| &mut s.browser_button),
+    ("Download", "Show Download in the video's right-click menu", |s| &mut s.download_button),
 ];
 
 pub(crate) const INFO_TOGGLES: [Toggle; 4] = [
     ("Views", "View counts on videos (the playing video needs your login)", |s| &mut s.show_views),
     ("Upload date", "When the playing video was posted (needs your login)", |s| &mut s.show_date),
-    ("Likes and dislikes", "Counts for the playing video from the Return YouTube Dislike project (dislikes are its estimate; it learns which video you watch)", |s| &mut s.show_votes),
+    ("Likes and dislikes", "Counts beside the Like and Dislike buttons when shown, otherwise in the video info line, from the Return YouTube Dislike project (dislikes are its estimate; it learns which video you watch)", |s| &mut s.show_votes),
     ("Subscribers", "Subscriber counts of channels", |s| &mut s.show_subs),
 ];
 

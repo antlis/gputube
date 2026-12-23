@@ -180,6 +180,12 @@ pub struct HistoryPage {
     pub next: Option<String>,
 }
 
+/// One page of a YouTube browse list and the continuation for the next scroll.
+pub struct BrowsePage {
+    pub videos: Vec<Video>,
+    pub next: Option<String>,
+}
+
 /// The signed-in account as far as YouTube's guide endpoint shows it: handle like
 /// "@username", and the avatar the guide draws next to it.
 #[derive(Clone, Debug, Default)]
@@ -486,6 +492,34 @@ impl Account {
     pub fn browse_videos(&self, browse_id: &str, limit: usize, on: &mut dyn FnMut(Video)) -> Result<usize, String> {
         let first = self.account_post("browse", json!({ "browseId": browse_id }))?;
         self.paged(self.tv, "browse", first, limit, collect_videos, |v| &v.id, on)
+    }
+
+    /// One browse/list page (first request or a continuation token), with the token for the
+    /// next page. At most one page beyond `limit` is delivered so a caller can append without
+    /// counting the same page twice. Bounded if YouTube keeps returning empty continuations.
+    pub fn browse_page(&self, browse_id: Option<&str>, continuation: Option<&str>, limit: usize) -> Result<BrowsePage, String> {
+        let mut body = match (browse_id, continuation) {
+            (Some(id), None) => json!({ "browseId": id }),
+            (None, Some(token)) => json!({ "continuation": token }),
+            _ => return Err("missing browse page".into()),
+        };
+        let mut resp = self.account_post("browse", body.clone())?;
+        let mut videos = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut tokens = std::collections::HashSet::new();
+        if let Some(token) = continuation {
+            tokens.insert(token.to_string());
+        }
+        for _ in 0..50 {
+            collect_browse_page(&resp, &mut seen, &mut videos);
+            let next = continuation_token(&resp).filter(|token| !token.is_empty() && tokens.insert(token.clone()));
+            if videos.len() >= limit || next.is_none() {
+                return Ok(BrowsePage { videos, next });
+            }
+            body = json!({ "continuation": next.expect("checked above") });
+            resp = self.account_post("browse", body.clone())?;
+        }
+        Ok(BrowsePage { videos, next: None })
     }
 
     /// Search results, page by page, until `limit`. `params` is the base64 protobuf of the UI's filters.
@@ -1069,6 +1103,15 @@ fn collect_videos(page: &Value) -> Vec<Video> {
     out
 }
 
+/// Append a browse page's videos in order, dropping ids already delivered by an earlier page.
+fn collect_browse_page(page: &Value, seen: &mut std::collections::HashSet<String>, out: &mut Vec<Video>) {
+    for video in collect_videos(page) {
+        if seen.insert(video.id.clone()) {
+            out.push(video);
+        }
+    }
+}
+
 /// A `videoRenderer`-like node; None without an id and a title (or for an unplayable playlist
 /// entry, "[Deleted video]").
 fn renderer_video(v: &Value) -> Option<Video> {
@@ -1185,6 +1228,8 @@ fn tile_video(t: &Value, day: &str) -> Option<Video> {
             }
         });
     }
+    // TV history lists Shorts as ordinary video tiles whose click opens the Shorts player.
+    let short = t["onSelectCommand"].get("reelWatchEndpoint").is_some();
     let mut live = false;
     let mut duration = None;
     walk(t, &mut |key, v| {
@@ -1214,7 +1259,7 @@ fn tile_video(t: &Value, day: &str) -> Option<Video> {
         channel,
         channel_url: channel_id.map(|c| format!("https://www.youtube.com/channel/{c}")),
         duration,
-        short: false,
+        short,
         views: views.and_then(|v| parse_views(v)),
         watched: Some(day.to_string()).filter(|d| !d.is_empty()),
         live,
@@ -1711,6 +1756,23 @@ mod tests {
     }
 
     #[test]
+    fn browse_pages_append_new_videos_only() {
+        let page = json!({
+            "contents": [
+                {"videoRenderer": {"videoId": "aaaaaaaaaaa", "title": {"runs": [{"text": "One"}]}}},
+                {"videoRenderer": {"videoId": "aaaaaaaaaaa", "title": {"runs": [{"text": "One again"}]}}},
+                {"videoRenderer": {"videoId": "bbbbbbbbbbb", "title": {"runs": [{"text": "Two"}]}}},
+            ]
+        });
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        collect_browse_page(&page, &mut seen, &mut out);
+        collect_browse_page(&page, &mut seen, &mut out);
+        assert_eq!(out.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["aaaaaaaaaaa", "bbbbbbbbbbb"]);
+        assert_eq!(out[0].title, "One");
+    }
+
+    #[test]
     fn tv_history_follows_grid_continuations() {
         let grid = |start, next: &str| json!({
             "items": history_fixture(start, 15, "")["items"],
@@ -1754,6 +1816,26 @@ mod tests {
         let end = read_history_pages(history_fixture(0, 15, "a"), 150, |_| Ok(history_fixture(0, 15, "a"))).unwrap();
         assert_eq!(end.videos.len(), 15);
         assert!(end.next.is_none());
+    }
+
+    #[test]
+    fn tv_history_reel_tiles_are_shorts() {
+        let tile = json!({
+            "contentType": "TILE_CONTENT_TYPE_VIDEO",
+            "contentId": "dQw4w9WgXcQ",
+            "onSelectCommand": { "reelWatchEndpoint": { "videoId": "dQw4w9WgXcQ" } },
+            "metadata": { "tileMetadataRenderer": {
+                "title": { "simpleText": "Short" },
+                "lines": [{ "lineRenderer": { "items": [{ "lineItemRenderer": {
+                    "text": { "simpleText": "1K views" }
+                }}]}}]
+            } }
+        });
+        let mut day = String::new();
+        let mut out = Vec::new();
+        collect_history(&json!({ "tileRenderer": tile }), &mut day, &mut out);
+        assert_eq!(out.len(), 1);
+        assert!(out[0].short);
     }
 
     #[test]

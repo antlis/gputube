@@ -12,7 +12,10 @@ impl GpuTube {
             self.fetch(cx, "description", |s| &mut s.description, None, move |cfg, on| yt::description(cfg, &id, on));
         }
         let text = match &self.description {
-            Load::Failed(e) => return self.failed(e),
+            Load::Failed(e) => {
+                let e = e.clone();
+                return self.failed_with(&e, cx, Self::retry_description);
+            }
             Load::Ready(v) => v.first().cloned().unwrap_or_default(),
             _ => return skeleton(Rows::Comments),
         };
@@ -139,12 +142,19 @@ impl GpuTube {
             })
             .ok();
         });
-        let body = match &self.transcript {
-            Load::Failed(e) => self.failed(e),
-            Load::Ready(v) if v.is_empty() => self.status("No captions in your subtitle languages (Settings → Subtitles)."),
-            Load::Ready(_) if lines.is_empty() => self.status("Not said in this video."),
-            Load::Ready(_) => self.transcript_list(lines, &q, current, cx),
-            _ => skeleton(Rows::Comments),
+        let transcript_failed = match &self.transcript {
+            Load::Failed(e) => Some(e.clone()),
+            _ => None,
+        };
+        let body = if let Some(e) = transcript_failed {
+            self.failed_with(&e, cx, Self::retry_transcript)
+        } else {
+            match &self.transcript {
+                Load::Ready(v) if v.is_empty() => self.status("No captions in your subtitle languages (Settings → Subtitles)."),
+                Load::Ready(_) if lines.is_empty() => self.status("Not said in this video."),
+                Load::Ready(_) => self.transcript_list(lines, &q, current, cx),
+                _ => skeleton(Rows::Comments),
+            }
         };
         let visible = current.is_some_and(|ix| {
             self.transcript_list_state.bounds_for_item(ix).is_some_and(|b| {
@@ -248,13 +258,13 @@ impl GpuTube {
                                 cx,
                             )),
                     )
-                    .on_click_hinted(&this.hint_reg(), cx, move |this, _, _, cx| {
+                    .on_click_hinted(&this.hint_reg(), cx, move |this, _, window, cx| {
                         // Pressed to drag-select rather than to seek (the selection is
                         // still up: the root's press handler runs after this one).
                         if this.text_sel.as_ref().is_some_and(|sel| !sel.range().is_empty()) {
                             return;
                         }
-                        this.close_picker(cx);
+                        this.close_picker(window, cx);
                         this.seek_link(start, cx)
                     })
                     .into_any_element()
@@ -273,6 +283,13 @@ impl GpuTube {
             // Not the previous video's comments while these load.
             self.comments = Load::Idle;
             self.fetch_comments(cx);
+        }
+        let comments_failed = match &self.comments {
+            Load::Failed(e) => Some(e.clone()),
+            _ => None,
+        };
+        if let Some(e) = comments_failed {
+            return self.failed_with(&e, cx, Self::retry_comments);
         }
         if let Some(p) = self.placeholder(&self.comments, "No comments.", Rows::Comments) {
             return p;
@@ -344,9 +361,9 @@ impl GpuTube {
             .into_any_element()
     }
 
-    /// Clickable chapters; the current one is highlighted and scrolled into view when it changes.
-    pub(crate) fn render_chapters(&mut self, chapters: Arc<[(f64, String)]>, picker: bool, cx: &mut Context<Self>) -> AnyElement {
-        let filter = if picker { self.picker_filter.trim() } else { "" };
+    /// Clickable chapters in the In this video picker; the current one is highlighted and scrolled into view when it changes.
+    pub(crate) fn render_chapters(&mut self, chapters: Arc<[(f64, String)]>, cx: &mut Context<Self>) -> AnyElement {
+        let filter = self.picker_filter.trim();
         let matches = chapter_matches(&chapters, filter);
         if matches.is_empty() {
             return self.status(if chapters.is_empty() { "No chapters." } else { "No matching chapters." });
@@ -429,12 +446,12 @@ impl GpuTube {
                                     ),
                             )
                             .tooltip(tip(title))
-                            .on_click_hinted(&this.hint_reg(), cx, move |this, _, _, cx| {
+                            .on_click_hinted(&this.hint_reg(), cx, move |this, _, window, cx| {
                                 // A drag over the text was selecting, not a seek.
                                 if this.text_sel.as_ref().is_some_and(|sel| !sel.range().is_empty()) {
                                     return;
                                 }
-                                if picker { this.pick_chapter(start, cx); } else { this.seek_to(start, cx); }
+                                this.pick_chapter(start, window, cx);
                             })
                     })
                     .collect()

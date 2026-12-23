@@ -148,14 +148,6 @@ impl Sort {
             Self::Rating => 3,
         }
     }
-    pub(crate) fn next(self) -> Self {
-        match self {
-            Self::Relevance => Self::UploadDate,
-            Self::UploadDate => Self::ViewCount,
-            Self::ViewCount => Self::Rating,
-            Self::Rating => Self::Relevance,
-        }
-    }
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Relevance => "Relevance",
@@ -175,16 +167,6 @@ impl Uploaded {
             Self::Week => 3,
             Self::Month => 4,
             Self::Year => 5,
-        }
-    }
-    pub(crate) fn next(self) -> Self {
-        match self {
-            Self::Any => Self::Hour,
-            Self::Hour => Self::Today,
-            Self::Today => Self::Week,
-            Self::Week => Self::Month,
-            Self::Month => Self::Year,
-            Self::Year => Self::Any,
         }
     }
     pub(crate) fn label(self) -> &'static str {
@@ -208,14 +190,6 @@ impl VideoLength {
             Self::FourTo20Min => 3,
         }
     }
-    pub(crate) fn next(self) -> Self {
-        match self {
-            Self::Any => Self::Under4Min,
-            Self::Under4Min => Self::FourTo20Min,
-            Self::FourTo20Min => Self::Over20Min,
-            Self::Over20Min => Self::Any,
-        }
-    }
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Any => "Any length",
@@ -232,13 +206,6 @@ impl Content {
             Self::Videos => Some(1),
             Self::Any => None,
             Self::Shorts => Some(9),
-        }
-    }
-    pub(crate) fn next(self) -> Self {
-        match self {
-            Self::Videos => Self::Any,
-            Self::Any => Self::Shorts,
-            Self::Shorts => Self::Videos,
         }
     }
     pub(crate) fn label(self) -> &'static str {
@@ -325,10 +292,21 @@ struct Entry {
 /// No browser cookies here: signed-in YouTube player APIs return no formats, even for public videos.
 /// PYCRYPTODOME_DISABLE_GMP: pycryptodome otherwise hunts for libgmp via ctypes' find_library,
 /// which on NixOS shells out to the C compiler and adds ~1.7s to every yt-dlp start.
-fn stream(_cfg: &Config, targets: &[String], limit: usize, mut on: impl FnMut(Entry)) -> Result<(), String> {
-    let mut child = crate::backend::prefetch::ytdlp()
-        .env("PYCRYPTODOME_DISABLE_GMP", "1")
-        .args(["--no-update", "--flat-playlist", "-j", "--no-warnings"])
+fn stream(cfg: &Config, targets: &[String], limit: usize, on: impl FnMut(Entry)) -> Result<(), String> {
+    stream_with(cfg, targets, limit, true, false, on)
+}
+
+fn stream_with(_cfg: &Config, targets: &[String], limit: usize, flat: bool, no_playlist: bool, mut on: impl FnMut(Entry)) -> Result<(), String> {
+    let mut cmd = crate::backend::prefetch::ytdlp();
+    cmd.env("PYCRYPTODOME_DISABLE_GMP", "1")
+        .args(["--no-update", "-j", "--no-warnings"]);
+    if flat {
+        cmd.arg("--flat-playlist");
+    }
+    if no_playlist {
+        cmd.arg("--no-playlist");
+    }
+    let mut child = cmd
         .args(["--playlist-end", &limit.to_string()])
         .args(targets)
         .stdin(Stdio::null())
@@ -445,7 +423,9 @@ pub fn short_error(stderr: &str) -> String {
 pub(super) fn resolved_video(id: &str, json: &[u8]) -> Option<Video> {
     let entry: Entry = serde_json::from_slice(json).ok()?;
     if entry.id.as_deref() != Some(id) || entry.live_status.as_deref() != Some("not_live")
-        || entry.is_live == Some(true) || entry.title.as_deref().is_none_or(str::is_empty) {
+        || entry.is_live == Some(true)
+        || entry.title.as_deref().is_none_or(|t| t.is_empty() || t == id)
+    {
         return None;
     }
     to_video(entry)
@@ -748,8 +728,41 @@ pub fn history_more(cfg: &Config, account: Option<Arc<Account>>, token: &str, li
     Ok(page.next)
 }
 
-pub fn recommendations(cfg: &Config, on: &mut dyn FnMut(Video)) -> Result<(), String> {
-    list(cfg, ":ytrec", 60, on)
+/// The signed-in home feed's first page, with its continuation token for later scrolls. Falls
+/// back to yt-dlp's `:ytrec` (which has no continuation) if InnerTube has nothing usable.
+pub fn recommendations_first(cfg: &Config, limit: usize, on: &mut dyn FnMut(Video)) -> Result<Option<String>, String> {
+    let start = std::time::Instant::now();
+    let result = crate::backend::account::with_shared(cfg, |a| a.browse_page(Some("FEwhat_to_watch"), None, limit));
+    match result {
+        Ok(page) if !page.videos.is_empty() => {
+            let count = page.videos.len();
+            for video in page.videos {
+                on(video);
+            }
+            timing(&format!("innertube recommendations ({count})"), start);
+            Ok(page.next)
+        }
+        Err(e) if e == crate::backend::account::SIGNED_OUT => Err(e),
+        other => {
+            if let Err(e) = other {
+                timing(&format!("innertube recommendations failed ({e})"), start);
+            }
+            videos(cfg, ":ytrec", limit, on).map(|_| None)
+        }
+    }
+}
+
+/// One later page of the signed-in home feed from the token `recommendations_first` or an
+/// earlier call returned.
+pub fn recommendations_more(cfg: &Config, token: &str, limit: usize, on: &mut dyn FnMut(Video)) -> Result<Option<String>, String> {
+    let start = std::time::Instant::now();
+    let page = crate::backend::account::with_shared(cfg, |a| a.browse_page(None, Some(token), limit))?;
+    let count = page.videos.len();
+    for video in page.videos {
+        on(video);
+    }
+    timing(&format!("innertube recommendations more ({count})"), start);
+    Ok(page.next)
 }
 
 /// Fallback "recommendations" without login: latest uploads of the given channel.
@@ -1255,12 +1268,13 @@ pub fn votes(id: &str) -> Result<(u64, u64), String> {
 /// One video's details by id, for a pasted link.
 pub fn video(_cfg: &Config, id: &str) -> Result<Video, String> {
     let mut found = None;
-    stream(_cfg, &[format!("https://www.youtube.com/watch?v={id}")], 1, |e| {
-        if found.is_none() {
+    // Full extraction (not --flat-playlist): a pasted link must show its real title, not the id.
+    stream_with(_cfg, &[format!("https://www.youtube.com/watch?v={id}")], 1, false, true, |e| {
+        if found.is_none() && e.title.as_deref().is_some_and(|t| !t.is_empty() && t != id) {
             found = to_video(e);
         }
     })?;
-    found.ok_or_else(|| "video not found".to_string())
+    found.ok_or_else(|| "video not found or its title is unavailable".to_string())
 }
 
 /// YouTube's search suggestions for `query` (the words its search box offers as you type).
@@ -1459,6 +1473,13 @@ mod tests {
         assert_eq!(video.views, Some(123));
         assert_eq!(video.duration, Some(12.5));
         assert!(resolved_video("anotherlink", answer.to_string().as_bytes()).is_none());
+        answer["title"] = id.into();
+        assert!(parse(&answer).is_none());
+        answer["title"] = serde_json::Value::Null;
+        assert!(parse(&answer).is_none());
+        answer.as_object_mut().unwrap().remove("title");
+        assert!(parse(&answer).is_none());
+        answer["title"] = "Sample".into();
         answer["is_live"] = true.into();
         assert!(parse(&answer).is_none());
     }

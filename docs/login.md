@@ -16,7 +16,7 @@ tab when logged out):
   account (FreeTube `.db`, YouTube Takeout `.csv`/`.json`/OPML, or NewPipe JSON).
 
 Subscriptions, playlists, history, recommendations and the account buttons need your YouTube
-login, unless **Local only** is turned on in Settings → SHOW for subscriptions, playlists and
+login, unless **Local only** is turned on in Settings → Advanced for subscriptions, playlists and
 history. The primary way is **Sign in with Google**, on the welcome screen or in Settings → Account:
 
 1. Press **Sign in with Google**. The app shows a short code and opens
@@ -32,7 +32,7 @@ history, recommendations and account actions (like, subscribe, save to playlist,
 playlists). Playback still uses anonymous public streams through yt-dlp/mpv (yt-dlp has no OAuth
 support): age-restricted and private videos are not unlocked by it, and YouTube watch-history
 reporting from the player is not yet wired to the TV token. A `config.toml` login below still wins
-over the app's login. Local history stays on this device; **Local only** (Settings → SHOW) makes
+over the app's login. Local history stays on this device; **Local only** (Settings → Advanced) makes
 subscriptions, playlists and history use local stores and stops watch-history reporting.
 
 ## Import data

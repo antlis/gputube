@@ -17,6 +17,20 @@ impl GpuTube {
         }
     }
 
+    /// Keys while the Play-all / Up next decision is open.
+    pub(crate) fn queue_prompt_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &ev.keystroke;
+        let plain = !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform;
+        match k.key.as_str() {
+            "escape" => self.cancel_queue_prompt(window, cx),
+            "k" if plain => self.resolve_queue_prompt(true, window, cx),
+            "r" if plain => self.resolve_queue_prompt(false, window, cx),
+            _ => {}
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     /// Keyboard shortcuts; see SHORTCUTS. Text fields stop the keys they use from reaching here.
     pub(crate) fn shortcut(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
@@ -25,9 +39,8 @@ impl GpuTube {
             cx.stop_propagation();
             return;
         }
-        if self.fullscreen && k.key == "escape" && self.video_menu.is_none() {
-            self.player.set_fullscreen(false);
-            cx.stop_propagation();
+        if self.queue_prompt.is_some() {
+            self.queue_prompt_key(ev, window, cx);
             return;
         }
         if self.quit_prompt {
@@ -39,8 +52,14 @@ impl GpuTube {
             cx.stop_propagation();
             return;
         }
+        if k.key == "escape" && self.picker.is_some() {
+            self.close_picker(window, cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if self.playlist_menu.is_some() && k.key == "escape" {
-            self.playlist_menu = None;
+            self.close_playlist_menu();
             cx.stop_propagation();
             cx.notify();
             return;
@@ -51,10 +70,20 @@ impl GpuTube {
             return;
         }
         if self.channel_menu.is_some() && k.key == "escape" {
-            self.channel_menu = None;
-            self.confirm_unsub = None;
+            self.close_channel_menu();
             cx.stop_propagation();
             cx.notify();
+            return;
+        }
+        if k.key == "escape" && self.tab_overflow {
+            self.close_tab_overflow();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if self.fullscreen && k.key == "escape" {
+            self.player.set_fullscreen(false);
+            cx.stop_propagation();
             return;
         }
         if k.key == "tab" && !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
@@ -76,8 +105,10 @@ impl GpuTube {
                     cx.notify();
                     return;
                 }
-                // Any other key goes back to being a shortcut (Space pauses again, and so on).
-                _ => self.kb_focus = None,
+                // Any other key goes back to being a shortcut (Space pauses again, and so on),
+                // except Cinematic, which keeps the ring to hand back when the layout returns.
+                _ if !self.cinematic_shortcut(ev) => self.kb_focus = None,
+                _ => {}
             }
         }
         // Escape lets go of a selection — unless Escape is spoken for by something else on
@@ -89,6 +120,21 @@ impl GpuTube {
             || self.hints.is_some()
             || (matches!(self.tab, Tab::Subscriptions | Tab::Playlists) && self.browser(self.tab).open.is_some());
         if escape && !escape_busy && self.text_sel.take().is_some() {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if k.modifiers.control
+            && k.key == "z"
+            && self.history_undo.is_some()
+            && self.root_focus.is_focused(window)
+            && self.picker.is_none()
+            && !self.searching
+            && self.video_menu.is_none()
+            && self.channel_menu.is_none()
+            && self.playlist_menu.is_none()
+        {
+            self.undo_history_removal(cx);
             cx.stop_propagation();
             cx.notify();
             return;
@@ -141,10 +187,19 @@ impl GpuTube {
             return;
         }
         if k.key == "escape" {
-            if self.picker.is_some() { self.close_picker(cx); }
-            else if self.searching { self.close_search(window, cx); }
-            else if matches!(self.tab, Tab::Subscriptions | Tab::Playlists) { self.browser(self.tab).open = None; }
-            else { return; }
+            if self.picker.is_some() {
+                self.close_picker(window, cx);
+            } else if self.tab_overflow {
+                self.close_tab_overflow();
+            } else if self.searching && self.search_filters_open {
+                self.search_filters_open = false;
+            } else if self.searching {
+                self.close_search(window, cx);
+            } else if matches!(self.tab, Tab::Subscriptions | Tab::Playlists) {
+                self.browser(self.tab).open = None;
+            } else {
+                return;
+            }
             cx.stop_propagation();
             cx.notify();
             return;
@@ -174,6 +229,7 @@ impl GpuTube {
             Some("lower_full") => self.toggle_lower_full(window, cx),
             Some("right_column") => self.toggle_right_collapsed(cx),
             Some("left_column") => self.toggle_left_collapsed(cx),
+            Some("cinematic") => self.toggle_cinematic_mode(window, cx),
             Some("tab_prev") => self.cycle_tabs(-1, cx),
             Some("tab_next") => self.cycle_tabs(1, cx),
             Some("copy_link_time") => self.copy_link_at_time(cx),
@@ -187,6 +243,26 @@ impl GpuTube {
         }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// Whether this key is bound to Cinematic (so the Tab focus ring survives the toggle).
+    fn cinematic_shortcut(&self, ev: &KeyDownEvent) -> bool {
+        let k = &ev.keystroke;
+        if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
+            return false;
+        }
+        if self.settings.vim {
+            if self.vim_g || self.vim_y || self.vim_w {
+                return false;
+            }
+            let token = match &k.key_char {
+                Some(c) if c != " " => c.as_str(),
+                _ => k.key.as_str(),
+            };
+            self.keys.vim_action(token) == Some("cinematic")
+        } else {
+            self.keys.normal_action(k.key.as_str(), k.key_char.as_deref(), k.modifiers.shift) == Some("cinematic")
+        }
     }
 
     /// Vim mode keys; returns whether the key was used. See VIM_SHORTCUTS.
@@ -259,7 +335,11 @@ impl GpuTube {
             }
             if token == "escape" || token == "backspace" {
                 if self.picker.is_some() {
-                    self.close_picker(cx);
+                    self.close_picker(window, cx);
+                } else if self.tab_overflow {
+                    self.close_tab_overflow();
+                } else if self.searching && self.search_filters_open {
+                    self.search_filters_open = false;
                 } else if self.searching {
                     self.close_search(window, cx);
                 } else if matches!(self.tab, Tab::Subscriptions | Tab::Playlists) {
@@ -304,7 +384,7 @@ impl GpuTube {
             "open" | "open_alt" => self.vim_activate(cx),
             "back" => {
                 if self.picker.is_some() {
-                    self.close_picker(cx);
+                    self.close_picker(window, cx);
                 } else if self.searching {
                     self.close_search(window, cx);
                 } else if matches!(self.tab, Tab::Subscriptions | Tab::Playlists) {
@@ -322,8 +402,8 @@ impl GpuTube {
             "hints" => {
                 let window_size = window.viewport_size();
                 // Only what's on screen (the list may have laid out rows below the fold).
-                let targets: Vec<_> = self
-                    .hint_targets
+                let registry = if self.video_menu.is_some() || self.tab_overflow { &self.menu_hint_targets } else { &self.hint_targets };
+                let targets: Vec<_> = registry
                     .borrow()
                     .iter()
                     .filter(|(b, _)| {
@@ -340,6 +420,7 @@ impl GpuTube {
             "lower_full" => self.toggle_lower_full(window, cx),
             "right_column" => self.toggle_right_collapsed(cx),
             "left_column" => self.toggle_left_collapsed(cx),
+            "cinematic" => self.toggle_cinematic_mode(window, cx),
             "list_tab_prev" => self.cycle_tabs(-1, cx),
             "list_tab_next" => self.cycle_tabs(1, cx),
             "search" => self.open_search(window, cx),
@@ -378,6 +459,10 @@ impl GpuTube {
 
     /// Clickable things on screen in Tab order: the left column first, then the right one, each
     /// from top to bottom.
+    pub(crate) fn menu_hint_reg(&self) -> HintReg {
+        HintReg { targets: self.menu_hint_targets.clone() }
+    }
+
     pub(crate) fn kb_targets(&self, window: &Window) -> Vec<HintTarget> {
         let size = window.viewport_size();
         let divider_x = if self.left_collapsed {
@@ -385,10 +470,10 @@ impl GpuTube {
         } else if self.right_collapsed {
             size.width
         } else {
-            size.width * self.settings.split
+            size.width * self.column_fraction()
         };
-        let mut targets: Vec<HintTarget> = self
-            .hint_targets
+        let registry = if self.video_menu.is_some() || self.tab_overflow { &self.menu_hint_targets } else { &self.hint_targets };
+        let mut targets: Vec<HintTarget> = registry
             .borrow()
             .iter()
             .filter(|(b, _)| {
@@ -415,7 +500,7 @@ impl GpuTube {
 
     /// Tab / Shift+Tab: move the focus ring to the next / previous clickable thing.
     pub(crate) fn kb_step(&mut self, back: bool, window: &mut Window) {
-        if self.show_keys || self.picker.is_some() || self.channel_menu.is_some() || self.video_menu.is_some() || self.playlist_menu.is_some() || self.hints.is_some() {
+        if self.show_keys || self.picker.is_some() || self.channel_menu.is_some() || self.playlist_menu.is_some() || self.hints.is_some() {
             return;
         }
         // Leave a text field, so typing doesn't go into it any more.
@@ -436,6 +521,15 @@ impl GpuTube {
 
     /// Enter / Space on the focus ring: do what clicking that thing does.
     pub(crate) fn kb_activate(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.show_keys
+            || self.picker.is_some()
+            || self.channel_menu.is_some()
+            || self.playlist_menu.is_some()
+            || self.queue_prompt.is_some()
+            || self.hints.is_some()
+        {
+            return false;
+        }
         let targets = self.kb_targets(window);
         let Some(i) = self.kb_current(&targets) else { return false };
         let action = targets[i].1.clone();
@@ -456,15 +550,16 @@ impl GpuTube {
         }
         let cursor = (self.vim_cursor as isize).saturating_add(by).clamp(0, len as isize - 1) as usize;
         self.vim_cursor = cursor;
+        let row_h = video_row_h(self.settings.compact_rows);
         // History shows Continue watching rows above its scrolling list.
         let (offset, row_h) = match self.tab {
-            Tab::History => (self.continuing().count(), ROW_H),
+            Tab::History => (self.continue_rows(), row_h),
             Tab::Subscriptions | Tab::Playlists if self.browser_ref(self.tab).open.is_none() && !(self.tab == Tab::Subscriptions && self.subs_live) => (0, 44.),
-            _ => (0, ROW_H),
+            _ => (0, row_h),
         };
         let Some(ix) = cursor.checked_sub(offset) else {
             // In Continue watching, which scrolls on its own.
-            let (top, visible) = scroll_window(&self.continue_scroll, ROW_H, self.settings.continue_height);
+            let (top, visible) = scroll_window(&self.continue_scroll, row_h, self.settings.continue_height);
             if cursor < top {
                 self.continue_scroll.scroll_to_item(cursor, ScrollStrategy::Top);
             } else if cursor >= top + visible {

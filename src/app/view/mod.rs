@@ -10,19 +10,18 @@ mod widgets;
 
 pub(crate) use widgets::*;
 
-fn search_chip(
+fn filter_choice(
     id: &'static str,
-    label: String,
-    hint: &'static str,
+    label: &'static str,
     active: bool,
-    cycle: fn(&mut yt::SearchFilter),
     reg: &HintReg,
     cx: &mut Context<GpuTube>,
+    apply: impl Fn(&mut yt::SearchFilter) + 'static,
 ) -> Stateful<gpui::Div> {
     div()
         .id(id)
-        .px(px(6.))
-        .py(px(1.))
+        .px(px(7.))
+        .py(px(2.))
         .rounded_full()
         .border_1()
         .border_color(if active { themed(ACCENT) } else { themed(BORDER) })
@@ -30,9 +29,10 @@ fn search_chip(
         .text_size(px(11.))
         .text_color(if active { themed(ON_ACCENT) } else { themed(MUTED) })
         .cursor_pointer()
-        .tooltip(tip(hint))
+        .hover(|d| d.opacity(0.85))
         .on_click_hinted(reg, cx, move |this, _, _, cx| {
-            cycle(&mut this.search_filter);
+            apply(&mut this.search_filter);
+            this.search_filters_open = false;
             if !this.query.trim().is_empty() {
                 this.run_search(cx);
             }
@@ -61,42 +61,16 @@ impl Render for GpuTube {
                 .child(self.screen(&video, true, cx))
                 .children(self.render_video_menu(window, cx));
         }
-        let st = &self.settings;
         let auth = self.cfg.has_auth();
+        let win_w = f32::from(window.viewport_size().width);
+        let left_px = if self.right_collapsed { win_w } else { win_w * self.column_fraction() };
         // The row is tab_list() in order, the same order the number keys use. Signed in, Settings
         // is the gear on the right instead of a tab.
-        let tabs: Vec<_> = self
-            .tab_list()
-            .into_iter()
-            .filter(|tab| !auth || *tab != Tab::Settings)
-            .map(|tab| {
-                // What the tab holds: channels, playlists, history entries. A history plus means
-                // YouTube has more pages than the ones loaded so far.
-                let (n, more) = match tab {
-                    Tab::Subscriptions if auth || self.local_data() => (self.subs.groups.items().len(), false),
-                    Tab::Playlists if auth || self.local_data() => (self.playlists.groups.items().len(), false),
-                    Tab::History if self.history_local() => (self.history.items.len(), false),
-                    Tab::History => (self.yt_history.items().len(), self.yt_history_next.is_some()),
-                    _ => (0, false),
-                };
-                let label = match (tab, auth) {
-                    (Tab::Subscriptions, false) if !self.local_data() => "Home".to_string(),
-                    (Tab::Settings, false) if !self.local_data() => "Sign in".to_string(),
-                    (Tab::Subscriptions, _) => "Subscriptions".to_string(),
-                    (Tab::Settings, _) => "Settings".to_string(),
-                    (Tab::Playlists, _) => "Playlists".to_string(),
-                    (Tab::History, _) => "History".to_string(),
-                    (Tab::Downloads, _) => "Downloads".to_string(),
-                    (Tab::Search, _) => "Search".to_string(),
-                };
-                let label = if n == 0 || !st.tab_counts {
-                    label
-                } else {
-                    format!("{label} ({n}{})", if more { "+" } else { "" })
-                };
-                (label, tab)
-            })
-            .collect();
+        let (tabs, hidden_tabs, narrow_header) = self.header_tabs_layout(left_px);
+        let overflow_tip = format!(
+            "More tabs: {}",
+            hidden_tabs.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>().join(", ")
+        );
         let header_icon = |id: &'static str, icon: &'static str| {
             div()
                 .id(id)
@@ -108,7 +82,7 @@ impl Render for GpuTube {
                 .child(svg().path(icons::path(icon)).size(px(16.)).text_color(themed(MUTED)))
         };
         let header = if self.searching {
-            // Search mode: ← back, a full-width field, ✕ to clear, then the filter chips.
+            // Search mode: ← back, a full-width field, ✕ to clear, and a direct filter panel.
             let focused = self.search_focus.is_focused(window);
             let field = div()
                 .id("search")
@@ -135,18 +109,82 @@ impl Render for GpuTube {
                     cx.notify();
                 })
                 .on_key_down(cx.listener(Self::search_key));
-            fn cycle_sort(f: &mut yt::SearchFilter) {
-                f.sort = f.sort.next();
-            }
-            fn cycle_uploaded(f: &mut yt::SearchFilter) {
-                f.uploaded = f.uploaded.next();
-            }
-            fn cycle_length(f: &mut yt::SearchFilter) {
-                f.length = f.length.next();
-            }
-            fn cycle_content(f: &mut yt::SearchFilter) {
-                f.kind = f.kind.next();
-            }
+            let f = self.search_filter;
+            let active_filters = [
+                f.sort != yt::Sort::default(),
+                f.uploaded != yt::Uploaded::default(),
+                f.length != yt::VideoLength::default(),
+                f.kind != yt::Content::default(),
+            ]
+            .into_iter()
+            .filter(|active| *active)
+            .count();
+            let group = |title: &'static str, options: Vec<Stateful<gpui::Div>>| {
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(div().w(px(62.)).flex_none().text_xs().text_color(themed(MUTED)).child(title))
+                    .children(options)
+            };
+            let filter_panel = self.search_filters_open.then(|| {
+                let reg = self.hint_reg();
+                let sort_options = [
+                    ("search-sort-relevance", yt::Sort::Relevance),
+                    ("search-sort-date", yt::Sort::UploadDate),
+                    ("search-sort-views", yt::Sort::ViewCount),
+                    ("search-sort-rating", yt::Sort::Rating),
+                ]
+                .into_iter()
+                .map(|(id, value)| filter_choice(id, value.label(), f.sort == value, &reg, cx, move |f| f.sort = value))
+                .collect();
+                let uploaded_options = [
+                    ("search-uploaded-any", yt::Uploaded::Any),
+                    ("search-uploaded-hour", yt::Uploaded::Hour),
+                    ("search-uploaded-today", yt::Uploaded::Today),
+                    ("search-uploaded-week", yt::Uploaded::Week),
+                    ("search-uploaded-month", yt::Uploaded::Month),
+                    ("search-uploaded-year", yt::Uploaded::Year),
+                ]
+                .into_iter()
+                .map(|(id, value)| filter_choice(id, value.label(), f.uploaded == value, &reg, cx, move |f| f.uploaded = value))
+                .collect();
+                let length_options = [
+                    ("search-length-any", yt::VideoLength::Any),
+                    ("search-length-short", yt::VideoLength::Under4Min),
+                    ("search-length-medium", yt::VideoLength::FourTo20Min),
+                    ("search-length-long", yt::VideoLength::Over20Min),
+                ]
+                .into_iter()
+                .map(|(id, value)| filter_choice(id, value.label(), f.length == value, &reg, cx, move |f| f.length = value))
+                .collect();
+                let kind_options = [
+                    ("search-kind-videos", yt::Content::Videos),
+                    ("search-kind-any", yt::Content::Any),
+                    ("search-kind-shorts", yt::Content::Shorts),
+                ]
+                .into_iter()
+                .map(|(id, value)| filter_choice(id, value.label(), f.kind == value, &reg, cx, move |f| f.kind = value))
+                .collect();
+                let panel = div()
+                    .id("search-filters-panel")
+                    .mx_2()
+                    .mb_2()
+                    .p_2()
+                    .rounded_md()
+                    .bg(themed(PANEL))
+                    .border_1()
+                    .border_color(themed(BORDER))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(group("Sort", sort_options))
+                    .child(group("Uploaded", uploaded_options))
+                    .child(group("Length", length_options))
+                    .child(group("Type", kind_options));
+                fade_in("search-filters-fade", self.settings.reduce_motion, panel)
+            });
             div()
                 .flex()
                 .flex_col()
@@ -216,16 +254,43 @@ impl Render for GpuTube {
                 .child(
                     div()
                         .flex()
-                        .flex_wrap()
                         .items_center()
-                        .gap_1()
+                        .gap_2()
                         .px_2()
                         .pb(px(2.))
-                        .child(search_chip("search-sort", format!("Sort: {}", self.search_filter.sort.label()), "Cycle the sort order", self.search_filter.sort != yt::Sort::default(), cycle_sort, &self.hint_reg(), cx))
-                        .child(search_chip("search-uploaded", format!("Uploaded: {}", self.search_filter.uploaded.label()), "Cycle how recent the videos are", self.search_filter.uploaded != yt::Uploaded::default(), cycle_uploaded, &self.hint_reg(), cx))
-                        .child(search_chip("search-length", format!("Length: {}", self.search_filter.length.label()), "Cycle the video duration", self.search_filter.length != yt::VideoLength::default(), cycle_length, &self.hint_reg(), cx))
-                        .child(search_chip("search-content", format!("Type: {}", self.search_filter.kind.label()), "Cycle videos, any type, and Shorts only", self.search_filter.kind != yt::Content::default(), cycle_content, &self.hint_reg(), cx)),
+                        .child(
+                            self.chip(
+                                "search-filters-toggle",
+                                if active_filters > 0 { format!("Filters ({active_filters})") } else { "Filters".to_string() },
+                                self.search_filters_open,
+                            )
+                            .tooltip(tip_left("Choose sort, uploaded date, length and type"))
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                                this.search_filters_open = !this.search_filters_open;
+                                cx.notify();
+                            }),
+                        )
+                        .when(active_filters > 0, |d| {
+                            d.child(
+                                self.chip("search-filters-reset", "Reset filters", false)
+                                    .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                                        this.search_filter = yt::SearchFilter::default();
+                                        this.search_filters_open = false;
+                                        if !this.query.trim().is_empty() {
+                                            this.run_search(cx);
+                                        }
+                                        cx.notify();
+                                    }),
+                            )
+                        })
+                        .child(div().flex_1())
+                        .child(div().text_xs().text_color(themed(MUTED)).child(if self.search_filters_open {
+                            "Pick an option"
+                        } else {
+                            "Search filters"
+                        })),
                 )
+                .children(filter_panel)
         } else {
             div()
             .flex()
@@ -243,34 +308,72 @@ impl Render for GpuTube {
                 };
                 button.on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.select_tab(tab, cx))
             }))
+            .when(!hidden_tabs.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("tab-overflow")
+                        .ml_1()
+                        .p(px(7.))
+                        .rounded_md()
+                        .cursor_pointer()
+                        .when(self.tab_overflow, |d| d.bg(themed(HOVER)))
+                        .hover(|d| d.bg(themed(HOVER)))
+                        .child(svg().path(icons::path("more")).size(px(16.)).text_color(if self.tab_overflow { themed(ACCENT_TEXT) } else { themed(MUTED) }))
+                        .when(!self.tab_overflow, |d| d.tooltip(tip_left(overflow_tip)))
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
+                            if this.tab_overflow {
+                                this.close_tab_overflow();
+                            } else {
+                                this.open_tab_overflow();
+                            }
+                            window.focus(&this.root_focus);
+                            cx.notify();
+                        }),
+                )
+            })
             .child(div().flex_1())
             .child(
                 header_icon("search-open", "search")
                     .tooltip(tip_left("Search (/)"))
                     .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| this.open_search(window, cx)),
             )
-            .child({
-                let icon = svg().path(icons::path("refresh")).size(px(16.)).text_color(themed(MUTED));
-                let icon = if self.tab_loading() {
-                    // Spins while the current list loads.
-                    icon.with_animation("refresh-spin", Animation::new(Duration::from_millis(900)).repeat(), |s, t| {
-                        s.with_transformation(Transformation::rotate(radians(t * std::f32::consts::TAU)))
-                    })
-                    .into_any_element()
-                } else {
-                    icon.into_any_element()
-                };
+            .when(!narrow_header, |d| {
+                d.child({
+                    let icon = svg().path(icons::path("refresh")).size(px(16.)).text_color(themed(MUTED));
+                    let icon = if self.tab_loading() {
+                        // Spins while the current list loads.
+                        icon.with_animation("refresh-spin", Animation::new(Duration::from_millis(900)).repeat(), |s, t| {
+                            s.with_transformation(Transformation::rotate(radians(t * std::f32::consts::TAU)))
+                        })
+                        .into_any_element()
+                    } else {
+                        icon.into_any_element()
+                    };
+                    div()
+                        .id("refresh")
+                        .ml_2()
+                        .p(px(7.))
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|d| d.bg(themed(HOVER)))
+                        .child(icon)
+                        .tooltip(tip_left("Refresh list"))
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.load_tab(cx))
+                })
+            })
+            .child(
                 div()
-                    .id("refresh")
-                    .ml_2()
+                    .id("cinematic")
+                    .ml_1()
                     .p(px(7.))
                     .rounded_md()
                     .cursor_pointer()
+                    .when(self.cinematic, |d| d.bg(themed(HOVER)))
                     .hover(|d| d.bg(themed(HOVER)))
-                    .child(icon)
-                    .tooltip(tip_left("Refresh list"))
-                    .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.load_tab(cx))
-            })
+                    .child(svg().path(icons::path("cinematic")).size(px(16.)).text_color(if self.cinematic { themed(ACCENT_TEXT) } else { themed(MUTED) }))
+                    .tooltip(tip_left(if self.cinematic { "Restore previous layout (z)" } else { "Cinematic viewing mode (z)" }))
+                    .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| this.toggle_cinematic_mode(window, cx)),
+            )
             .child(
                 div()
                     .id("settings")
@@ -290,7 +393,7 @@ impl Render for GpuTube {
             )
         };
 
-        // Search mode has a second row of filter chips; the normal header keeps its fixed height.
+        // Search mode includes the filter panel; the normal header keeps its fixed height.
         let header = if self.searching { header.flex_none() } else { header.h(px(HEADER_H)).flex_none() };
         let header_bar = if self.tab_loading() {
             loading_bar("list-loading").into_any_element()
@@ -314,7 +417,7 @@ impl Render for GpuTube {
             .flex()
             .flex_col()
             .when(self.right_collapsed, |d| d.flex_1())
-            .when(!self.right_collapsed, |d| d.w(relative(self.settings.split)).flex_none())
+            .when(!self.right_collapsed, |d| d.w(relative(self.column_fraction())).flex_none())
             .min_w_0()
             .child(header)
             .children(tool_warning)
@@ -322,7 +425,8 @@ impl Render for GpuTube {
             .child(div().flex().flex_col().flex_1().min_h_0().child(self.render_list(window, cx)))
 ;
 
-        let player = div().flex().flex_col().min_h_0().child(self.render_player(cx));
+        let player_w = if self.left_collapsed { win_w } else { win_w * (1. - self.column_fraction()) };
+        let player = div().flex().flex_col().min_h_0().child(self.render_player(player_w, cx));
         let right = div().relative().flex().flex_col().flex_1().min_w_0().bg(themed(PANEL));
         // Windows already has a title bar; a second row of window buttons just duplicates it.
         let right = if self.settings.window_buttons && !cfg!(windows) {
@@ -348,62 +452,69 @@ impl Render for GpuTube {
                     .border_color(themed(BORDER))
                     .child(control("win-min", "minimize", "Minimize", HOVER, MUTED).on_click(|_, window, _| window.minimize_window()))
                     .child(control("win-max", "maximize", "Maximize", HOVER, MUTED).on_click(|_, window, _| window.zoom_window()))
-                    .child(control("win-close", "close", "Close", ACCENT, TEXT).on_click(cx.listener(|this, _, window, cx| this.request_close(window, cx)))),
+                    .child(control("win-close", "close", "Close", ACCENT, ON_ACCENT).on_click(cx.listener(|this, _, window, cx| this.request_close(window, cx)))),
             )
         } else {
             right
         };
         let show_recs = self.settings.recommendations;
-        let chapters = self.chapter_list();
         let show_comments = self.comments_on();
         let show_desc = self.description_on();
         let show_later = self.watch_later_on();
-        let right = if (show_recs || !self.up_next.is_empty() || !chapters.is_empty() || show_comments || show_desc || show_later) && !self.player_full {
+        let has_lower = show_recs || !self.up_next.is_empty() || show_comments || show_desc || show_later;
+        let right = if self.cinematic && !self.cinematic_queue_open {
+            // Cinematic: playback owns the column and the queue stays one click away.
+            right.child(player.flex_1()).child(self.render_cinematic_strip(cx))
+        } else if (has_lower || self.cinematic) && !self.player_full {
             let lower = match self.lower {
                 Lower::Description if show_desc => Lower::Description,
                 Lower::Comments if show_comments => Lower::Comments,
                 Lower::WatchLater if show_later => Lower::WatchLater,
-                Lower::Chapters if !chapters.is_empty() => Lower::Chapters,
-                Lower::Chapters | Lower::Comments | Lower::WatchLater | Lower::Recommended | Lower::Description if show_recs => Lower::Recommended,
+                Lower::Comments | Lower::WatchLater | Lower::Recommended | Lower::Description if show_recs => Lower::Recommended,
                 _ => Lower::UpNext,
             };
             let body = match lower {
-                Lower::Chapters if self.picker == Some(Picker::Chapters) => div().into_any_element(),
-                Lower::Chapters => self.render_chapters(chapters.clone(), false, cx),
                 Lower::Description => self.render_description(cx),
                 Lower::Comments => self.render_comments(cx),
                 Lower::WatchLater => self.render_watch_later(cx),
                 Lower::Recommended => self.render_recs(cx),
                 Lower::UpNext if self.up_next.is_empty() => self.status("Nothing queued. Hover a video and press + to add it."),
                 Lower::UpNext => {
-                let list = self.video_list("up-next", &self.up_next.clone(), None, cx);
-                let n = self.up_next.len();
-                let save = (self.cfg.has_auth() || self.local_data()).then(|| self.playlist_name_chip("Save as playlist", true, window, cx));
-                let cast = self.cast_available().then(|| {
-                    self.chip("up-next-cast", format!("Cast all {n}"), true).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
-                        let videos = this.up_next.clone();
-                        this.cast_list(None, videos, cx);
-                    })
-                });
-                if save.is_some() || cast.is_some() {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .size_full()
-                        .child(div().flex().flex_none().gap_2().px_3().py_1().children(save).children(cast))
-                        .child(div().flex().flex_col().flex_1().min_h_0().child(list))
-                        .into_any_element()
-                } else {
-                    list
+                    let list = self.video_list("up-next", &self.up_next.clone(), None, cx);
+                    let n = self.up_next.len();
+                    let save = (self.cfg.has_auth() || self.local_data()).then(|| self.playlist_name_chip("Save as playlist", true, window, cx));
+                    let cast = self.cast_available().then(|| {
+                        self.chip("up-next-cast", format!("Cast all {n}"), true).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                            let videos = this.up_next.clone();
+                            this.cast_list(None, videos, cx);
+                        })
+                    });
+                    if save.is_some() || cast.is_some() {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .size_full()
+                            .child(div().flex().flex_none().gap_2().px_3().py_1().children(save).children(cast))
+                            .child(div().flex().flex_col().flex_1().min_h_0().child(list))
+                            .into_any_element()
+                    } else {
+                        list
+                    }
                 }
-            }
             };
             right
-                .child(player.h(if self.lower_full { px(0.).into() } else { relative(self.settings.player) }).overflow_hidden().flex_none())
+                .child(
+                    player
+                        .h(if self.lower_full { px(0.).into() } else { relative(self.player_fraction()) })
+                        .overflow_hidden()
+                        .flex_none(),
+                )
                 .child(divider("split-player", Split::Player, cx))
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
+                        .items_center()
                         .px_2()
                         .border_b_1()
                         .border_color(themed(BORDER))
@@ -418,17 +529,6 @@ impl Render for GpuTube {
                             d.child(tab_button("Description", lower == Lower::Description).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
                                 this.show_lower(Lower::Description, cx);
                             }))
-                        })
-                        .when(!chapters.is_empty(), |d| {
-                            d.child(
-                                tab_button(format!("Chapters ({})", chapters.len()), lower == Lower::Chapters).on_click_hinted(
-                                    &self.hint_reg(),
-                                    cx,
-                                    |this, _, _, cx| {
-                                        this.show_lower(Lower::Chapters, cx);
-                                    },
-                                ),
-                            )
                         })
                         .when(show_later, |d| {
                             let label = match &self.watch_later {
@@ -452,7 +552,13 @@ impl Render for GpuTube {
                             .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
                                 this.show_lower(Lower::UpNext, cx);
                             }),
-                        ),
+                        )
+                        .when(self.cinematic, |d| {
+                            d.child(div().flex_1()).child(
+                                self.chip("cinematic-collapse", "Collapse queue", false)
+                                    .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_cinematic_queue(cx)),
+                            )
+                        }),
                 )
                 .child(div().flex().flex_col().flex_1().min_h_0().child(body))
         } else {
@@ -473,7 +579,7 @@ impl Render for GpuTube {
             self.vim_list = key;
             self.list_filter.clear();
             let history_row = (self.tab == Tab::History)
-                .then(|| self.vim_cursor.checked_sub(self.continuing().count()))
+                .then(|| self.vim_cursor.checked_sub(self.continue_rows()))
                 .flatten()
                 .map(|ix| self.history_row_index(ix));
             match history_row {
@@ -481,24 +587,35 @@ impl Render for GpuTube {
                 None => self.vim_scroll.scroll_to_item(self.vim_cursor, ScrollStrategy::Center),
             }
         }
-        // The ring follows its element if the layout moved it since the last frame.
-        if self.kb_focus.is_some() {
+        if self.picker.is_some() || self.channel_menu.is_some() || self.playlist_menu.is_some() {
+            self.kb_focus = None;
+        }
+        // The ring follows its element if the layout moved it since the last frame. A layout
+        // just restored by Cinematic already put it back, so skip the stale target once.
+        if self.kb_focus.is_some() && !self.kb_hold {
             let targets = self.kb_targets(window);
             self.kb_focus = self.kb_current(&targets).map(|i| targets[i].0).or(self.kb_focus);
         }
+        self.kb_hold = false;
         let kb_ring = self.kb_focus.map(|b| {
+            let win = window.viewport_size();
+            let x = (b.origin.x - px(2.)).max(px(0.));
+            let y = (b.origin.y - px(2.)).max(px(0.));
+            let right = (b.origin.x + b.size.width + px(2.)).min(win.width);
+            let bottom = (b.origin.y + b.size.height + px(2.)).min(win.height);
             div()
                 .absolute()
-                .left(b.origin.x - px(2.))
-                .top(b.origin.y - px(2.))
-                .w(b.size.width + px(4.))
-                .h(b.size.height + px(4.))
+                .left(x)
+                .top(y)
+                .w((right - x).max(px(0.)))
+                .h((bottom - y).max(px(0.)))
                 .rounded_md()
                 .border_2()
-                .border_color(themed(ACCENT))
+                .border_color(themed(FOCUS))
         });
         // Collected again during this frame's paint (see hint_target).
         self.hint_targets.borrow_mut().clear();
+        self.menu_hint_targets.borrow_mut().clear();
         let hint_overlay = self.hints.as_ref().map(|(targets, typed)| hint_labels(targets, typed));
         let sheet = self.show_keys.then(|| self.render_cheatsheet(cx));
         let welcome = self.welcome_visible().then(|| self.render_welcome(window, cx));
@@ -527,14 +644,56 @@ impl Render for GpuTube {
             .bg(themed(BG))
             .text_color(themed(TEXT))
             .children((!self.left_collapsed).then_some(left))
-            .child(divider("split-columns", Split::Columns, cx))
+            .when(self.left_collapsed, |d| {
+                d.child(
+                    div()
+                        .id("show-left-pane")
+                        .flex_none()
+                        .w(px(24.))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(themed(PANEL))
+                        .border_r_1()
+                        .border_color(themed(BORDER))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(themed(HOVER)))
+                        .child(svg().path(icons::path("chevron-right")).size(px(14.)).text_color(themed(MUTED)))
+                        .tooltip(tip("Show left column (b)"))
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_left_collapsed(cx)),
+                )
+            })
+            .when(!self.left_collapsed && !self.right_collapsed, |d| d.child(divider("split-columns", Split::Columns, cx)))
             .children((!self.right_collapsed).then_some(right))
-            .children(kb_ring)
+            .when(self.right_collapsed, |d| {
+                d.child(
+                    div()
+                        .id("show-right-pane")
+                        .flex_none()
+                        .w(px(24.))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(themed(PANEL))
+                        .border_l_1()
+                        .border_color(themed(BORDER))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(themed(HOVER)))
+                        .child(svg().path(icons::path("chevron-left")).size(px(14.)).text_color(themed(MUTED)))
+                        .tooltip(tip("Show right column (B)"))
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_right_collapsed(cx)),
+                )
+            })
+            .children(self.render_tab_overflow_menu(window, cx))
             .children(self.render_channel_menu(window, cx))
             .children(self.render_video_menu(window, cx))
             .children(self.render_playlist_menu(window, cx))
+            .children(kb_ring)
+            .children(self.render_queue_prompt(window, cx))
             .children(self.render_quit_prompt(cx))
-            .children(self.render_toasts())
+            .children(self.render_toasts(cx))
             .children(sheet)
             .children(hint_overlay)
             .children(welcome)
@@ -545,6 +704,10 @@ impl Render for GpuTube {
                 // the press is down (text_press); a plain move after release must not extend.
                 this.text_drag(e.position, cx);
                 let Some(split) = this.dragging else { return };
+                if this.cinematic && !matches!(split, Split::Continue) {
+                    this.dragging = None;
+                    return;
+                }
                 let size = window.viewport_size();
                 match split {
                     Split::Columns => {
@@ -564,8 +727,9 @@ impl Render for GpuTube {
                     }
                     Split::Continue => {
                         let (y, h) = this.drag_from;
-                        let max = (f32::from(size.height) - 250.).max(ROW_H);
-                        this.settings.continue_height = (h + f32::from(e.position.y) - y).clamp(ROW_H, max);
+                        let row_h = video_row_h(this.settings.compact_rows);
+                        let max = (f32::from(size.height) - 250.).max(row_h);
+                        this.settings.continue_height = (h + f32::from(e.position.y) - y).clamp(row_h, max);
                     }
                 }
                 cx.notify();
@@ -585,7 +749,16 @@ impl Render for GpuTube {
 impl GpuTube {
     /// The video area: thumbnail underneath, mpv's embedded window placed on top of it.
     pub(crate) fn screen(&mut self, video: &Video, full: bool, cx: &mut Context<Self>) -> gpui::Div {
-        let mut screen = div().relative().bg(gpui::black()).overflow_hidden();
+        let mut screen = div()
+            .relative()
+            .bg(gpui::black())
+            .overflow_hidden()
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
+                if this.current.is_some() {
+                    this.open_player_context_menu_at(ev.position, window, cx);
+                    cx.stop_propagation();
+                }
+            }));
         if full {
             screen = screen.size_full();
         } else {
@@ -597,7 +770,7 @@ impl GpuTube {
             Thumb::Pending => screen = screen.child(pulse("screen-skeleton", div().size_full().bg(themed(HOVER)))),
             Thumb::Missing => {}
         }
-        if self.loading && !self.pip && self.casting.is_none() {
+        if self.loading && !self.pip && self.casting.is_none() && self.playback_error.is_none() {
             screen = screen.child(
                 div()
                     .id("screen-loading")
@@ -707,7 +880,7 @@ impl GpuTube {
         }
         // Nothing playing yet (e.g. after startup): clicking the picture starts it. The playback
         // buttons under the video are replaced by the hover bar, which exists only in mpv's window.
-        if !full && !self.pip && !self.loading && self.state.is_none() && self.hover_controls() {
+        if !full && !self.pip && !self.loading && self.state.is_none() && self.playback_error.is_none() && self.hover_controls() {
             let v = video.clone();
             screen = screen.child(
                 div().id("screen-play").absolute().top_0().left_0().size_full().child(
@@ -781,6 +954,119 @@ impl GpuTube {
                 .top_0()
                 .left_0()
                 .size_full(),
+            );
+        }
+        if let Some(error) = self.playback_error.clone() {
+            let open_video = video.clone();
+            screen = screen.child(
+                div()
+                    .id("playback-error")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .p_3()
+                    .bg(gpui::black().opacity(0.9))
+                    .child(
+                        div()
+                            .id("playback-error-body")
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_2()
+                            .pt_1()
+                            .pb_1()
+                            .child(svg().path(icons::path("alert")).flex_none().size(px(30.)).text_color(gpui::white()))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .max_w(px(600.))
+                                    .text_center()
+                                    .whitespace_normal()
+                                    .text_size(px(16.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(gpui::white())
+                                    .child(error.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .max_w(px(600.))
+                                    .text_center()
+                                    .whitespace_normal()
+                                    .text_size(px(12.5))
+                                    .text_color(gpui::white().opacity(0.9))
+                                    .child(error.explanation.clone()),
+                            )
+                            .when_some(error.detail.clone(), |d, detail| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .max_w(px(600.))
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(gpui::white().opacity(0.12))
+                                        .text_size(px(11.))
+                                        .text_color(gpui::white().opacity(0.72))
+                                        .whitespace_normal()
+                                        .child(format!("Player detail: {detail}")),
+                                )
+                            })
+                            .scrollbar(self.settings.scrollbars),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_wrap()
+                            .justify_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("playback-retry")
+                                    .px_4()
+                                    .py(px(6.))
+                                    .rounded_full()
+                                    .bg(gpui::white())
+                                    .text_color(gpui::black())
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .cursor_pointer()
+                                    .hover(|d| d.opacity(0.86))
+                                    .child("Retry")
+                                    .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.retry_playback(cx);
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("playback-open-browser")
+                                    .px_4()
+                                    .py(px(6.))
+                                    .rounded_full()
+                                    .bg(gpui::white().opacity(0.16))
+                                    .text_color(gpui::white())
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .cursor_pointer()
+                                    .hover(|d| d.bg(gpui::white().opacity(0.24)))
+                                    .child("Open in browser")
+                                    .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.open_video_in_browser(&open_video, cx);
+                                    }),
+                            ),
+                    ),
             );
         }
         screen

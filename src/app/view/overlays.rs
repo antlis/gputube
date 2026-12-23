@@ -12,7 +12,7 @@ impl GpuTube {
                 .child(div().id("quit-backdrop").absolute().top_0().left_0().size_full().occlude().bg(gpui::black().opacity(0.5)))
                 .child(
                     div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(
-                        div()
+                        fade_in("quit-prompt-fade", self.settings.reduce_motion, div()
                             .id("quit-prompt")
                             .occlude()
                             .w(px(340.))
@@ -44,41 +44,266 @@ impl GpuTube {
                                         cx.notify();
                                     })),
                             ),
+                        ),
                     ),
                 ),
         )
     }
 
-    /// Notices and the current video's download status, in the bottom-right corner (under the
-    /// controls they'd be covered by the lower pane when the player is short).
-    pub(crate) fn render_toasts(&self) -> Option<gpui::Div> {
-        let download = self.current.as_ref().and_then(|v| self.downloads.get(&v.id)).and_then(Download::visible_status);
-        let lines: Vec<String> = self.notice.iter().cloned().chain(download).chain(self.sleep_status()).collect();
-        (!lines.is_empty()).then(|| {
+    /// A Play-all request when Up next already holds videos: prompt instead of silently
+    /// replacing the queue. Keys K (keep), R (replace), Esc (cancel) mirror the buttons.
+    pub(crate) fn render_queue_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        self.queue_prompt.as_ref()?;
+        if !self.queue_prompt_focused {
+            self.queue_prompt_focused = true;
+            window.focus(&self.queue_prompt_focus);
+        }
+        let prompt = self.queue_prompt.as_ref()?;
+        let n = self.up_next.len();
+        let plural = if n == 1 { "" } else { "s" };
+        let title = format!("Play {}?", prompt.label);
+        let detail = format!(
+            "Up next has {n} video{plural}. Keep it queued after this playlist, or replace it."
+        );
+        Some(
             div()
                 .absolute()
-                .bottom(px(16.))
+                .top_0()
+                .left_0()
+                .size_full()
+                .child(
+                    div()
+                        .id("queue-prompt-backdrop")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .occlude()
+                        .bg(gpui::black().opacity(0.5))
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.cancel_queue_prompt(window, cx))),
+                )
+                .child(
+                    div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(
+                        fade_in("queue-prompt-fade", self.settings.reduce_motion, div()
+                            .id("queue-prompt")
+                            .track_focus(&self.queue_prompt_focus)
+                            .on_key_down(cx.listener(Self::queue_prompt_key))
+                            .occlude()
+                            .w(px(460.))
+                            .p_4()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .rounded_md()
+                            .bg(themed(HOVER))
+                            .border_1()
+                            .border_color(themed(BORDER))
+                            .shadow_lg()
+                            .child(div().text_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(themed(TEXT)).child(title))
+                            .child(div().text_sm().text_color(themed(MUTED)).child(detail))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .child(
+                                        self.chip("queue-keep", "Keep Up next and play (K)", true)
+                                            .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| this.resolve_queue_prompt(true, window, cx)),
+                                    )
+                                    .child(
+                                        self.chip("queue-replace", "Replace Up next and play (R)", false)
+                                            .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| this.resolve_queue_prompt(false, window, cx)),
+                                    )
+                                    .child(
+                                        self.chip("queue-cancel", "Cancel (Esc)", false)
+                                            .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| this.cancel_queue_prompt(window, cx)),
+                                    ),
+                            ),
+                        ),
+                    ),
+                ),
+        )
+    }
+
+    /// Overflow chooser for header tabs that do not fit in the current left pane.
+    pub(crate) fn render_tab_overflow_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if !self.tab_overflow {
+            return None;
+        }
+        let win_w = f32::from(window.viewport_size().width);
+        let left_px = if self.right_collapsed { win_w } else { win_w * self.column_fraction() };
+        let (_, hidden, _) = self.header_tabs_layout(left_px);
+        if hidden.is_empty() {
+            self.close_tab_overflow();
+            cx.notify();
+            return None;
+        }
+        let left = (left_px - 212.).max(8.);
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .child(
+                    div()
+                        .id("tab-overflow-backdrop")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                            this.close_tab_overflow();
+                            window.focus(&this.root_focus);
+                            cx.notify();
+                        })),
+                )
+                .child(fade_in("tab-overflow-fade", self.settings.reduce_motion, div()
+                        .id("tab-overflow-menu")
+                        .absolute()
+                        .left(px(left))
+                        .top(px(HEADER_H))
+                        .w(px(204.))
+                        .py_1()
+                        .rounded_md()
+                        .bg(themed(HOVER))
+                        .border_1()
+                        .border_color(themed(BORDER))
+                        .shadow_lg()
+                        .occlude()
+                        .children(hidden.into_iter().enumerate().map(|(i, (label, tab))| {
+                            div()
+                                .id(("tab-overflow-item", i))
+                                .px_3()
+                                .py_2()
+                                .text_sm()
+                                .cursor_pointer()
+                                .text_color(if self.tab == tab { themed(TEXT) } else { themed(MUTED) })
+                                .when(self.tab == tab, |d| d.font_weight(gpui::FontWeight::MEDIUM))
+                                .hover(|d| d.bg(themed(BORDER)).text_color(themed(TEXT)))
+                                .child(label)
+                                .on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, window, cx| {
+                                    this.close_tab_overflow();
+                                    this.select_tab(tab, cx);
+                                    window.focus(&this.root_focus);
+                                })
+                        })))),
+        )
+    }
+
+    /// Notices, Undo and the current video's download status, in the bottom-right corner (under
+    /// the controls they'd be covered by the lower pane when the player is short).
+    pub(crate) fn render_toasts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let download = self.current.as_ref().and_then(|v| self.downloads.get(&v.id)).and_then(Download::visible_status);
+        let lines: Vec<String> = self.notice.iter().cloned().chain(download).chain(self.sleep_status()).collect();
+        let undo = self.history_undo.as_ref().map(|u| {
+            let message = u.message.clone();
+            div()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .bg(themed(HOVER))
+                .border_1()
+                .border_l_4()
+                .border_color(themed(ACCENT))
+                .shadow_lg()
+                .flex()
+                .items_center()
+                .gap_3()
+                .max_w(px(560.))
+                .child(div().text_sm().text_color(themed(TEXT)).child(message))
+                .child(
+                    self.chip("history-undo", "Undo (Ctrl+Z)", true)
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.undo_history_removal(cx)),
+                )
+                .into_any_element()
+        });
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        lines.hash(&mut hasher);
+        self.history_undo.as_ref().map(|u| (&u.id, &u.message)).hash(&mut hasher);
+        let toast_box = |text: String| {
+            div()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .bg(themed(HOVER))
+                .border_1()
+                .border_l_4()
+                .border_color(themed(ACCENT))
+                .shadow_lg()
+                .text_sm()
+                .text_color(themed(TEXT))
+        };
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for n in lines {
+            let copy_text = n.clone();
+            let is_notice = self.notice.as_deref() == Some(n.as_str());
+            if is_notice {
+                rows.push(
+                    toast_box(n)
+                        .max_w(px(560.))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().line_clamp(2).child(copy_text.clone()))
+                        .child(
+                            div()
+                                .id("toast-copy")
+                                .flex_none()
+                                .size(px(22.))
+                                .rounded_md()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|d| d.bg(themed(BORDER)))
+                                .tooltip(tip_above("Copy message"))
+                                .child(svg().path(icons::path("copy")).size(px(13.)).text_color(themed(MUTED)))
+                                .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                                    this.notice_seen = None;
+                                    cx.notify();
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id("toast-close")
+                                .flex_none()
+                                .size(px(22.))
+                                .rounded_md()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|d| d.bg(themed(BORDER)))
+                                .tooltip(tip_above("Dismiss"))
+                                .child(svg().path(icons::path("close")).size(px(13.)).text_color(themed(MUTED)))
+                                .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                                    this.notice = None;
+                                    this.notice_seen = None;
+                                    cx.notify();
+                                }),
+                        )
+                        .into_any_element(),
+                );
+            } else {
+                rows.push(toast_box(n).max_w(px(480.)).line_clamp(2).into_any_element());
+            }
+        }
+        rows.extend(undo);
+        (!rows.is_empty()).then(|| {
+            let toast = div()
+                .absolute()
+                .bottom(px(if self.cinematic && !self.cinematic_queue_open { 52. } else { 16. }))
                 .right(px(16.))
                 .flex()
                 .flex_col()
                 .items_end()
                 .gap_2()
-                .children(lines.into_iter().map(|n| {
-                    div()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .bg(themed(HOVER))
-                        .border_1()
-                        .border_l_4()
-                        .border_color(themed(ACCENT))
-                        .shadow_lg()
-                        .text_sm()
-                        .text_color(themed(TEXT))
-                        .max_w(px(480.))
-                        .line_clamp(2)
-                        .child(n)
-                }))
+                .children(rows);
+            fade_in(("toast-fade", hasher.finish()), self.settings.reduce_motion, toast)
         })
     }
 
@@ -113,7 +338,7 @@ impl GpuTube {
                                 .hover(|d| d.bg(themed(HOVER)))
                                 .child(cover)
                                 .child(div().truncate().child(g.title.clone()))
-                                .on_click_hinted(&this.hint_reg(), cx, move |this, _, _, cx| this.save_to(g.clone(), cx))
+                                .on_click_hinted(&this.hint_reg(), cx, move |this, _, window, cx| this.save_to(g.clone(), window, cx))
                         })
                         .collect()
                 }),
@@ -125,7 +350,7 @@ impl GpuTube {
     }
 
     /// The playlist and chapter pickers share focus, filtering controls and layout.
-    pub(crate) fn render_picker(&mut self, picker: Picker, window: &mut Window, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+    pub(crate) fn render_picker(&mut self, picker: Picker, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let title = self.current.as_ref().map(|v| v.title.clone()).unwrap_or_default();
         let focused = self.picker_focus.is_focused(window);
         let (heading, body) = match picker {
@@ -133,14 +358,14 @@ impl GpuTube {
             Picker::Chapters => (
                 "In this video",
                 match self.chapter_tab {
-                    ChapterTab::Chapters => self.render_chapters(self.chapter_list(), true, cx),
+                    ChapterTab::Chapters => self.render_chapters(self.chapter_list(), cx),
                     ChapterTab::Transcript => self.render_transcript(cx),
                 },
             ),
         };
         let transcript_tab = picker == Picker::Chapters && self.chapter_tab == ChapterTab::Transcript;
         let placeholder = if transcript_tab { "Search transcript" } else { "Type to filter…" };
-        div()
+        let overlay = div()
             .id("picker-overlay")
             // Block hover/clicks from reaching the player controls underneath.
             .occlude()
@@ -174,7 +399,7 @@ impl GpuTube {
                         icon_button("picker-close", "close", "Close (Esc)", true)
                             .flex_none()
                             .mr_0()
-                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.close_picker(cx)),
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| this.close_picker(window, cx)),
                     ),
             )
             .child(
@@ -209,9 +434,9 @@ impl GpuTube {
             .child(
                 div()
                     .mx_4()
-                    .mb_2()
+                    .when(picker == Picker::Chapters, |d| d.mt_2())
                     .px_2()
-                    .py_1()
+                    .h(px(30.))
                     .rounded_md()
                     .bg(themed(HOVER))
                     .border_1()
@@ -221,7 +446,7 @@ impl GpuTube {
                     .items_center()
                     .gap_1()
                     .child(
-                        div().flex_1().min_w_0().truncate().map(|d| match (self.picker_filter.is_empty(), focused) {
+                        div().flex_1().min_w_0().h_full().flex().items_center().truncate().map(|d| match (self.picker_filter.is_empty(), focused) {
                             (_, true) => d.text_color(themed(TEXT)).child(self.caret_text("picker", &self.picker_filter, placeholder)),
                             (true, false) if transcript_tab => d.text_color(themed(MUTED)).child(placeholder),
                             (true, false) => d.text_color(themed(MUTED)).child("Click here, then type to filter"),
@@ -242,7 +467,8 @@ impl GpuTube {
                         )
                     }),
             )
-            .child(div().flex().flex_col().flex_1().min_h_0().child(body))
+            .child(div().flex().flex_col().flex_1().min_h_0().child(body));
+        fade_in("picker-fade", self.settings.reduce_motion, overlay)
     }
 
     /// Full-window keyboard cheatsheet (?): keys as keycaps, grouped in columns.
@@ -277,7 +503,7 @@ impl GpuTube {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(div().pb_1().text_xs().text_color(themed(ACCENT)).child(title.to_uppercase()))
+                .child(div().pb_1().text_xs().text_color(themed(ACCENT_TEXT)).child(title.to_uppercase()))
                 .children(chunk.iter().map(|(keys, what)| {
                     div()
                         .flex()

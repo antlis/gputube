@@ -58,7 +58,7 @@ The layers, every module, how the app is put together and where new code goes ar
   with `GPUTUBE_YTDL_SHIM` set in its environment), and so are the app's own list, search,
   comment and subtitle requests. It prints the kept answer, sends the watched ping in the
   background, or runs the request. Chapters, titles, subtitles and SponsorBlock go through mpv as
-  before. Settings → Player → "Load videos ahead" turns the lookups off.
+  before. Settings → Playback → "Load videos ahead" turns the lookups off.
 - **A yt-dlp that stays running.** Starting yt-dlp takes about a second before it does anything.
   When the installed yt-dlp is a Python script (Nix, pip, pipx, most distro packages) the app
   starts one Python process that has yt-dlp loaded (`src/ytdl_helper.py`) and forks it for each

@@ -51,6 +51,9 @@ pub(crate) const COMMENTS_PAGE: usize = 40;
 /// History entries fetched per page: the first fetch, and each time the list nears its bottom.
 pub(crate) const HISTORY_PAGE: usize = 150;
 
+/// Recommendations fetched per "load more" page.
+pub(crate) const RECS_PAGE: usize = 30;
+
 /// A row of the History list: a watched-day heading, or a video (index into the filtered list).
 #[derive(Clone)]
 pub(crate) enum HistoryRow {
@@ -134,7 +137,6 @@ pub(crate) enum Lower {
     Recommended,
     Description,
     UpNext,
-    Chapters,
     Comments,
     WatchLater,
 }
@@ -247,9 +249,9 @@ impl Connect {
                 let n = i as u8 + 1;
                 let (mark, mark_color) = match self {
                     Connect::Running(s) if *s > n => ("✓", themed(TEXT)),
-                    Connect::Running(s) if *s == n => ("…", themed(ACCENT)),
+                    Connect::Running(s) if *s == n => ("…", themed(ACCENT_TEXT)),
                     Connect::Failed { step, .. } if *step > n => ("✓", themed(TEXT)),
-                    Connect::Failed { step, .. } if *step == n => ("✕", themed(ACCENT)),
+                    Connect::Failed { step, .. } if *step == n => ("✕", themed(ERROR)),
                     Connect::Done { .. } => ("✓", themed(TEXT)),
                     _ => ("·", themed(MUTED)),
                 };

@@ -9,6 +9,9 @@ pub(crate) fn divider(id: &'static str, split: Split, cx: &mut Context<GpuTube>)
     bar.on_mouse_down(
         MouseButton::Left,
         cx.listener(move |this, e: &gpui::MouseDownEvent, _, _| {
+            if this.cinematic && !matches!(split, Split::Continue) {
+                return;
+            }
             this.dragging = Some(split);
             this.drag_from = (f32::from(e.position.y), this.settings.continue_height);
         }),

@@ -2,7 +2,7 @@
 
 What the app does when your network blocks or throttles YouTube, and how to troubleshoot the connection.
 
-Settings → **Network** (search the Settings page for "proxy", "bypass" or "russia") decides how the
+Settings → **Advanced → Network** (search the Settings page for "proxy", "bypass" or "russia") decides how the
 app reaches YouTube. One choice, **Connection**, with three options:
 
 | Your situation | Pick |

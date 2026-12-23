@@ -24,11 +24,19 @@ pub(crate) fn apply_network(s: &Settings) -> Result<(), String> {
 }
 
 impl GpuTube {
+    /// Open Settings on a specific subpage, clearing any previous Settings search.
+    pub(crate) fn open_settings(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+        self.settings_filter.clear();
+        self.settings_section = section;
+        self.select_tab(Tab::Settings, cx);
+    }
+
     pub(crate) fn toggle(&mut self, field: fn(&mut Settings) -> &mut bool, cx: &mut Context<Self>) {
         let was_local = self.local_data();
         let mix = self.settings.mix_topics;
         let on = field(&mut self.settings);
         *on = !*on;
+        self.settings.continue_height = self.settings.continue_height.max(crate::ui::video_row_h(self.settings.compact_rows));
         self.settings.save();
         if mix != self.settings.mix_topics {
             self.reset_recs(cx);
@@ -67,10 +75,15 @@ impl GpuTube {
         self.yt_history = Load::Idle;
         self.yt_history_next = None;
         self.yt_history_asked = None;
+        self.recs_next = None;
+        self.recs_more_requested = false;
         self.status = None;
         self.status_requested = None;
         self.playlist_owner = None;
         self.picker = None;
+        self.focus_return = None;
+        self.tab_overflow = false;
+        self.tab_overflow_return = None;
         self.save_editable = None;
         self.menu_lists = None;
         self.video_menu = None;

@@ -13,7 +13,7 @@ is missing (`deno` is optional).
 
 All builds use mpv. The optional [native SABR source](../tools/sabr-probe/README.md)
 uses the bundled `sabr-probe` executable. Keep it beside `gputube` when copying a build.
-Direct is the default. Choose the source under Settings → Player → mpv source.
+Direct is the default. Choose the source under Settings → Playback → mpv source.
 The standard packages use Direct playback.
 
 ## Wayland
@@ -28,7 +28,7 @@ without them mpv opens in a window of its own, as it did before, and the app say
 
 What differs from X11, and what is not checked:
 
-- Your own `mpv.conf` is not read in this mode (only the app's options and Settings → Player →
+- Your own `mpv.conf` is not read in this mode (only the app's options and Settings → Playback →
   extra mpv options), because the library doesn't read it and a `vo` or `gpu-context` in it would
   break the embedding.
 - The first video of a session blocks the window for a moment (a fraction of a second) while mpv

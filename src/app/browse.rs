@@ -268,6 +268,57 @@ impl GpuTube {
         cx.notify();
     }
 
+    /// Retry the failed list shown in the current tab.
+    pub(crate) fn retry_current(&mut self, cx: &mut Context<Self>) {
+        match self.tab {
+            Tab::Settings => {}
+            Tab::Downloads => self.prune_library(),
+            // Search re-runs the query with the current filters.
+            Tab::Search => self.run_search(cx),
+            _ => self.load_tab(cx),
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn retry_anon(&mut self, cx: &mut Context<Self>) {
+        self.load_anon(cx);
+    }
+
+    pub(crate) fn retry_live(&mut self, cx: &mut Context<Self>) {
+        self.load_live(cx);
+    }
+
+    pub(crate) fn retry_recs(&mut self, cx: &mut Context<Self>) {
+        self.load_recs(cx);
+    }
+
+    pub(crate) fn retry_yt_history(&mut self, cx: &mut Context<Self>) {
+        self.load_yt_history(cx);
+    }
+
+    pub(crate) fn retry_watch_later(&mut self, cx: &mut Context<Self>) {
+        self.watch_later = Load::Idle;
+        cx.notify();
+    }
+
+    pub(crate) fn retry_description(&mut self, cx: &mut Context<Self>) {
+        self.description_for = None;
+        self.description = Load::Idle;
+        cx.notify();
+    }
+
+    pub(crate) fn retry_transcript(&mut self, cx: &mut Context<Self>) {
+        self.transcript_for = None;
+        self.transcript = Load::Idle;
+        cx.notify();
+    }
+
+    pub(crate) fn retry_comments(&mut self, cx: &mut Context<Self>) {
+        self.comments_for = None;
+        self.comments = Load::Idle;
+        cx.notify();
+    }
+
     pub(crate) fn load_tab(&mut self, cx: &mut Context<Self>) {
         match self.tab {
             Tab::Settings => {}
@@ -456,6 +507,7 @@ impl GpuTube {
                 }
             }
             Edit::Cancel if !self.suggestions.is_empty() => self.clear_suggestions(),
+            Edit::Cancel if self.search_filters_open => self.search_filters_open = false,
             Edit::Cancel => self.close_search(window, cx),
             Edit::Changed => self.request_suggestions(cx),
             Edit::Moved => {}
@@ -570,6 +622,8 @@ impl GpuTube {
     /// Enter search mode (/ or the search icon): full-width field, focused.
     pub(crate) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.left_collapsed = false;
+        self.close_tab_overflow();
+        self.search_filters_open = false;
         if !self.searching {
             self.prev_tab = if self.tab == Tab::Search { Tab::Subscriptions } else { self.tab };
             self.searching = true;
@@ -582,6 +636,7 @@ impl GpuTube {
     /// Leave search mode, back to the tab it was opened from.
     pub(crate) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_suggestions();
+        self.search_filters_open = false;
         self.searching = false;
         self.tab = self.prev_tab;
         window.blur();
@@ -687,11 +742,29 @@ impl GpuTube {
         }
     }
 
+    /// Open the header tab chooser, remembering the Tab ring it should return to.
+    pub(crate) fn open_tab_overflow(&mut self) {
+        if !self.tab_overflow {
+            self.tab_overflow_return = self.kb_focus;
+            self.tab_overflow = true;
+        }
+    }
+
+    /// Close the header tab chooser and restore the Tab ring that opened it.
+    pub(crate) fn close_tab_overflow(&mut self) {
+        if self.tab_overflow || self.tab_overflow_return.is_some() {
+            self.tab_overflow = false;
+            self.kb_focus = self.tab_overflow_return.take();
+        }
+    }
+
     pub(crate) fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.tab = tab;
         self.cycle_lower = false;
         self.left_collapsed = false;
         self.searching = false;
+        self.close_tab_overflow();
+        self.search_filters_open = false;
         if tab == Tab::Downloads {
             self.prune_library();
         }
@@ -747,6 +820,8 @@ impl GpuTube {
         self.topics_changed = false;
         *self.generations.entry("recs").or_insert(0) += 1;
         self.recs = Load::Idle;
+        self.recs_next = None;
+        self.recs_more_requested = false;
         self.load_recs(cx);
         cx.notify();
     }
@@ -756,6 +831,8 @@ impl GpuTube {
         if !self.settings.recommendations {
             return;
         }
+        self.recs_next = None;
+        self.recs_more_requested = false;
         if self.settings.custom_recs {
             let topics = yt::parse_topics(&self.settings.rec_topics);
             if topics.is_empty() {
@@ -765,9 +842,15 @@ impl GpuTube {
             // Share the request generation so a source change invalidates stale rows.
             // None disables both reads and writes to the YouTube home cache.
             let mix = self.settings.mix_topics;
-            self.fetch(cx, "recs", |s| &mut s.recs, None, move |cfg, on| {
-                yt::topic_recommendations(cfg, topics, mix, on)
-            });
+            self.fetch_done(
+                cx,
+                "recs",
+                |s| &mut s.recs,
+                None,
+                Refresh::Replace,
+                move |cfg, on| yt::topic_recommendations(cfg, topics, mix, on).map(|_| None::<String>),
+                |_, _| {},
+            );
             return;
         }
         // Sponsored tiles used to be cached with their 16-character ad id instead of the video id.
@@ -785,16 +868,72 @@ impl GpuTube {
             return;
         }
         // Only the home feed is the same every time, so only it is cached.
-        self.fetch(cx, "recs", |s| &mut s.recs, auth.then(|| "recs".into()), move |cfg, on| {
-            if auth {
-                match yt::recommendations(cfg, on) {
-                    Err(e) if channel.is_none() => return Err(e),
-                    Err(_) => {}
-                    ok => return ok,
+        self.fetch_done(
+            cx,
+            "recs",
+            |s| &mut s.recs,
+            auth.then(|| "recs".into()),
+            Refresh::Replace,
+            move |cfg, on| {
+                if auth {
+                    match yt::recommendations_first(cfg, 60, on) {
+                        Ok(next) => return Ok(next),
+                        Err(e) if channel.is_none() => return Err(e),
+                        Err(_) => {}
+                    }
                 }
+                yt::channel_uploads(cfg, &channel.unwrap(), on).map(|_| None)
+            },
+            |this, next| this.recs_next = next,
+        );
+    }
+
+    /// The last Recommendations row was laid out: fetch the next continuation once.
+    pub(crate) fn recs_end_visible(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.recs_more_requested || self.recs_next.is_none() || self.settings.custom_recs
+            || !self.cfg.has_auth() || !matches!(self.recs, Load::Ready(_)) {
+            return;
+        }
+        self.recs_more_requested = true;
+        cx.defer_in(window, |this, _, cx| {
+            if !this.recs_more_requested {
+                return;
             }
-            yt::channel_uploads(cfg, &channel.unwrap(), on)
+            if this.lower == Lower::Recommended {
+                this.load_more_recs(cx);
+            } else {
+                this.recs_more_requested = false;
+            }
         });
+    }
+
+    fn load_more_recs(&mut self, cx: &mut Context<Self>) {
+        let Some(token) = self.recs_next.clone() else {
+            self.recs_more_requested = false;
+            return;
+        };
+        if matches!(self.recs, Load::Loading(_)) {
+            return;
+        }
+        let seen: HashSet<String> = self.recs.items().iter().map(|v| v.id.clone()).collect();
+        self.fetch_done(
+            cx,
+            "recs",
+            |s| &mut s.recs,
+            Some("recs".into()),
+            Refresh::Append,
+            move |cfg, on| {
+                yt::recommendations_more(cfg, &token, RECS_PAGE, &mut |v| {
+                    if !seen.contains(&v.id) {
+                        on(v);
+                    }
+                })
+            },
+            |this, next| {
+                this.recs_next = next.filter(|next| Some(next) != this.recs_next.as_ref());
+                this.recs_more_requested = false;
+            },
+        );
     }
 
     /// The streams that are live now across all subscriptions (in the active group and not
@@ -848,7 +987,11 @@ impl GpuTube {
             Tab::Settings => return Some(Box::new(std::iter::empty())),
             Tab::Search => Box::new(self.search.items().iter()),
             Tab::Downloads => Box::new(self.library.iter().map(|s| &s.video).filter(|v| self.video_matches(v))),
-            Tab::History => return Some(Box::new(self.continuing().chain(self.history_videos()))),
+            Tab::History => return Some(if self.settings.continue_collapsed {
+                Box::new(self.history_videos())
+            } else {
+                Box::new(self.continuing().chain(self.history_videos()))
+            }),
             _ => {
                 let browser = self.browser_ref(tab);
                 if browser.open.is_some() {
@@ -880,7 +1023,7 @@ impl GpuTube {
 
     pub(crate) fn left_item(&self, mut index: usize) -> Option<Item> {
         let queue: Arc<[Video]> = if self.tab == Tab::History {
-            let count = self.continuing().count();
+            let count = self.continue_rows();
             if index < count {
                 self.continuing().cloned().collect()
             } else {
@@ -908,6 +1051,11 @@ impl GpuTube {
     /// The History tab shows its Shorts list (only while Shorts are on in Settings).
     pub(crate) fn history_shorts(&self) -> bool {
         self.settings.shorts && self.history_view == ChannelView::Shorts
+    }
+
+    /// Number of Continue watching rows currently shown (zero while collapsed).
+    pub(crate) fn continue_rows(&self) -> usize {
+        if self.settings.continue_collapsed { 0 } else { self.continuing().count() }
     }
 
     pub(crate) fn continuing(&self) -> impl Iterator<Item = &Video> {
