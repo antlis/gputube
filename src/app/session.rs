@@ -510,6 +510,8 @@ impl GpuTube {
         self.yt_history_next = None;
         self.yt_history_asked = None;
         self.recs = Load::Idle;
+        self.recs_next = None;
+        self.recs_more_requested = false;
         self.status = None;
         self.status_requested = None;
         if self.local_data() {
@@ -756,6 +758,8 @@ impl GpuTube {
         self.playlists.videos = Load::Idle;
         self.yt_history = Load::Idle;
         self.recs = Load::Idle;
+        self.recs_next = None;
+        self.recs_more_requested = false;
         self.feed = Load::Idle;
         self.live = Load::Idle;
         self.live_at = None;

@@ -104,6 +104,9 @@ stay saved on this device whichever mode you choose.
   reachable with Tab/Enter (or Vim hints), opening the same contextual menu as right-click:
   queue, Watch later, playlist actions, History removal, download and copy actions. Hovering a
   row also shows quick Add to Up next / Watch later buttons without reserving a hidden rail.
+- **Recommendations continue as you scroll**: reaching the bottom of the signed-in home feed
+  fetches YouTube's next continuation page and appends only new videos, showing a loading footer
+  like History while it runs.
 - Lists appear instantly from a local cache and refresh in the background; long lists stream
   in as yt-dlp produces them. History stays virtualized with thousands of entries (rolling
   1,000-entry local history), and visible rows share one history lookup for progress, finished
@@ -172,6 +175,12 @@ stay saved on this device whichever mode you choose.
   are omitted there. Controls wrap to the left edge in a narrow pane. Hovering the channel shows its
   name above "Show this channel's videos". The seek bar shows progress, and with hover controls on
   the hover bar also shows elapsed and total time.
+- **Playback errors** show inside the video square with a plain-language explanation of what
+  failed and likely causes — anonymous-playback or verification blocks, repeated 403/429
+  rejections, unavailable/private/removed videos, network failures, or a stuck/stalled player —
+  plus the underlying player detail when available. **Retry** starts a fresh lookup at the saved
+  position, and **Open in browser** opens the video on YouTube. Long details scroll inside the
+  square while both actions stay pinned at the bottom.
 - **mpv source** appears under Settings → Playback.
   Direct is the default. Native SABR (experimental) uses a separate
   [helper](../tools/sabr-probe/README.md) with no WebView. It can add up to

@@ -80,6 +80,33 @@ fn file(id: &str, format: &str) -> PathBuf {
     dir().join(format!("{}{:.24}.json", prefix(id), format_key))
 }
 
+fn failure_path(id: &str) -> Option<PathBuf> {
+    (id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
+        .then(|| dir().join(format!("{id}.failure")))
+}
+
+/// The last yt-dlp error for a single video, kept beside the answer cache so a playback failure
+/// can explain itself. Cleared when the next lookup succeeds.
+pub(crate) fn failure_note(id: &str) -> Option<String> {
+    let text = std::fs::read_to_string(failure_path(id)?).ok()?;
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.chars().take(800).collect())
+}
+
+pub(crate) fn clear_failure(id: &str) {
+    if let Some(path) = failure_path(id) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn record_failure(id: &str, error: &str) {
+    let Some(path) = failure_path(id) else { return };
+    let note: String = error.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(800).collect();
+    if note.is_empty() { return; }
+    let _ = std::fs::create_dir_all(dir());
+    let _ = std::fs::write(path, note);
+}
+
 /// The newest answer kept for the video `id`, whatever its format: for what it says besides the
 /// links to play (see `storyboard`). Not checked for age: nothing is played from it.
 pub(crate) fn kept_answer(id: &str) -> Option<Vec<u8>> {
@@ -176,6 +203,7 @@ pub fn fetch(cfg: &Config, id: &str, format: &str, expected: u64) -> Result<Dura
     let path = file(id, format);
     if expected != generation() { return Err("prefetch superseded".into()); }
     if let Some(left) = remaining(&path) {
+        clear_failure(id);
         return Ok(left);
     }
     // A speculative worker never queues behind a foreground lookup.
@@ -183,12 +211,14 @@ pub fn fetch(cfg: &Config, id: &str, format: &str, expected: u64) -> Result<Dura
         return Err("prefetch lock unavailable".into());
     };
     if let Some(left) = remaining(&path) {
+        clear_failure(id);
         return Ok(left);
     }
     // Ordinary videos come from YouTube's own player API without starting yt-dlp; anything
     // unusual falls through to the shim/yt-dlp below.
     if let Some(json) = crate::backend::stream::resolve(id, format) {
         keep(&path, &json);
+        clear_failure(id);
         return remaining(&path).ok_or_else(|| "direct answer was not cached".into());
     }
     // On Unix the child shim takes the same lock. Release it before spawning
@@ -202,18 +232,28 @@ pub fn fetch(cfg: &Config, id: &str, format: &str, expected: u64) -> Result<Dura
     cmd.env(DIRECT_TRIED, "1");
     cmd.args(["--no-update", "--no-warnings", "-J", "--flat-playlist", "--sub-format", "ass/srt/best", "--format", format]);
     cmd.args(cfg.cookie_args());
-    let out = cmd
+    let out = match cmd
         .args(["--sub-langs", "all", "--write-srt", "--no-playlist"])
         .arg("--")
         .arg(format!("https://www.youtube.com/watch?v={id}"))
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
         .output()
-        .map_err(|e| format!("yt-dlp: {e}"))?;
+    {
+        Ok(out) => out,
+        Err(e) => {
+            let note = format!("yt-dlp could not start: {e}");
+            record_failure(id, &note);
+            return Err(note);
+        }
+    };
     if !out.status.success() || out.stdout.is_empty() {
-        return Err(yt::short_error(&String::from_utf8_lossy(&out.stderr)));
+        let note = yt::short_error(&String::from_utf8_lossy(&out.stderr));
+        record_failure(id, &note);
+        return Err(note);
     }
     keep(&path, &out.stdout);
+    clear_failure(id);
     remaining(&path).ok_or_else(|| "yt-dlp answer was not cached".into())
 }
 
@@ -478,19 +518,32 @@ fn with_android_client(args: &[String]) -> Vec<String> {
     out
 }
 
-/// `run`, its output kept instead of printed: the exit code and the output.
+/// `run`, its output kept instead of printed: the exit code, output and stderr text.
 #[cfg(unix)]
-fn captured(args: &[String], err: &File) -> Option<(i32, Vec<u8>)> {
+fn captured(args: &[String], err: &File) -> Option<(i32, Vec<u8>, String)> {
     std::fs::create_dir_all(dir()).ok()?;
-    let path = dir().join(format!("quick-{}-{:x}", std::process::id(), SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok()?.as_nanos()));
-    let mut capture = File::options().read(true).write(true).create_new(true).open(&path).ok()?;
-    let _ = std::fs::remove_file(&path);
-    let code = run(args, &capture, err);
+    let stamp = format!("quick-{}-{:x}", std::process::id(), SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok()?.as_nanos());
+    let open = |suffix: &str| -> Option<File> {
+        let path = dir().join(format!("{stamp}-{suffix}"));
+        let file = File::options().read(true).write(true).create_new(true).open(&path).ok()?;
+        let _ = std::fs::remove_file(&path);
+        Some(file)
+    };
+    let mut capture = open("out")?;
+    let mut stderr_capture = open("err")?;
+    let code = run(args, &capture, &stderr_capture);
     let mut out = Vec::new();
     // The run wrote through the same open file: read it from the start.
     capture.seek(SeekFrom::Start(0)).ok()?;
     capture.read_to_end(&mut out).ok()?;
-    Some((code, out))
+    let mut err_bytes = Vec::new();
+    stderr_capture.seek(SeekFrom::Start(0)).ok()?;
+    stderr_capture.read_to_end(&mut err_bytes).ok()?;
+    // Keep mpv's log exactly as before.
+    let mut log = err;
+    let _ = log.write_all(&err_bytes);
+    let err_text = String::from_utf8_lossy(&err_bytes).into_owned();
+    Some((code, out, err_text))
 }
 
 pub(crate) const SEPARATE_ENV: &str = "GPUTUBE_SEPARATE_MPV";
@@ -670,18 +723,28 @@ pub fn run_shim() -> ! {
         }
         std::process::exit(code)
     };
+    let finish = |code: i32, note: Option<&str>| -> ! {
+        if let Some((id, _)) = &ask {
+            if code == 0 {
+                clear_failure(id);
+            } else if let Some(note) = note.filter(|n| !n.trim().is_empty()) {
+                record_failure(id, &yt::short_error(note));
+            }
+        }
+        done(code)
+    };
     // Capture once, before the lookup. Never publish a late result in a new namespace.
     let answer_path = ask.as_ref().map(|(id,format)| file(id,format));
     let _turn = answer_path.as_ref().and_then(|path| wait_turn(path, JOIN_BUDGET));
     if let Some(path) = &answer_path
         && let Some(checked) = checked_retry(path, &fast)
-        && let Some((0, data)) = captured(&checked, &stderr)
+        && let Some((0, data, _)) = captured(&checked, &stderr)
         && !data.is_empty()
     {
         log("verified retry");
         let data = tune_live(data);
         keep(path, &data);
-        done(if (&stdout).write_all(&for_mpv(data)).is_ok() { 0 } else { 1 });
+        finish(if (&stdout).write_all(&for_mpv(data)).is_ok() { 0 } else { 1 }, None);
     }
     let mut json = answer_path.as_ref().filter(|p| fresh(p)).and_then(|p| std::fs::read(p).ok());
     if json.is_some() {
@@ -708,36 +771,36 @@ pub fn run_shim() -> ! {
     }
     if let Some(json) = json {
         // mpv closed the pipe: nobody wants an answer, and yt-dlp must not run a second time.
-        done(if (&stdout).write_all(&for_mpv(json)).is_ok() { 0 } else { 1 });
+        finish(if (&stdout).write_all(&for_mpv(json)).is_ok() { 0 } else { 1 }, None);
     }
     // Links for the app's proxy: the answer is rewritten before mpv gets it.
     if std::env::var_os(RELAY_ENV).is_some() {
         let mut answer = captured(&fast, &stderr);
-        if answer.as_ref().is_none_or(|(code, _)| *code != 0) && jar.is_some() && ask.is_some() {
+        if answer.as_ref().is_none_or(|(code, _, _)| *code != 0) && jar.is_some() && ask.is_some() {
             answer = captured(&args, &stderr);
         }
-        if ask.is_some() && answer.as_ref().is_none_or(|(code, _)| *code != 0) {
-            answer = captured(&with_android_client(&fast), &stderr).filter(|(code, _)| *code == 0).or(answer);
+        if ask.is_some() && answer.as_ref().is_none_or(|(code, _, _)| *code != 0) {
+            answer = captured(&with_android_client(&fast), &stderr).filter(|(code, _, _)| *code == 0).or(answer);
         }
-        let (code, json) = answer.unwrap_or((1, Vec::new()));
+        let (code, json, err_text) = answer.unwrap_or((1, Vec::new(), String::new()));
         log("full lookup");
         let json = if ask.is_some() { tune_live(json) } else { json };
-        done(if (&stdout).write_all(&for_mpv(json)).is_ok() { code } else { 1 });
+        finish(if (&stdout).write_all(&for_mpv(json)).is_ok() { code } else { 1 }, Some(&err_text));
     }
     // Everything else, and a single video that is not the ordinary kind (live, premiere, odd):
     // exactly what was asked.
     if ask.is_some() {
         let mut answer = captured(&fast, &stderr);
-        if answer.as_ref().is_none_or(|(code, _)| *code != 0) && jar.is_some() {
+        if answer.as_ref().is_none_or(|(code, _, _)| *code != 0) && jar.is_some() {
             answer = captured(&args, &stderr);
-            if answer.as_ref().is_some_and(|(code, _)| *code == 0) {
+            if answer.as_ref().is_some_and(|(code, _, _)| *code == 0) {
                 crate::backend::account::forget_kept();
             }
         }
-        if answer.as_ref().is_none_or(|(code, _)| *code != 0) {
-            answer = captured(&with_android_client(&fast), &stderr).filter(|(code, _)| *code == 0).or(answer);
+        if answer.as_ref().is_none_or(|(code, _, _)| *code != 0) {
+            answer = captured(&with_android_client(&fast), &stderr).filter(|(code, _, _)| *code == 0).or(answer);
         }
-        let (code, json) = answer.unwrap_or((1, Vec::new()));
+        let (code, json, err_text) = answer.unwrap_or((1, Vec::new(), String::new()));
         log("full lookup");
         if code == 127 {
             eprintln!("gputube: cannot run yt-dlp");
@@ -748,7 +811,7 @@ pub fn run_shim() -> ! {
                 keep(path, &json);
             }
         }
-        done(if (&stdout).write_all(&for_mpv(json)).is_ok() { code } else { 1 });
+        finish(if (&stdout).write_all(&for_mpv(json)).is_ok() { code } else { 1 }, Some(&err_text));
     }
     let single_video = ask.is_none() && args.iter().rev().find_map(|a| yt::parse_video_link(a)).is_some();
     let mut code = run(&fast, &stdout, &stderr);
@@ -793,6 +856,9 @@ pub fn run_shim() -> ! {
         && let Ok(out) = tools::ytdlp().args(checked).output()
         && out.status.success() && !out.stdout.is_empty()
     {
+        if let Some((id, _)) = &ask {
+            clear_failure(id);
+        }
         let data = tune_live(out.stdout);
         keep(path, &data);
         let ok = std::io::stdout().write_all(&for_mpv(data)).is_ok();
@@ -818,15 +884,21 @@ pub fn run_shim() -> ! {
         let ok = std::io::stdout().write_all(&for_mpv(json)).is_ok();
         std::process::exit(if ok { 0 } else { 1 })
     }
-    if ask.is_some() {
+    if let Some((id, _)) = &ask {
         match tools::ytdlp().args(args).output() {
             Ok(out) => {
+                if out.status.success() {
+                    clear_failure(id);
+                } else {
+                    record_failure(id, &yt::short_error(&String::from_utf8_lossy(&out.stderr)));
+                }
                 let json = tune_live(out.stdout);
                 let ok = std::io::stdout().write_all(&for_mpv(json)).is_ok();
                 let _ = std::io::stderr().write_all(&out.stderr);
                 std::process::exit(if ok { out.status.code().unwrap_or(1) } else { 1 });
             }
             Err(e) => {
+                record_failure(id, &format!("yt-dlp could not start: {e}"));
                 eprintln!("gputube: cannot run yt-dlp: {e}");
                 std::process::exit(127);
             }

@@ -770,7 +770,7 @@ impl GpuTube {
             Thumb::Pending => screen = screen.child(pulse("screen-skeleton", div().size_full().bg(themed(HOVER)))),
             Thumb::Missing => {}
         }
-        if self.loading && !self.pip && self.casting.is_none() {
+        if self.loading && !self.pip && self.casting.is_none() && self.playback_error.is_none() {
             screen = screen.child(
                 div()
                     .id("screen-loading")
@@ -880,7 +880,7 @@ impl GpuTube {
         }
         // Nothing playing yet (e.g. after startup): clicking the picture starts it. The playback
         // buttons under the video are replaced by the hover bar, which exists only in mpv's window.
-        if !full && !self.pip && !self.loading && self.state.is_none() && self.hover_controls() {
+        if !full && !self.pip && !self.loading && self.state.is_none() && self.playback_error.is_none() && self.hover_controls() {
             let v = video.clone();
             screen = screen.child(
                 div().id("screen-play").absolute().top_0().left_0().size_full().child(
@@ -954,6 +954,119 @@ impl GpuTube {
                 .top_0()
                 .left_0()
                 .size_full(),
+            );
+        }
+        if let Some(error) = self.playback_error.clone() {
+            let open_video = video.clone();
+            screen = screen.child(
+                div()
+                    .id("playback-error")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .p_3()
+                    .bg(gpui::black().opacity(0.9))
+                    .child(
+                        div()
+                            .id("playback-error-body")
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_2()
+                            .pt_1()
+                            .pb_1()
+                            .child(svg().path(icons::path("alert")).flex_none().size(px(30.)).text_color(gpui::white()))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .max_w(px(600.))
+                                    .text_center()
+                                    .whitespace_normal()
+                                    .text_size(px(16.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(gpui::white())
+                                    .child(error.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .max_w(px(600.))
+                                    .text_center()
+                                    .whitespace_normal()
+                                    .text_size(px(12.5))
+                                    .text_color(gpui::white().opacity(0.9))
+                                    .child(error.explanation.clone()),
+                            )
+                            .when_some(error.detail.clone(), |d, detail| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .max_w(px(600.))
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(gpui::white().opacity(0.12))
+                                        .text_size(px(11.))
+                                        .text_color(gpui::white().opacity(0.72))
+                                        .whitespace_normal()
+                                        .child(format!("Player detail: {detail}")),
+                                )
+                            })
+                            .scrollbar(self.settings.scrollbars),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_wrap()
+                            .justify_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("playback-retry")
+                                    .px_4()
+                                    .py(px(6.))
+                                    .rounded_full()
+                                    .bg(gpui::white())
+                                    .text_color(gpui::black())
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .cursor_pointer()
+                                    .hover(|d| d.opacity(0.86))
+                                    .child("Retry")
+                                    .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.retry_playback(cx);
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("playback-open-browser")
+                                    .px_4()
+                                    .py(px(6.))
+                                    .rounded_full()
+                                    .bg(gpui::white().opacity(0.16))
+                                    .text_color(gpui::white())
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .cursor_pointer()
+                                    .hover(|d| d.bg(gpui::white().opacity(0.24)))
+                                    .child("Open in browser")
+                                    .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.open_video_in_browser(&open_video, cx);
+                                    }),
+                            ),
+                    ),
             );
         }
         screen

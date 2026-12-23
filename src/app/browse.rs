@@ -820,6 +820,8 @@ impl GpuTube {
         self.topics_changed = false;
         *self.generations.entry("recs").or_insert(0) += 1;
         self.recs = Load::Idle;
+        self.recs_next = None;
+        self.recs_more_requested = false;
         self.load_recs(cx);
         cx.notify();
     }
@@ -829,6 +831,8 @@ impl GpuTube {
         if !self.settings.recommendations {
             return;
         }
+        self.recs_next = None;
+        self.recs_more_requested = false;
         if self.settings.custom_recs {
             let topics = yt::parse_topics(&self.settings.rec_topics);
             if topics.is_empty() {
@@ -838,9 +842,15 @@ impl GpuTube {
             // Share the request generation so a source change invalidates stale rows.
             // None disables both reads and writes to the YouTube home cache.
             let mix = self.settings.mix_topics;
-            self.fetch(cx, "recs", |s| &mut s.recs, None, move |cfg, on| {
-                yt::topic_recommendations(cfg, topics, mix, on)
-            });
+            self.fetch_done(
+                cx,
+                "recs",
+                |s| &mut s.recs,
+                None,
+                Refresh::Replace,
+                move |cfg, on| yt::topic_recommendations(cfg, topics, mix, on).map(|_| None::<String>),
+                |_, _| {},
+            );
             return;
         }
         // Sponsored tiles used to be cached with their 16-character ad id instead of the video id.
@@ -858,16 +868,72 @@ impl GpuTube {
             return;
         }
         // Only the home feed is the same every time, so only it is cached.
-        self.fetch(cx, "recs", |s| &mut s.recs, auth.then(|| "recs".into()), move |cfg, on| {
-            if auth {
-                match yt::recommendations(cfg, on) {
-                    Err(e) if channel.is_none() => return Err(e),
-                    Err(_) => {}
-                    ok => return ok,
+        self.fetch_done(
+            cx,
+            "recs",
+            |s| &mut s.recs,
+            auth.then(|| "recs".into()),
+            Refresh::Replace,
+            move |cfg, on| {
+                if auth {
+                    match yt::recommendations_first(cfg, 60, on) {
+                        Ok(next) => return Ok(next),
+                        Err(e) if channel.is_none() => return Err(e),
+                        Err(_) => {}
+                    }
                 }
+                yt::channel_uploads(cfg, &channel.unwrap(), on).map(|_| None)
+            },
+            |this, next| this.recs_next = next,
+        );
+    }
+
+    /// The last Recommendations row was laid out: fetch the next continuation once.
+    pub(crate) fn recs_end_visible(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.recs_more_requested || self.recs_next.is_none() || self.settings.custom_recs
+            || !self.cfg.has_auth() || !matches!(self.recs, Load::Ready(_)) {
+            return;
+        }
+        self.recs_more_requested = true;
+        cx.defer_in(window, |this, _, cx| {
+            if !this.recs_more_requested {
+                return;
             }
-            yt::channel_uploads(cfg, &channel.unwrap(), on)
+            if this.lower == Lower::Recommended {
+                this.load_more_recs(cx);
+            } else {
+                this.recs_more_requested = false;
+            }
         });
+    }
+
+    fn load_more_recs(&mut self, cx: &mut Context<Self>) {
+        let Some(token) = self.recs_next.clone() else {
+            self.recs_more_requested = false;
+            return;
+        };
+        if matches!(self.recs, Load::Loading(_)) {
+            return;
+        }
+        let seen: HashSet<String> = self.recs.items().iter().map(|v| v.id.clone()).collect();
+        self.fetch_done(
+            cx,
+            "recs",
+            |s| &mut s.recs,
+            Some("recs".into()),
+            Refresh::Append,
+            move |cfg, on| {
+                yt::recommendations_more(cfg, &token, RECS_PAGE, &mut |v| {
+                    if !seen.contains(&v.id) {
+                        on(v);
+                    }
+                })
+            },
+            |this, next| {
+                this.recs_next = next.filter(|next| Some(next) != this.recs_next.as_ref());
+                this.recs_more_requested = false;
+            },
+        );
     }
 
     /// The streams that are live now across all subscriptions (in the active group and not

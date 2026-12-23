@@ -69,6 +69,7 @@ const ICONS: &[(&str, &str)] = &[
     ("trash", icon!(r#"<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>"#)),
     ("copy", icon!(r#"<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>"#)),
     ("close", icon!(r#"<path d="M6 6l12 12M18 6L6 18"/>"#)),
+    ("alert", icon!(r#"<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/>"#)),
     ("refresh", icon!(r#"<path d="M21 12a9 9 0 1 1-2.6-6.4L21 8M21 3v5h-5"/>"#)),
     ("speaker", icon!(r#"<path d="M11 5L6 9H2v6h4l5 4z"/>"#)),
     ("volume", icon!(r#"<path d="M11 5L6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>"#)),

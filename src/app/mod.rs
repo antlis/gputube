@@ -108,6 +108,14 @@ impl SettingsSection {
     }
 }
 
+/// A playback failure shown over the video square with Retry / Open in browser.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PlaybackError {
+    pub(crate) title: String,
+    pub(crate) explanation: String,
+    pub(crate) detail: Option<String>,
+}
+
 /// The last History removal, enough to put the exact entry and its neighbors back.
 pub(crate) struct HistoryUndo {
     pub(crate) id: String,
@@ -139,8 +147,14 @@ pub(crate) struct GpuTube {
     /// When YouTube's history was last asked for in this session (the startup list is the one
     /// saved last time).
     pub(crate) yt_history_asked: Option<Instant>,
+    /// The current playback failure, drawn over the video square until Retry or another video.
+    pub(crate) playback_error: Option<PlaybackError>,
     pub(crate) playlists: Browser,
     pub(crate) recs: Load<Video>,
+    /// InnerTube continuation token for the next recommendations page, if any.
+    pub(crate) recs_next: Option<String>,
+    /// A bottom scroll already requested the next recommendations page.
+    pub(crate) recs_more_requested: bool,
     pub(crate) topics_changed: bool,
     /// Watch later, for its tab under the player; fetched when the tab is first shown.
     pub(crate) watch_later: Load<Video>,
@@ -588,8 +602,11 @@ impl GpuTube {
             posted: store::load_data::<HashMap<String, String>>("posted").unwrap_or_default(),
             posted_asked: HashSet::new(),
             yt_history_asked: None,
+            playback_error: None,
             playlists: Browser::new(),
             recs: Load::Idle,
+            recs_next: None,
+            recs_more_requested: false,
             topics_changed: false,
             watch_later: Load::Idle,
             description: Load::Idle,
@@ -957,7 +974,7 @@ impl GpuTube {
             self.show_keys = !self.show_keys;
             cx.notify();
         }
-        let state = state.filter(|s| !s.idle && !self.loading);
+        let state = if self.playback_error.is_some() { None } else { state.filter(|s| !s.idle && !self.loading) };
         if let (Some(s), Some(v), true) = (&state, &self.current, self.casting.is_none()) {
             // Finished videos restart from the beginning next time, and show as watched.
             let finished = s.duration > 0. && s.position > s.duration - 15.;

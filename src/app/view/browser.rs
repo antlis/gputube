@@ -728,26 +728,33 @@ impl GpuTube {
             .min_h_0()
             .child(list)
             .when(!self.history_local() && self.history_more_requested && matches!(self.yt_history, Load::Loading(_)), |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .h(px(32.))
-                        .border_t_1()
-                        .border_color(themed(BORDER))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap_2()
-                        .text_xs()
-                        .text_color(themed(MUTED))
-                        .child(svg().path(icons::path("refresh")).size(px(14.)).text_color(themed(MUTED)).with_animation(
-                            "history-more-spin", Animation::new(Duration::from_millis(900)).repeat(), |s, t| {
-                                s.with_transformation(Transformation::rotate(radians(t * std::f32::consts::TAU)))
-                            },
-                        ))
-                        .child("Loading older videos…"),
-                )
+                d.child(Self::loading_more_footer("history-more-spin", "Loading older videos…"))
             })
+            .into_any_element()
+    }
+
+    fn loading_more_footer(animation: &'static str, label: &'static str) -> gpui::AnyElement {
+        div()
+            .flex_none()
+            .h(px(32.))
+            .border_t_1()
+            .border_color(themed(BORDER))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .text_xs()
+            .text_color(themed(MUTED))
+            .child(
+                svg()
+                    .path(icons::path("refresh"))
+                    .size(px(14.))
+                    .text_color(themed(MUTED))
+                    .with_animation(animation, Animation::new(Duration::from_millis(900)).repeat(), |s, t| {
+                        s.with_transformation(Transformation::rotate(radians(t * std::f32::consts::TAU)))
+                    }),
+            )
+            .child(label)
             .into_any_element()
     }
 
@@ -764,6 +771,8 @@ impl GpuTube {
             .collect();
         let in_up_next = list_id == "up-next";
         let in_history = list_id == "history";
+        let in_recs = list_id == "recs";
+        let row_count = videos.len();
         let playlist = if list_id == "group" && self.tab == Tab::Playlists {
             self.playlists.open.clone()
         } else if list_id == "watch-later" {
@@ -777,7 +786,10 @@ impl GpuTube {
         uniform_list(
             list_id,
             videos.len(),
-            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+            cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                if in_recs && !range.is_empty() && range.end >= row_count {
+                    this.recs_end_visible(window, cx);
+                }
                 range
                     .map(|i| {
                         let seen = seen[i];
@@ -1536,6 +1548,17 @@ impl GpuTube {
             let had_other_videos = self.recs.items().iter().any(|r| Some(&r.id) != current.as_ref());
             return self.status(if had_other_videos { "No unwatched recommendations." } else { "No recommendations." });
         }
-        self.video_list("recs", &v, None, cx)
+        let list = self.video_list("recs", &v, None, cx);
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(list)
+            .when(
+                self.recs_more_requested && matches!(self.recs, Load::Loading(_)),
+                |d| d.child(Self::loading_more_footer("recs-more-spin", "Loading more recommendations…")),
+            )
+            .into_any_element()
     }
 }

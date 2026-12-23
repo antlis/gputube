@@ -51,6 +51,9 @@ pub(crate) const COMMENTS_PAGE: usize = 40;
 /// History entries fetched per page: the first fetch, and each time the list nears its bottom.
 pub(crate) const HISTORY_PAGE: usize = 150;
 
+/// Recommendations fetched per "load more" page.
+pub(crate) const RECS_PAGE: usize = 30;
+
 /// A row of the History list: a watched-day heading, or a video (index into the filtered list).
 #[derive(Clone)]
 pub(crate) enum HistoryRow {

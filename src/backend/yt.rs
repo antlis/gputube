@@ -728,8 +728,41 @@ pub fn history_more(cfg: &Config, account: Option<Arc<Account>>, token: &str, li
     Ok(page.next)
 }
 
-pub fn recommendations(cfg: &Config, on: &mut dyn FnMut(Video)) -> Result<(), String> {
-    list(cfg, ":ytrec", 60, on)
+/// The signed-in home feed's first page, with its continuation token for later scrolls. Falls
+/// back to yt-dlp's `:ytrec` (which has no continuation) if InnerTube has nothing usable.
+pub fn recommendations_first(cfg: &Config, limit: usize, on: &mut dyn FnMut(Video)) -> Result<Option<String>, String> {
+    let start = std::time::Instant::now();
+    let result = crate::backend::account::with_shared(cfg, |a| a.browse_page(Some("FEwhat_to_watch"), None, limit));
+    match result {
+        Ok(page) if !page.videos.is_empty() => {
+            let count = page.videos.len();
+            for video in page.videos {
+                on(video);
+            }
+            timing(&format!("innertube recommendations ({count})"), start);
+            Ok(page.next)
+        }
+        Err(e) if e == crate::backend::account::SIGNED_OUT => Err(e),
+        other => {
+            if let Err(e) = other {
+                timing(&format!("innertube recommendations failed ({e})"), start);
+            }
+            videos(cfg, ":ytrec", limit, on).map(|_| None)
+        }
+    }
+}
+
+/// One later page of the signed-in home feed from the token `recommendations_first` or an
+/// earlier call returned.
+pub fn recommendations_more(cfg: &Config, token: &str, limit: usize, on: &mut dyn FnMut(Video)) -> Result<Option<String>, String> {
+    let start = std::time::Instant::now();
+    let page = crate::backend::account::with_shared(cfg, |a| a.browse_page(None, Some(token), limit))?;
+    let count = page.videos.len();
+    for video in page.videos {
+        on(video);
+    }
+    timing(&format!("innertube recommendations more ({count})"), start);
+    Ok(page.next)
 }
 
 /// Fallback "recommendations" without login: latest uploads of the given channel.

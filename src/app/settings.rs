@@ -75,6 +75,8 @@ impl GpuTube {
         self.yt_history = Load::Idle;
         self.yt_history_next = None;
         self.yt_history_asked = None;
+        self.recs_next = None;
+        self.recs_more_requested = false;
         self.status = None;
         self.status_requested = None;
         self.playlist_owner = None;

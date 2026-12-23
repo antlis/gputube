@@ -6,6 +6,8 @@ may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
 ## Unreleased
 
+- **Playback errors now appear in the video square** with a plain-language reason and likely cause, the underlying yt-dlp/player detail when available, and **Retry** and **Open in browser** actions. Anonymous-playback blocks, repeated HTTP 403/429 rejections, unavailable, private or removed videos, network failures and stuck or stalled players each explain what happened and what to try. The explanation scrolls inside small players while the actions stay visible.
+- **Recommendations load more as you reach the bottom** of the signed-in home feed, appending YouTube's next continuation page without repeating videos. A loading footer matching History shows while the next page is fetched.
 - Review polish: Local only lists no longer suggest signing in when they fail, failing playlists/channels restore the Tab focus ring when their menu closes, pasted video links ignore attached playlist params, History rows share one progress/watched lookup per frame, and the focus ring stays high-contrast over accent-filled buttons in both themes. Channel, playlist and picker overlays now honor Reduce motion like the other optional fades.
 - Settings follow-ups: Open Settings actions from login errors and empty recommendations land on Account and Recommendations, the Download button toggle lives under Controls, shortcut-only settings searches no longer show the empty-state message, and closing the header tab overflow chooser with Escape restores the Tab focus ring.
 - Pasted YouTube links now show the real video title instead of the 11-character id: placeholder titles from flat/direct metadata are rejected and full metadata is fetched.

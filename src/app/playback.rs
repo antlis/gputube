@@ -8,6 +8,90 @@ const STALL: Duration = Duration::from_secs(10);
 /// after this does an idle state mean the load failed.
 pub(super) const LOAD_GRACE: Duration = Duration::from_secs(3);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FailureKind {
+    Load,
+    Stalled,
+    Player,
+}
+
+fn clean_detail(raw: &str) -> Option<String> {
+    let line = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let mut out: String = line.chars().take(480).collect();
+    if line.chars().count() > 480 {
+        out.push('…');
+    }
+    Some(out)
+}
+
+/// Turn a failed lookup or player error into the user-facing explanation shown on the video.
+fn playback_failure(raw: Option<&str>, connected: bool, kind: FailureKind) -> PlaybackError {
+    let text = raw.unwrap_or("").trim();
+    let lower = text.to_ascii_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
+    let detail = clean_detail(text);
+    let (title, explanation) = if has(&[
+        "not a bot",
+        "sign in to confirm",
+        "confirm your age",
+        "login_required",
+        "age_check_required",
+        "age-restricted",
+        "use --cookies",
+        "members-only",
+        "join this channel",
+        "private video",
+    ]) {
+        if connected {
+            (
+                "YouTube requested verification",
+                "YouTube refused to provide a video stream until this request was verified again. Your account is connected, but a browser sign-in can expire or be rotated by YouTube without you logging out, and its bot check can also reject a session or network.\n\nReconnect your YouTube account in Settings → Account, try another network, then select Retry.",
+            )
+        } else {
+            (
+                "YouTube blocked anonymous playback",
+                "YouTube refused to give this app a playable stream because the playback request was anonymous. YouTube applies this bot check to some videos, networks and IP addresses, and it can start suddenly even though the same video still plays in your browser — the browser has a signed-in session.\n\nConnect your YouTube account in Settings → Account (choose the browser profile where you are signed in), or try another network, then select Retry.",
+            )
+        }
+    } else if has(&["403", "forbidden"]) {
+        (
+            "YouTube refused the stream (HTTP 403)",
+            "The video server rejected the stream URLs even after the app refreshed them and tried again. The links may have expired, or YouTube refused this network, IP address, age check or session.\n\nSelect Retry to fetch fresh links. If it repeats, reconnect your account in Settings → Account, try another network, or open the video in your browser.",
+        )
+    } else if has(&["429", "too many requests"]) {
+        (
+            "YouTube rate-limited this video (HTTP 429)",
+            "YouTube asked the app to slow down and did not provide a playable stream. This usually clears shortly, or after switching networks.\n\nWait a little and select Retry, or open the video in your browser.",
+        )
+    } else if has(&["404", "unavailable", "not available", "has been removed", "deleted video", "no playable stream", "no video formats"]) {
+        (
+            "This video isn't available",
+            "YouTube has no playable stream for this video from this app. It may be private, removed, region-restricted, age-restricted or awaiting release.\n\nOpen it in your browser to check whether it plays there. If it only fails here, reconnect your account in Settings → Account or try another network.",
+        )
+    } else if has(&["timed out", "timeout", "connection refused", "connection reset", "network is unreachable", "failed to resolve", "temporary failure", "resolve host", "broken pipe", "ssl"]) {
+        (
+            "Couldn't reach YouTube's video server",
+            "The lookup or media request failed while connecting to YouTube. The connection may be offline, blocked by a proxy/VPN, or timing out.\n\nCheck the network (and any proxy in Settings → Advanced), then select Retry or open the video in your browser.",
+        )
+    } else if kind == FailureKind::Player {
+        (
+            "The player couldn't start this video",
+            "mpv did not accept the video or the player stopped before opening it. The previous video may still be holding the player, or the playback engine could not start.\n\nSelect Retry to start a fresh player. If it keeps failing, open the video in your browser or check the mpv path in Settings.",
+        )
+    } else if kind == FailureKind::Stalled {
+        (
+            "YouTube stopped sending this video",
+            "Playback made no progress after the app refreshed the stream links and tried again. YouTube's servers may have dropped the stream, or the chosen quality/format may not be delivered on this connection.\n\nSelect Retry; if it repeats, try another quality, reconnect your account in Settings → Account, or open the video in your browser.",
+        )
+    } else {
+        (
+            "YouTube didn't return a playable stream",
+            "The app refreshed the video's stream links and retried once, but YouTube still gave nothing mpv could play. The video may be private, removed, region-restricted, age-restricted, or YouTube may be blocking anonymous or automated playback from this network.\n\nSelect Retry. If it fails again, open the video in your browser to check it, connect your account in Settings → Account, or try another network.",
+        )
+    };
+    PlaybackError { title: title.to_string(), explanation: explanation.to_string(), detail }
+}
+
 /// Bound startup IPC only. Slow connections fall back to the normal cadence.
 pub(super) fn poll_delay(loading: bool, elapsed: Duration, until_tick: Duration) -> Duration {
     if !loading || elapsed >= Duration::from_secs(3) { return until_tick; }
@@ -140,6 +224,7 @@ impl GpuTube {
         let can_overlay = self.embed.as_ref().is_some_and(|e| e.borrow().can_overlay());
         let visible = self.player.alive()
             && !(self.loading && self.hide_while_loading)
+            && self.playback_error.is_none()
             && self.picker.is_none()
             && !self.show_keys
             && !self.pip
@@ -359,6 +444,8 @@ impl GpuTube {
         if self.loading && yt::timing_on() {
             yt::timing(&format!("playback attempt={} result=replaced", self.load_attempt), self.load_requested);
         }
+        self.playback_error = None;
+        prefetch::clear_failure(&video.id);
         self.load_attempt += 1;
         self.load_requested = Instant::now();
         crate::backend::media_preload::promote(&video.id);
@@ -503,11 +590,47 @@ impl GpuTube {
             yt::timing(&format!("playback attempt={} backend=Mpv restart={restarts} accepted={accepted} dispatch", self.load_attempt), self.load_requested);
         }
         if let Err(e) = result {
-            self.notice = Some(format!("Couldn't start the player: {e}"));
+            self.current = Some(video);
+            self.loading = false;
+            self.hide_while_loading = false;
+            self.stall = None;
+            self.state = None;
+            self.playback_error = Some(playback_failure(Some(&e), self.cfg.has_auth(), FailureKind::Player));
+            self.player.stop();
+            self.sync_embed();
+            return;
         }
         self.current = Some(video);
         self.loading = true;
         self.load_started = Instant::now();
+    }
+
+    fn fail_playback(&mut self, video: &Video, kind: FailureKind, player_error: Option<&str>, cx: &mut Context<Self>) {
+        let note = prefetch::failure_note(&video.id);
+        let raw = note.as_deref().or(player_error);
+        self.playback_error = Some(playback_failure(raw, self.cfg.has_auth(), kind));
+        self.loading = false;
+        self.hide_while_loading = false;
+        self.stall = None;
+        self.state = None;
+        self.player.stop();
+        self.sync_embed();
+        cx.notify();
+    }
+
+    /// Retry the failed video from where it was, with a fresh lookup and retry budget.
+    pub(crate) fn retry_playback(&mut self, cx: &mut Context<Self>) {
+        let Some(video) = self.current.clone() else { return };
+        let start = self.history.position(&video.id);
+        self.playback_error = None;
+        self.stall = None;
+        self.stall_retried = None;
+        self.end_retried = None;
+        self.ended = None;
+        self.link_start = Some(start);
+        self.start(video, false);
+        self.sync_embed();
+        cx.notify();
     }
 
     /// A video that plays without moving: mpv shows a black picture at 0:00 when YouTube's video
@@ -531,8 +654,7 @@ impl GpuTube {
                 Some((id, told)) if *id == video.id => {
                     if !*told {
                         *told = true;
-                        self.notice = Some("Playback stopped: the video server dropped the stream.".into());
-                        cx.notify();
+                        self.fail_playback(&video, FailureKind::Stalled, s.error.as_deref(), cx);
                     }
                 }
                 _ => {
@@ -560,9 +682,7 @@ impl GpuTube {
                         Some((id, told)) if *id == video.id => {
                             if !*told {
                                 *told = true;
-                                self.notice = Some("Can't play this video — the video server isn't sending it; try again in a moment.".into());
-                                self.player.stop();
-                                cx.notify();
+                                self.fail_playback(&video, FailureKind::Stalled, s.error.as_deref(), cx);
                             }
                         }
                         _ => {
@@ -597,9 +717,7 @@ impl GpuTube {
                 // Wait for the retry itself: mpv still says idle until the new load starts.
                 if self.load_started.elapsed() > STALL {
                     prefetch::forget(&video.id);
-                    self.notice = Some("Playback failed after refreshing the stream links. Select the video to retry.".into());
-                    self.player.stop();
-                    cx.notify();
+                    self.fail_playback(&video, FailureKind::Load, s.error.as_deref(), cx);
                     return;
                 }
             }
@@ -612,9 +730,7 @@ impl GpuTube {
                         Some((id, told)) if *id == video.id => {
                             if !*told {
                                 *told = true;
-                                self.notice = Some("Can't play this video — the player is stuck on the last one; try again.".into());
-                                self.player.stop();
-                                cx.notify();
+                                self.fail_playback(&video, FailureKind::Player, s.error.as_deref(), cx);
                             }
                         }
                         _ => {
@@ -642,6 +758,9 @@ impl GpuTube {
                     cx.notify();
                     return;
                 }
+                if self.load_started.elapsed() > LOAD_GRACE {
+                    self.fail_playback(&video, FailureKind::Load, s.error.as_deref(), cx);
+                }
             }
             return;
         };
@@ -655,8 +774,7 @@ impl GpuTube {
                     Some((id, told)) if *id == video.id => {
                         if !*told {
                             *told = true;
-                            self.notice = Some("YouTube's video server isn't sending this video; try again in a moment".into());
-                            cx.notify();
+                            self.fail_playback(&video, FailureKind::Stalled, s.error.as_deref(), cx);
                         }
                     }
                     _ => {
@@ -1000,6 +1118,40 @@ mod tests {
         let idle = player::State { idle: true, ..Default::default() };
         assert!(!load_finished(&idle, Some("stream"), waited(1)));
         assert!(load_finished(&idle, Some("stream"), waited(4)));
+    }
+
+    #[test]
+    fn playback_failure_explains_anonymous_bot_checks_and_connected_verification() {
+        let raw = "ERROR: [youtube] dQw4w9WgXcQ: Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies for the authentication.";
+        let anon = playback_failure(Some(raw), false, FailureKind::Load);
+        assert_eq!(anon.title, "YouTube blocked anonymous playback");
+        assert!(anon.explanation.contains("request was anonymous"));
+        assert!(anon.explanation.contains("Settings → Account"));
+        assert!(anon.detail.unwrap().contains("not a bot"));
+        let connected = playback_failure(Some(raw), true, FailureKind::Load);
+        assert_eq!(connected.title, "YouTube requested verification");
+        assert!(connected.explanation.contains("Your account is connected"));
+    }
+
+    #[test]
+    fn playback_failure_classifies_http_network_and_unavailable_errors() {
+        let forbidden = playback_failure(Some("HTTP error 403"), true, FailureKind::Load);
+        assert_eq!(forbidden.title, "YouTube refused the stream (HTTP 403)");
+        assert!(forbidden.explanation.contains("refreshed"));
+        let limited = playback_failure(Some("HTTP Error 429: Too Many Requests"), true, FailureKind::Load);
+        assert_eq!(limited.title, "YouTube rate-limited this video (HTTP 429)");
+        let gone = playback_failure(Some("Video unavailable"), true, FailureKind::Load);
+        assert_eq!(gone.title, "This video isn't available");
+        let offline = playback_failure(Some("Failed to resolve host: timed out"), true, FailureKind::Load);
+        assert_eq!(offline.title, "Couldn't reach YouTube's video server");
+        let generic = playback_failure(None, false, FailureKind::Load);
+        assert_eq!(generic.title, "YouTube didn't return a playable stream");
+        assert!(generic.explanation.contains("refreshed"));
+        assert!(generic.explanation.contains("Open") || generic.explanation.contains("open"));
+        let stalled = playback_failure(None, false, FailureKind::Stalled);
+        assert_eq!(stalled.title, "YouTube stopped sending this video");
+        let player = playback_failure(Some("cannot start mpv: not found"), true, FailureKind::Player);
+        assert_eq!(player.title, "The player couldn't start this video");
     }
 
     #[test]
