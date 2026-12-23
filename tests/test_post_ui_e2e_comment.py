@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import post_ui_e2e_comment as post
@@ -33,6 +34,67 @@ class ContainedFileTests(unittest.TestCase):
         (self.out / "dir.png").mkdir()
         self.assertIsNone(post.contained_file(self.out, "link.png"))
         self.assertIsNone(post.contained_file(self.out, "dir.png"))
+
+
+class MediaValidationTests(unittest.TestCase):
+    PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
+    GIF = b"GIF89a" + b"\x00" * 8
+    MP4 = b"\x00\x00\x00\x18ftypisom" + b"\x00" * 8
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.out = (self.tmp / "ui").resolve()
+        self.out.mkdir()
+        (self.out / "shot.png").write_bytes(self.PNG)
+        (self.out / "preview.gif").write_bytes(self.GIF)
+        (self.out / "clip.mp4").write_bytes(self.MP4)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_media_kind_requires_matching_extension_and_magic(self):
+        self.assertEqual(post.media_kind("a.png", self.PNG), "png")
+        self.assertEqual(post.media_kind("a.gif", self.GIF), "gif")
+        self.assertEqual(post.media_kind("a.mp4", self.MP4), "mp4")
+        self.assertIsNone(post.media_kind("a.png", b"<html>not png</html>"))
+        self.assertIsNone(post.media_kind("a.png", self.GIF))
+        self.assertIsNone(post.media_kind("a.html", self.PNG))
+        self.assertIsNone(post.media_kind("a.mp4", b"not mp4"))
+
+    def test_collect_media_skips_non_media_and_keeps_supported_images_video(self):
+        (self.out / "evil.png").write_bytes(b"<html>not media</html>")
+        results = {"cases": [{"screenshots": ["shot.png", "evil.png", "preview.gif"], "video": "clip.mp4"}]}
+        names = [path.name for path in post.collect_media(self.out, results)]
+        self.assertEqual(names, ["shot.png", "preview.gif", "clip.mp4"])
+
+    def test_collect_media_stops_at_total_byte_limit(self):
+        results = {"cases": [{"screenshots": ["shot.png", "preview.gif"]}]}
+        with mock.patch.object(post, "MAX_TOTAL_MEDIA_BYTES", len(self.PNG)):
+            names = [path.name for path in post.collect_media(self.out, results)]
+        self.assertEqual(names, ["shot.png"])
+
+    def test_upload_media_rejects_invalid_media_before_api_calls(self):
+        (self.out / "evil.png").write_bytes(b"<html>not media</html>")
+        with mock.patch.object(post, "api") as api:
+            with self.assertRaises(RuntimeError):
+                post.upload_media("repo", "1", "run", "1", [self.out / "evil.png"])
+        api.assert_not_called()
+
+    def test_upload_media_links_use_commit_sha(self):
+        replies = [
+            (201, {"sha": "blob1"}),
+            (201, {"sha": "tree1"}),
+            (201, {"sha": "commit1"}),
+            (404, "not found"),
+            (201, {}),
+        ]
+        with mock.patch.object(post, "api", side_effect=replies) as api:
+            urls, branch, previous = post.upload_media("repo", "1", "123", "2", [self.out / "shot.png"])
+        self.assertEqual(branch, "ui-e2e-media-pr-1")
+        self.assertIsNone(previous)
+        self.assertEqual(urls["shot.png"], "https://raw.githubusercontent.com/repo/commit1/run-123-2/shot.png")
+        self.assertEqual(api.call_count, len(replies))
 
 
 class CommentRenderingTests(unittest.TestCase):

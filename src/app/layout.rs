@@ -41,31 +41,35 @@ impl GpuTube {
         if self.cinematic { CINEMATIC_PLAYER } else { self.settings.player }
     }
 
+    /// Put back the split, tab, focus ring and list scrolls saved when Cinematic was entered.
+    fn restore_cinematic_saved(&mut self) {
+        let Some(saved) = self.cinematic_saved.take() else { return };
+        self.settings.split = saved.split;
+        self.settings.player = saved.player;
+        self.lower_full = saved.lower_full;
+        self.player_full = saved.player_full;
+        self.left_collapsed = saved.left_collapsed;
+        self.right_collapsed = saved.right_collapsed;
+        self.tab = saved.tab;
+        self.lower = saved.lower;
+        self.kb_focus = saved.kb_focus;
+        self.focus_return = saved.focus_return;
+        self.vim_cursor = saved.vim_cursor;
+        self.vim_list = saved.vim_list;
+        self.vim_scroll.scroll_to_item(saved.vim_top, ScrollStrategy::Top);
+        self.history_list.scroll_to(gpui::ListOffset {
+            item_ix: saved.history_top.0,
+            offset_in_item: px(saved.history_top.1),
+        });
+    }
+
     /// Toggle the reversible Cinematic viewing mode. It never changes playback or saved settings;
     /// leaving restores the previous split, tab, focus ring and list scroll positions.
     pub(crate) fn toggle_cinematic_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.cinematic {
             self.cinematic = false;
             self.cinematic_queue_open = false;
-            if let Some(saved) = self.cinematic_saved.take() {
-                self.settings.split = saved.split;
-                self.settings.player = saved.player;
-                self.lower_full = saved.lower_full;
-                self.player_full = saved.player_full;
-                self.left_collapsed = saved.left_collapsed;
-                self.right_collapsed = saved.right_collapsed;
-                self.tab = saved.tab;
-                self.lower = saved.lower;
-                self.kb_focus = saved.kb_focus;
-                self.focus_return = saved.focus_return;
-                self.vim_cursor = saved.vim_cursor;
-                self.vim_list = saved.vim_list;
-                self.vim_scroll.scroll_to_item(saved.vim_top, ScrollStrategy::Top);
-                self.history_list.scroll_to(gpui::ListOffset {
-                    item_ix: saved.history_top.0,
-                    offset_in_item: px(saved.history_top.1),
-                });
-            }
+            self.restore_cinematic_saved();
             self.tab_overflow = false;
             self.tab_overflow_return = None;
             self.kb_hold = self.kb_focus.is_some();
@@ -379,9 +383,14 @@ impl GpuTube {
     }
 
     pub(crate) fn reset_splits(&mut self, cx: &mut Context<Self>) {
+        if self.cinematic {
+            self.restore_cinematic_saved();
+        }
         self.cinematic = false;
         self.cinematic_queue_open = false;
         self.cinematic_saved = None;
+        self.tab_overflow = false;
+        self.tab_overflow_return = None;
         self.settings.split = 0.5;
         self.settings.player = 0.5;
         self.left_collapsed = false;

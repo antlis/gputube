@@ -844,7 +844,7 @@ impl GpuTube {
         } else {
             (pos, gpui::Corner::TopLeft)
         };
-        let cut_hole = self.player_menu && over_player;
+        let cut_hole = over_player;
         let hole_embed = self.embed.clone();
         let hole = cut_hole.then(|| {
             canvas(

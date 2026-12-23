@@ -411,17 +411,10 @@ impl GpuTube {
         playlist: Option<Group>,
         in_history: bool,
         in_continue: bool,
-        watch: Option<WatchState>,
+        watch: WatchState,
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
         let playing = self.current.as_ref().is_some_and(|c| c.id == video.id);
-        let watch = watch.or_else(|| {
-            self.history.items.iter().find(|w| w.video.id == video.id).map(|w| WatchState {
-                position: if w.video.live { 0.0 } else { w.position },
-                finished: w.finished,
-                watched_at: w.watched_at,
-            })
-        }).unwrap_or_default();
         let (resume, finished, watched_at) = (watch.position, watch.finished, watch.watched_at);
         let progress = match (resume, video.duration) {
             _ if finished => Some(1.),
@@ -665,6 +658,17 @@ impl GpuTube {
             .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.play(video.clone(), Some(queue.clone()), cx))
     }
 
+    /// Local watch state indexed by video id for the rows drawn this frame.
+    fn history_watch_map(&self) -> Arc<HashMap<String, WatchState>> {
+        Arc::new(self.history.items.iter().map(|w| {
+            (w.video.id.clone(), WatchState {
+                position: if w.video.live { 0.0 } else { w.position },
+                finished: w.finished,
+                watched_at: w.watched_at,
+            })
+        }).collect())
+    }
+
     /// History, with a heading before each watched day. Headings are not selectable; `left` is
     /// still the video index the Vim selection starts at.
     pub(crate) fn render_history_list(&mut self, videos: Arc<[Video]>, left: Option<usize>, history_by_id: Arc<HashMap<String, WatchState>>, cx: &mut Context<Self>) -> AnyElement {
@@ -713,7 +717,7 @@ impl GpuTube {
                     .into_any_element(),
                 HistoryRow::Video(i) => {
                     let selected = left.is_some_and(|o| this.vim_selected(o + i));
-                    let watch = history_by_id.get(&videos[*i].id).copied();
+                    let watch = history_by_id.get(&videos[*i].id).copied().unwrap_or_default();
                     this.video_row(("history", ix), videos[*i].clone(), queue.clone(), false, false, selected, None, true, false, watch, cx).into_any_element()
                 }
             }
@@ -783,6 +787,7 @@ impl GpuTube {
         // Watched: finished here, or in your YouTube history. Not dimmed in History itself.
         let watched = if in_history { HashSet::new() } else { self.watched_ids() };
         let seen: Vec<bool> = videos.iter().map(|v| watched.contains(v.id.as_str())).collect();
+        let watch_by_id = self.history_watch_map();
         uniform_list(
             list_id,
             videos.len(),
@@ -794,7 +799,8 @@ impl GpuTube {
                     .map(|i| {
                         let seen = seen[i];
                         let selected = left.is_some_and(|o| this.vim_selected(o + i));
-                        this.video_row(i, videos[i].clone(), videos.clone(), seen, in_up_next, selected, playlist.clone(), in_history, false, None, cx)
+                        let watch = watch_by_id.get(&videos[i].id).copied().unwrap_or_default();
+                        this.video_row(i, videos[i].clone(), videos.clone(), seen, in_up_next, selected, playlist.clone(), in_history, false, watch, cx)
                     })
                     .collect()
             }),
@@ -1049,17 +1055,13 @@ impl GpuTube {
             }
         }
         if continuing_count == 0 {
-            let history_by_id: Arc<HashMap<String, WatchState>> = Arc::new(self.history.items.iter().map(|w| {
-                (w.video.id.clone(), WatchState { position: if w.video.live { 0.0 } else { w.position }, finished: w.finished, watched_at: w.watched_at })
-            }).collect());
+            let history_by_id = self.history_watch_map();
             return self.render_history_list(videos, Some(0), history_by_id, cx);
         }
         let row_h = video_row_h(self.settings.compact_rows);
         let label = |text: &'static str| div().px_3().pt_3().pb_1().text_xs().text_color(themed(MUTED)).child(text);
         let queue: Arc<[Video]> = partial.into();
-        let history_by_id: Arc<HashMap<String, WatchState>> = Arc::new(self.history.items.iter().map(|w| {
-            (w.video.id.clone(), WatchState { position: if w.video.live { 0.0 } else { w.position }, finished: w.finished, watched_at: w.watched_at })
-        }).collect());
+        let history_by_id = self.history_watch_map();
         let offset = if collapsed { 0 } else { queue.len() };
         let heading = div()
             .flex()
@@ -1098,7 +1100,7 @@ impl GpuTube {
                             range
                                 .map(|i| {
                                     let selected = this.vim_selected(i);
-                                    let watch = history_by_id.get(&queue[i].id).copied();
+                                    let watch = history_by_id.get(&queue[i].id).copied().unwrap_or_default();
                                     this.video_row(("continue", i), queue[i].clone(), queue.clone(), false, false, selected, None, true, true, watch, cx)
                                 })
                                 .collect()

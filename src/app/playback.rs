@@ -220,7 +220,7 @@ impl GpuTube {
     /// Show mpv's window only when it has something current to show and nothing covers it.
     pub(crate) fn sync_embed(&mut self) {
         let menu_over_player = self.video_menu.as_ref().is_some_and(|m| m.2);
-        let cut_hole = self.player_menu && menu_over_player;
+        let cut_hole = menu_over_player;
         let can_overlay = self.embed.as_ref().is_some_and(|e| e.borrow().can_overlay());
         let visible = self.player.alive()
             && !(self.loading && self.hide_while_loading)

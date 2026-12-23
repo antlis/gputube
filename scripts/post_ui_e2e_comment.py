@@ -21,6 +21,8 @@ MARKER = "<!-- ui-e2e-media -->"
 MAX_MEDIA_BYTES = 12 * 1024 * 1024
 MAX_RESULTS_BYTES = 1024 * 1024
 MAX_MEDIA_FILES = 200
+MAX_TOTAL_MEDIA_BYTES = 32 * 1024 * 1024
+MAX_API_ERROR_BYTES = 64 * 1024
 MAX_COMMENT_CHARS = 60_000
 TRUNCATION_NOTE = "\n\n_(Comment truncated; see the workflow artifact for the full report.)_"
 BOT_LOGIN = "github-actions[bot]"
@@ -73,17 +75,97 @@ def api(method, path, body=None):
             raw = res.read()
             return res.status, json.loads(raw) if raw else {}
     except urllib.error.HTTPError as e:
-        raw = e.read().decode(errors="replace")
-        return e.code, raw
+        raw = e.read(MAX_API_ERROR_BYTES + 1)
+        text = raw[:MAX_API_ERROR_BYTES].decode(errors="replace")
+        if len(raw) > MAX_API_ERROR_BYTES:
+            text += "…"
+        return e.code, text
+
+
+def media_kind(name, head):
+    """Media type from an allowed extension and matching magic bytes, or None."""
+    suffix = Path(name).suffix.lower()
+    if suffix == ".png" and head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if suffix in (".jpg", ".jpeg") and head.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    if suffix == ".gif" and head.startswith((b"GIF87a", b"GIF89a")):
+        return "gif"
+    if suffix == ".webp" and len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    if suffix == ".mp4" and len(head) >= 12 and head[4:8] == b"ftyp":
+        return "mp4"
+    if suffix == ".webm" and head.startswith(b"\x1a\x45\xdf\xa3"):
+        return "webm"
+    return None
+
+
+def media_kind_path(path):
+    try:
+        with path.open("rb") as f:
+            head = f.read(16)
+    except OSError:
+        return None
+    return media_kind(path.name, head)
+
+
+def collect_media(out_dir, results):
+    """Validated media files referenced by results, bounded in count and total bytes."""
+    media = []
+    total = 0
+    if not out_dir.exists() or not isinstance(results, dict):
+        return media
+    cases = results.get("cases", [])
+    if not isinstance(cases, list):
+        return media
+    for case in cases:
+        if not isinstance(case, dict):
+            continue
+        for name in case_media_names(case):
+            if len(media) >= MAX_MEDIA_FILES:
+                print(f"[ui-e2e] media limit reached ({MAX_MEDIA_FILES} files)")
+                return media
+            path = contained_file(out_dir, name)
+            if path is None or path in media:
+                continue
+            if media_kind_path(path) is None:
+                print(f"[ui-e2e] skipping non-media file {name}")
+                continue
+            try:
+                size = path.stat().st_size
+            except OSError:
+                continue
+            if size > MAX_MEDIA_BYTES:
+                print(f"[ui-e2e] skipping oversized media {name} ({size} bytes)")
+                continue
+            if total + size > MAX_TOTAL_MEDIA_BYTES:
+                print(f"[ui-e2e] total media limit reached ({MAX_TOTAL_MEDIA_BYTES} bytes)")
+                return media
+            media.append(path)
+            total += size
+    return media
 
 
 def upload_media(repo, pr, run_id, run_attempt, files):
     """Create an orphan commit with the current media on a per-PR branch."""
     branch = f"ui-e2e-media-pr-{pr}"
     prefix = f"run-{run_id}-{run_attempt}"
-    tree = []
+    prepared = []
+    total = 0
     for path in files:
-        content = base64.b64encode(path.read_bytes()).decode()
+        try:
+            raw = path.read_bytes()
+        except OSError as e:
+            raise RuntimeError(f"media read {path.name} failed: {e}") from e
+        if len(raw) > MAX_MEDIA_BYTES or media_kind(path.name, raw[:16]) is None:
+            raise RuntimeError(f"invalid media file {path.name}")
+        total += len(raw)
+        if total > MAX_TOTAL_MEDIA_BYTES:
+            raise RuntimeError(f"media total exceeds {MAX_TOTAL_MEDIA_BYTES} bytes")
+        prepared.append((path, raw))
+    tree = []
+    for path, raw in prepared:
+        content = base64.b64encode(raw).decode()
         status, res = api("POST", f"/repos/{repo}/git/blobs", {"content": content, "encoding": "base64"})
         if status not in (200, 201):
             raise RuntimeError(f"blob upload {path.name} failed: HTTP {status} {res}")
@@ -113,8 +195,8 @@ def upload_media(repo, pr, run_id, run_attempt, files):
         status, res = api("POST", f"/repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": commit_sha})
     if status not in (200, 201):
         raise RuntimeError(f"branch update failed: HTTP {status} {res}")
-    raw_base = f"https://raw.githubusercontent.com/{repo}/{branch}/{prefix}/"
-    return {path.name: raw_base + urllib.parse.quote(path.name) for path in files}, branch, previous
+    raw_base = f"https://raw.githubusercontent.com/{repo}/{commit_sha}/{prefix}/"
+    return {path.name: raw_base + urllib.parse.quote(path.name) for path, _ in prepared}, branch, previous
 
 
 def contained_file(out_dir, name):
@@ -312,27 +394,7 @@ def main():
     run_id = env("GITHUB_RUN_ID", "local")
     run_attempt = env("GITHUB_RUN_ATTEMPT", "1")
     run_url = f"{env('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{run_id}"
-    media = []
-    if out_dir.exists():
-        cases = results.get("cases", []) if isinstance(results, dict) else []
-        if not isinstance(cases, list):
-            cases = []
-        for case in cases:
-            if len(media) >= MAX_MEDIA_FILES:
-                break
-            if not isinstance(case, dict):
-                continue
-            for name in case_media_names(case):
-                path = contained_file(out_dir, name)
-                if path is None or path in media:
-                    continue
-                if path.stat().st_size > MAX_MEDIA_BYTES:
-                    print(f"[ui-e2e] skipping oversized media {name} ({path.stat().st_size} bytes)")
-                    continue
-                media.append(path)
-                if len(media) >= MAX_MEDIA_FILES:
-                    print(f"[ui-e2e] media limit reached ({MAX_MEDIA_FILES} files)")
-                    break
+    media = collect_media(out_dir, results)
     media_urls = {}
     failures_note = ""
     branch = None
@@ -344,9 +406,9 @@ def main():
             msg = code_text(e, 300)
             failures_note = f"_Media upload failed: `{msg}`_"
             print(f"[ui-e2e] {failures_note}")
-    body = build_comment(results, media_urls, failures_note, run_url)
     posted = False
     try:
+        body = build_comment(results, media_urls, failures_note, run_url)
         posted = post_or_update_comment(repo, pr, body, auth_login())
     except Exception as e:
         print(f"[ui-e2e] comment failed: {code_text(e, 300)}")

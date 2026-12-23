@@ -43,11 +43,6 @@ impl GpuTube {
             self.queue_prompt_key(ev, window, cx);
             return;
         }
-        if self.fullscreen && k.key == "escape" && self.video_menu.is_none() {
-            self.player.set_fullscreen(false);
-            cx.stop_propagation();
-            return;
-        }
         if self.quit_prompt {
             // The dialog is modal: Escape cancels it, other keys do nothing.
             if k.key == "escape" {
@@ -84,6 +79,11 @@ impl GpuTube {
             self.close_tab_overflow();
             cx.stop_propagation();
             cx.notify();
+            return;
+        }
+        if self.fullscreen && k.key == "escape" {
+            self.player.set_fullscreen(false);
+            cx.stop_propagation();
             return;
         }
         if k.key == "tab" && !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
@@ -525,8 +525,6 @@ impl GpuTube {
             || self.picker.is_some()
             || self.channel_menu.is_some()
             || self.playlist_menu.is_some()
-            || self.video_menu.is_some()
-            || self.tab_overflow
             || self.queue_prompt.is_some()
             || self.hints.is_some()
         {
