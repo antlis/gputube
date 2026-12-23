@@ -4,7 +4,7 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
-## Unreleased
+## 0.58.1 - 2026-12-23
 
 - Row hover quick actions (**Watch later** and **Up next**) stay visible and clickable when the pointer moves onto them instead of vanishing before a click.
 
