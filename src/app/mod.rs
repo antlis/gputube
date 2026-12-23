@@ -995,6 +995,7 @@ impl GpuTube {
                     }
                 }
                 "pip" => self.toggle_pip(cx),
+                "autoplay" => self.toggle_autoplay(cx),
                 "subtitles" => self.toggle_subtitles(cx),
                 "chapters" => self.open_picker(Picker::Chapters, window, cx),
                 "fullscreen" => {
@@ -1051,9 +1052,11 @@ impl GpuTube {
             }
             _ => {}
         }
-        if let (true, Some(s), Some(v)) = (self.settings.autoplay, &state, &self.current) {
-            if s.ended && self.ended.as_ref() != Some(&v.id) {
-                self.ended = Some(v.id.clone());
+        if let (Some(s), Some(v)) = (&state, &self.current) && s.ended && self.ended.as_ref() != Some(&v.id) {
+            // Mark the end whether or not autoplay is on, so turning it on afterwards
+            // applies to the next video instead of starting one immediately.
+            self.ended = Some(v.id.clone());
+            if self.settings.autoplay {
                 if self.queue_leads_next && self.neighbor(1).is_none() {
                     self.queue_leads_next = false;
                 }

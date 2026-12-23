@@ -17,6 +17,7 @@ options.read_options(opts, "gputube-controls")
 local overlay = mp.create_osd_overlay("ass-events")
 local visible = false
 local hide_timer
+local autoplay = true
 local L = {} -- layout of the current frame: named rectangles {x1, y1, x2, y2}
 
 local LEFT = { "play", "prev", "next", "mute", "vol", "time" }
@@ -104,6 +105,10 @@ local function layout()
             x = x - size(n)
         end
     end
+    -- Top-right autoplay switch (shown with the bar, like YouTube's).
+    local aw, ah = math.min(i(132 * u), w - 2 * m), i(30 * u)
+    local ax2, ay1 = w - m, m
+    L.autoplay = { ax2 - aw, ay1, ax2, ay1 + ah }
     return true
 end
 
@@ -271,6 +276,23 @@ local function render()
         local _, ty2 = center(L.time)
         add(string.format("{\\an4\\pos(%d,%d)\\bord0\\shad1\\fs%d\\1c&H%s&}%s / %s", L.time[1] + i(6 * u), i(ty2), i(17 * u), white, clock(pos), clock(dur)))
     end
+    if L.autoplay then
+        local r = L.autoplay
+        local cy = (r[2] + r[4]) / 2
+        add(rect("000000", 0xA0, r[1], r[2], r[3], r[4]))
+        local sw, sh = i(34 * u), i(18 * u)
+        local sx2 = r[3] - i(8 * u)
+        local sx1 = sx2 - sw
+        if autoplay then
+            add(rect(opts.accent, 0x00, sx1, i(cy - sh / 2), sx2, i(cy + sh / 2)))
+        else
+            add(rect(grey, 0x90, sx1, i(cy - sh / 2), sx2, i(cy + sh / 2)))
+        end
+        local kn = i(12 * u)
+        local kx = autoplay and (sx2 - kn - i(3 * u)) or (sx1 + i(3 * u))
+        add(rect(white, 0, kx, i(cy - kn / 2), kx + kn, i(cy + kn / 2)))
+        add(string.format("{\\an4\\pos(%d,%d)\\bord0\\shad0\\fs%d\\1c&H%s&}Autoplay", r[1] + i(9 * u), i(cy), i(16 * u), white))
+    end
 
     -- right side: -10 s, +10 s, subtitles, gear, In this video, picture-in-picture, fullscreen
     if L.back10 then
@@ -337,6 +359,14 @@ local function render()
     overlay:update()
 end
 
+-- The app owns the autoplay setting and mirrors it here so the switch never needs a reload.
+mp.observe_property("user-data/gputube/autoplay", "native", function(_, v)
+    if v ~= nil then
+        autoplay = v == true or v == "yes" or v == "true" or v == 1 or v == "1"
+    end
+    if visible then render() end
+end)
+
 local function hide()
     visible = false
     overlay:remove()
@@ -349,7 +379,7 @@ local function show()
     if hide_timer then hide_timer:kill() end
     local x, y = mp.get_mouse_pos()
     -- stays while the pointer is on the bar itself
-    if layout() and not inside(L.panel, x, y) then
+    if layout() and not (inside(L.panel, x, y) or inside(L.autoplay, x, y)) then
         hide_timer = mp.add_timeout(2.5, hide)
     end
 end
@@ -440,7 +470,9 @@ for _, name in ipairs({ "seeking", "paused-for-cache" }) do
     mp.observe_property(name, "bool", status_update)
 end
 
-local function on_bar(x, y) return visible and layout() and inside(L.panel, x, y) end
+local function on_bar(x, y)
+    return visible and layout() and (inside(L.panel, x, y) or inside(L.autoplay, x, y))
+end
 local function ask_app(what) mp.set_property("user-data/gputube/action", what) end
 
 mp.add_forced_key_binding("MBTN_LEFT", "gputube-click", function()
@@ -453,6 +485,8 @@ mp.add_forced_key_binding("MBTN_LEFT", "gputube-click", function()
         ask_app("prev")
     elseif inside(L.next, x, y) then
         ask_app("next")
+    elseif inside(L.autoplay, x, y) then
+        ask_app("autoplay")
     elseif inside(L.mute, x, y) then
         mp.commandv("cycle", "mute")
     elseif inside(L.vol, x, y) then

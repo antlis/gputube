@@ -912,6 +912,15 @@ impl GpuTube {
         cx.notify();
     }
 
+    /// Autoplay switch on the hover bar and under the video (Settings → Playback: Autoplay next).
+    pub(crate) fn toggle_autoplay(&mut self, cx: &mut Context<Self>) {
+        self.settings.autoplay = !self.settings.autoplay;
+        self.settings.save();
+        self.player.set_autoplay(self.settings.autoplay);
+        self.notice = Some(format!("Autoplay: {}", if self.settings.autoplay { "on" } else { "off" }));
+        cx.notify();
+    }
+
     /// Next playback speed in SPEEDS, wrapping around.
     pub(crate) fn cycle_speed(&mut self, cx: &mut Context<Self>) {
         let i = SPEEDS.iter().position(|s| *s == self.settings.speed).map_or(1, |i| (i + 1) % SPEEDS.len());

@@ -254,6 +254,17 @@ impl GpuTube {
                     }))
                     .child(self.step_button("prev", "prev", "Previous (P)", -1, cx))
                     .child(self.step_button("next", "next", "Next (N)", 1, cx))
+                    .when(dur > 0., |d| {
+                        d.child(
+                            div()
+                                .id("playback-time")
+                                .flex_none()
+                                .px_1()
+                                .text_xs()
+                                .text_color(themed(MUTED))
+                                .child(format!("{} / {}", fmt_duration(pos), fmt_duration(dur))),
+                        )
+                    })
                     .child(
                         icon_button("back10", "back", "Back 10 seconds (J)", active)
                             .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.seek_by(-10., cx)),
@@ -270,6 +281,40 @@ impl GpuTube {
                         icon_button("full", "fullscreen", "Fullscreen (F, Esc to leave)", active)
                             .on_click_hinted(&self.hint_reg(), cx, |this, _, _, _| this.player.set_fullscreen(true)),
                     )
+                    .child({
+                        let on = self.settings.autoplay;
+                        div()
+                            .id("autoplay-toggle")
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .h(px(30.))
+                            .px_2()
+                            .mr_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|d| d.bg(themed(HOVER)))
+                            .child(div().text_xs().text_color(themed(TEXT)).child("Autoplay"))
+                            .child(
+                                div()
+                                    .w(px(30.))
+                                    .h(px(16.))
+                                    .p(px(2.))
+                                    .rounded_full()
+                                    .flex()
+                                    .flex_none()
+                                    .when(on, |d| d.justify_end())
+                                    .bg(if on { themed(ACCENT) } else { themed(BORDER) })
+                                    .child(div().size(px(12.)).rounded_full().bg(themed(ON_ACCENT))),
+                            )
+                            .tooltip(tip(format!(
+                                "Autoplay {} (click to turn {})",
+                                if on { "on" } else { "off" },
+                                if on { "off" } else { "on" }
+                            )))
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_autoplay(cx))
+                    })
                     .child(
                         div()
                             .id("speed")
