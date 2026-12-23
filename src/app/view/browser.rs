@@ -1,5 +1,12 @@
 use super::*;
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct WatchState {
+    position: f64,
+    finished: bool,
+    watched_at: u64,
+}
+
 impl GpuTube {
     /// Search mode with nothing searched yet (or the field cleared): recent queries.
     pub(crate) fn render_recent_searches(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -392,6 +399,7 @@ impl GpuTube {
 
     /// `watched`: dim the thumbnail only, leaving text and progress legible.
     /// `in_up_next`: the row is in the Up next list (✕ instead of +).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn video_row(
         &mut self,
         id: impl Into<ElementId>,
@@ -403,12 +411,18 @@ impl GpuTube {
         playlist: Option<Group>,
         in_history: bool,
         in_continue: bool,
+        watch: Option<WatchState>,
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
         let playing = self.current.as_ref().is_some_and(|c| c.id == video.id);
-        // One scan of history per visible row instead of separate position, finished and date lookups.
-        let (resume, finished, watched_at) = self.history.items.iter().find(|w| w.video.id == video.id)
-            .map_or((0.0, false, 0), |w| (if w.video.live { 0.0 } else { w.position }, w.finished, w.watched_at));
+        let watch = watch.or_else(|| {
+            self.history.items.iter().find(|w| w.video.id == video.id).map(|w| WatchState {
+                position: if w.video.live { 0.0 } else { w.position },
+                finished: w.finished,
+                watched_at: w.watched_at,
+            })
+        }).unwrap_or_default();
+        let (resume, finished, watched_at) = (watch.position, watch.finished, watch.watched_at);
         let progress = match (resume, video.duration) {
             _ if finished => Some(1.),
             (p, Some(d)) if p > 0. && d > 0. => Some((p / d).min(1.) as f32),
@@ -653,7 +667,7 @@ impl GpuTube {
 
     /// History, with a heading before each watched day. Headings are not selectable; `left` is
     /// still the video index the Vim selection starts at.
-    pub(crate) fn render_history_list(&mut self, videos: Arc<[Video]>, left: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_history_list(&mut self, videos: Arc<[Video]>, left: Option<usize>, history_by_id: Arc<HashMap<String, WatchState>>, cx: &mut Context<Self>) -> AnyElement {
         let rows: Arc<[HistoryRow]> = history_rows(&videos).into();
         let old = self.history_list.item_count();
         // An empty list can already have a saved scroll target at index zero.
@@ -682,6 +696,7 @@ impl GpuTube {
             }
         }
         let queue = videos.clone();
+        let history_by_id = history_by_id.clone();
         let list = list(self.history_list.clone(), cx.processor(move |this, ix, window, cx| {
             if ix + 1 == rows.len() {
                 this.history_end_visible(window, cx);
@@ -698,7 +713,8 @@ impl GpuTube {
                     .into_any_element(),
                 HistoryRow::Video(i) => {
                     let selected = left.is_some_and(|o| this.vim_selected(o + i));
-                    this.video_row(("history", ix), videos[*i].clone(), queue.clone(), false, false, selected, None, true, false, cx).into_any_element()
+                    let watch = history_by_id.get(&videos[*i].id).copied();
+                    this.video_row(("history", ix), videos[*i].clone(), queue.clone(), false, false, selected, None, true, false, watch, cx).into_any_element()
                 }
             }
         })).flex_1();
@@ -766,7 +782,7 @@ impl GpuTube {
                     .map(|i| {
                         let seen = seen[i];
                         let selected = left.is_some_and(|o| this.vim_selected(o + i));
-                        this.video_row(i, videos[i].clone(), videos.clone(), seen, in_up_next, selected, playlist.clone(), in_history, false, cx)
+                        this.video_row(i, videos[i].clone(), videos.clone(), seen, in_up_next, selected, playlist.clone(), in_history, false, None, cx)
                     })
                     .collect()
             }),
@@ -830,10 +846,11 @@ impl GpuTube {
         cx: &mut Context<Self>,
         retry: fn(&mut Self, &mut Context<Self>),
     ) -> AnyElement {
-        let needs_connect = !self.cfg.has_auth() || looks_like_login_error(e);
-        let message = if self.cfg.has_auth() && looks_like_login_error(e) {
+        let local = self.local_data();
+        let needs_connect = !local && (!self.cfg.has_auth() || looks_like_login_error(e));
+        let message = if self.cfg.has_auth() && !local && looks_like_login_error(e) {
             format!("{}\n\nYour YouTube login isn't working. Settings → Account lets you try again or connect another browser.", session_hint(e.to_string()))
-        } else if self.cfg.has_auth() {
+        } else if self.cfg.has_auth() || local {
             e.to_string()
         } else {
             format!("{e}\n\n{}", self.needs_login())
@@ -873,9 +890,10 @@ impl GpuTube {
     }
 
     pub(crate) fn failed(&self, e: &str) -> AnyElement {
-        if self.cfg.has_auth() && looks_like_login_error(e) {
+        let local = self.local_data();
+        if self.cfg.has_auth() && !local && looks_like_login_error(e) {
             self.status(format!("{}\n\nYour YouTube login isn't working. Settings → Account lets you try again or connect another browser.", session_hint(e.to_string())))
-        } else if self.cfg.has_auth() {
+        } else if self.cfg.has_auth() || local {
             self.status(e.to_string())
         } else {
             self.status(format!("{e}\n\n{}", self.needs_login()))
@@ -887,7 +905,7 @@ impl GpuTube {
         match load {
             Load::Failed(e) => Some(self.failed(e)),
             // Never fetched (logged out): the connect hint instead of a skeleton.
-            Load::Idle if !self.cfg.has_auth() => Some(self.status(self.needs_login().to_string())),
+            Load::Idle if !self.cfg.has_auth() && !self.local_data() => Some(self.status(self.needs_login().to_string())),
             Load::Ready(v) if v.is_empty() => Some(self.status(empty.to_string())),
             Load::Ready(_) => None,
             Load::Loading(v) if !v.is_empty() => None,
@@ -1019,11 +1037,17 @@ impl GpuTube {
             }
         }
         if continuing_count == 0 {
-            return self.render_history_list(videos, Some(0), cx);
+            let history_by_id: Arc<HashMap<String, WatchState>> = Arc::new(self.history.items.iter().map(|w| {
+                (w.video.id.clone(), WatchState { position: if w.video.live { 0.0 } else { w.position }, finished: w.finished, watched_at: w.watched_at })
+            }).collect());
+            return self.render_history_list(videos, Some(0), history_by_id, cx);
         }
         let row_h = video_row_h(self.settings.compact_rows);
         let label = |text: &'static str| div().px_3().pt_3().pb_1().text_xs().text_color(themed(MUTED)).child(text);
         let queue: Arc<[Video]> = partial.into();
+        let history_by_id: Arc<HashMap<String, WatchState>> = Arc::new(self.history.items.iter().map(|w| {
+            (w.video.id.clone(), WatchState { position: if w.video.live { 0.0 } else { w.position }, finished: w.finished, watched_at: w.watched_at })
+        }).collect());
         let offset = if collapsed { 0 } else { queue.len() };
         let heading = div()
             .flex()
@@ -1050,6 +1074,7 @@ impl GpuTube {
             );
         let continue_rows = (!collapsed).then(|| {
             let queue = queue.clone();
+            let history_by_id = history_by_id.clone();
             let h = self.settings.continue_height.min(offset as f32 * row_h).max(row_h);
             let scrollbars = self.settings.scrollbars;
             div()
@@ -1061,7 +1086,8 @@ impl GpuTube {
                             range
                                 .map(|i| {
                                     let selected = this.vim_selected(i);
-                                    this.video_row(("continue", i), queue[i].clone(), queue.clone(), false, false, selected, None, true, true, cx)
+                                    let watch = history_by_id.get(&queue[i].id).copied();
+                                    this.video_row(("continue", i), queue[i].clone(), queue.clone(), false, false, selected, None, true, true, watch, cx)
                                 })
                                 .collect()
                         }),
@@ -1080,7 +1106,7 @@ impl GpuTube {
             .child(heading)
             .children(continue_rows)
             .child(label("HISTORY"))
-            .child(div().flex().flex_col().flex_1().min_h_0().child(self.render_history_list(videos, Some(offset), cx)))
+            .child(div().flex().flex_col().flex_1().min_h_0().child(self.render_history_list(videos, Some(offset), history_by_id, cx)))
             .into_any_element()
     }
 
@@ -1401,12 +1427,7 @@ impl GpuTube {
                                 d.on_mouse_down(
                                     MouseButton::Right,
                                     cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                                        this.channel_menu = None;
-                                        this.video_menu = None;
-                                        this.confirm_delete_playlist = None;
-                                        this.kb_focus = None;
-                                        this.playlist_menu = Some((g.clone(), ev.position, Instant::now()));
-                                        this.menu_hovered = false;
+                                        this.open_playlist_menu(g.clone(), ev.position);
                                         cx.notify();
                                     }),
                                 )
@@ -1415,11 +1436,7 @@ impl GpuTube {
                                 d.on_mouse_down(
                                     MouseButton::Right,
                                     cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                                        this.confirm_unsub = None;
-                                        this.video_menu = None;
-                                        this.kb_focus = None;
-                                        this.channel_menu = Some((g.clone(), ev.position, Instant::now()));
-                                        this.menu_hovered = false;
+                                        this.open_channel_menu(g.clone(), ev.position);
                                         cx.notify();
                                     }),
                                 )

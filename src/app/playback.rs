@@ -136,6 +136,7 @@ impl GpuTube {
     /// Show mpv's window only when it has something current to show and nothing covers it.
     pub(crate) fn sync_embed(&mut self) {
         let menu_over_player = self.video_menu.as_ref().is_some_and(|m| m.2);
+        let cut_hole = self.player_menu && menu_over_player;
         let can_overlay = self.embed.as_ref().is_some_and(|e| e.borrow().can_overlay());
         let visible = self.player.alive()
             && !(self.loading && self.hide_while_loading)
@@ -155,7 +156,7 @@ impl GpuTube {
             && self.picked_quality() != Some(0);
         if let Some(e) = &self.embed {
             let mut e = e.borrow_mut();
-            if self.video_menu.is_none() {
+            if !cut_hole {
                 e.set_hole(None);
             }
             // While a menu is over the video, the app gets the pointer so the backdrop closes it.

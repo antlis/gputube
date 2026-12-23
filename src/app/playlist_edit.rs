@@ -35,7 +35,8 @@ impl GpuTube {
 
     /// Start typing in the playlist field, with `text` already in it.
     pub(crate) fn edit_playlist_name(&mut self, target: PlaylistEdit, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.playlist_menu = None;
+        self.close_playlist_menu();
+        self.kb_focus = None;
         self.playlist_edit = Some((target, text));
         window.focus(&self.playlist_edit_focus);
         cx.notify();
@@ -168,7 +169,7 @@ impl GpuTube {
 
     /// Make a playlist of yours "PUBLIC", "UNLISTED" or "PRIVATE".
     pub(crate) fn set_playlist_privacy(&mut self, playlist: Group, privacy: &'static str, cx: &mut Context<Self>) {
-        self.playlist_menu = None;
+        self.close_playlist_menu();
         if self.local_data() {
             self.notice = Some("Playlist privacy is only on YouTube".into());
             cx.notify();
@@ -198,7 +199,7 @@ impl GpuTube {
             return;
         }
         self.confirm_delete_playlist = None;
-        self.playlist_menu = None;
+        self.close_playlist_menu();
         if self.local_data() {
             let id = playlist.id.clone();
             let title = playlist.title.clone();

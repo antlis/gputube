@@ -25,7 +25,7 @@ class ContainedFileTests(unittest.TestCase):
         self.assertEqual(post.contained_file(self.out, "shot.png"), self.out / "shot.png")
 
     def test_rejects_paths_outside_output_dir(self):
-        for name in ("/etc/passwd", str(self.tmp / "secret.txt"), "../secret.txt", "sub/shot.png", "..", "", "shot.png/.."):
+        for name in ("/etc/passwd", str(self.tmp / "secret.txt"), "../secret.txt", "sub/shot.png", "..", "", "shot.png/..", "bad\nname.png", "bad\x7f.png"):
             self.assertIsNone(post.contained_file(self.out, name), name)
 
     def test_rejects_symlink_and_directory(self):
@@ -80,6 +80,17 @@ class CommentRenderingTests(unittest.TestCase):
         self.assertTrue(post.is_sticky_comment({"user": {"login": "github-actions[bot]"}, "body": post.MARKER}))
         self.assertFalse(post.is_sticky_comment({"user": {"login": "someone"}, "body": post.MARKER}))
         self.assertFalse(post.is_sticky_comment({"user": {"login": "github-actions[bot]"}, "body": "other"}))
+
+    def test_comment_length_is_capped(self):
+        body = post.cap_comment("a" * (post.MAX_COMMENT_CHARS + 1000))
+        self.assertLessEqual(len(body), post.MAX_COMMENT_CHARS)
+        self.assertTrue(body.endswith(post.TRUNCATION_NOTE))
+
+    def test_large_results_file_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "results.json"
+            path.write_bytes(b"{" + b" " * post.MAX_RESULTS_BYTES + b"}")
+            self.assertIsNone(post.read_results(path))
 
 
 if __name__ == "__main__":

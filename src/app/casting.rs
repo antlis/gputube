@@ -3,7 +3,7 @@ use super::*;
 impl GpuTube {
     /// Cast a playlist without opening it: its first 2000 videos are listed, then sent in chunks.
     pub(crate) fn cast_playlist(&mut self, group: Group, target: String, cx: &mut Context<Self>) {
-        self.playlist_menu = None;
+        self.close_playlist_menu();
         if self.local_data() {
             if let Some(p) = self.local_playlists.get(&group.id) {
                 let videos = self.visible(&p.videos);

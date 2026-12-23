@@ -57,8 +57,14 @@ impl GpuTube {
             cx.stop_propagation();
             return;
         }
+        if k.key == "escape" && self.picker.is_some() {
+            self.close_picker(window, cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if self.playlist_menu.is_some() && k.key == "escape" {
-            self.playlist_menu = None;
+            self.close_playlist_menu();
             cx.stop_propagation();
             cx.notify();
             return;
@@ -69,8 +75,7 @@ impl GpuTube {
             return;
         }
         if self.channel_menu.is_some() && k.key == "escape" {
-            self.channel_menu = None;
-            self.confirm_unsub = None;
+            self.close_channel_menu();
             cx.stop_propagation();
             cx.notify();
             return;
@@ -516,7 +521,15 @@ impl GpuTube {
 
     /// Enter / Space on the focus ring: do what clicking that thing does.
     pub(crate) fn kb_activate(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.show_keys || self.picker.is_some() || self.channel_menu.is_some() || self.playlist_menu.is_some() || self.hints.is_some() {
+        if self.show_keys
+            || self.picker.is_some()
+            || self.channel_menu.is_some()
+            || self.playlist_menu.is_some()
+            || self.video_menu.is_some()
+            || self.tab_overflow
+            || self.queue_prompt.is_some()
+            || self.hints.is_some()
+        {
             return false;
         }
         let targets = self.kb_targets(window);

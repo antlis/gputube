@@ -803,6 +803,19 @@ mod tests {
     }
 
     #[test]
+    fn older_settings_files_default_newer_fields_without_resetting_the_rest() {
+        let legacy = r#"{"recommendations":false,"rec_topics":"Rust, cooking","vim":true,"scrollbars":"always"}"#;
+        let settings: Settings = serde_json::from_str(legacy).unwrap();
+        assert!(!settings.recommendations);
+        assert_eq!(settings.rec_topics, "Rust, cooking");
+        assert!(settings.vim);
+        assert_eq!(settings.scrollbars, ScrollbarMode::Always);
+        assert_eq!(settings.compact_rows, Settings::default().compact_rows);
+        assert_eq!(settings.continue_collapsed, Settings::default().continue_collapsed);
+        assert_eq!(settings.reduce_motion, Settings::default().reduce_motion);
+    }
+
+    #[test]
     fn the_row_height_matches_the_ui() {
         assert_eq!(super::ROW_H, crate::ui::ROW_H);
     }

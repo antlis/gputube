@@ -293,15 +293,18 @@ struct Entry {
 /// PYCRYPTODOME_DISABLE_GMP: pycryptodome otherwise hunts for libgmp via ctypes' find_library,
 /// which on NixOS shells out to the C compiler and adds ~1.7s to every yt-dlp start.
 fn stream(cfg: &Config, targets: &[String], limit: usize, on: impl FnMut(Entry)) -> Result<(), String> {
-    stream_with(cfg, targets, limit, true, on)
+    stream_with(cfg, targets, limit, true, false, on)
 }
 
-fn stream_with(_cfg: &Config, targets: &[String], limit: usize, flat: bool, mut on: impl FnMut(Entry)) -> Result<(), String> {
+fn stream_with(_cfg: &Config, targets: &[String], limit: usize, flat: bool, no_playlist: bool, mut on: impl FnMut(Entry)) -> Result<(), String> {
     let mut cmd = crate::backend::prefetch::ytdlp();
     cmd.env("PYCRYPTODOME_DISABLE_GMP", "1")
         .args(["--no-update", "-j", "--no-warnings"]);
     if flat {
         cmd.arg("--flat-playlist");
+    }
+    if no_playlist {
+        cmd.arg("--no-playlist");
     }
     let mut child = cmd
         .args(["--playlist-end", &limit.to_string()])
@@ -1233,7 +1236,7 @@ pub fn votes(id: &str) -> Result<(u64, u64), String> {
 pub fn video(_cfg: &Config, id: &str) -> Result<Video, String> {
     let mut found = None;
     // Full extraction (not --flat-playlist): a pasted link must show its real title, not the id.
-    stream_with(_cfg, &[format!("https://www.youtube.com/watch?v={id}")], 1, false, |e| {
+    stream_with(_cfg, &[format!("https://www.youtube.com/watch?v={id}")], 1, false, true, |e| {
         if found.is_none() && e.title.as_deref().is_some_and(|t| !t.is_empty() && t != id) {
             found = to_video(e);
         }
@@ -1438,6 +1441,10 @@ mod tests {
         assert_eq!(video.duration, Some(12.5));
         assert!(resolved_video("anotherlink", answer.to_string().as_bytes()).is_none());
         answer["title"] = id.into();
+        assert!(parse(&answer).is_none());
+        answer["title"] = serde_json::Value::Null;
+        assert!(parse(&answer).is_none());
+        answer.as_object_mut().unwrap().remove("title");
         assert!(parse(&answer).is_none());
         answer["title"] = "Sample".into();
         answer["is_live"] = true.into();

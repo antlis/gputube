@@ -52,11 +52,13 @@ impl GpuTube {
 
     /// A Play-all request when Up next already holds videos: prompt instead of silently
     /// replacing the queue. Keys K (keep), R (replace), Esc (cancel) mirror the buttons.
-    pub(crate) fn render_queue_prompt(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let prompt = self.queue_prompt.as_ref()?;
-        if !self.queue_prompt_focus.is_focused(window) {
+    pub(crate) fn render_queue_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        self.queue_prompt.as_ref()?;
+        if !self.queue_prompt_focused {
+            self.queue_prompt_focused = true;
             window.focus(&self.queue_prompt_focus);
         }
+        let prompt = self.queue_prompt.as_ref()?;
         let n = self.up_next.len();
         let plural = if n == 1 { "" } else { "s" };
         let title = format!("Play {}?", prompt.label);
@@ -133,6 +135,7 @@ impl GpuTube {
         let (_, hidden, _) = self.header_tabs_layout(left_px);
         if hidden.is_empty() {
             self.close_tab_overflow();
+            cx.notify();
             return None;
         }
         let left = (left_px - 212.).max(8.);
@@ -347,7 +350,7 @@ impl GpuTube {
     }
 
     /// The playlist and chapter pickers share focus, filtering controls and layout.
-    pub(crate) fn render_picker(&mut self, picker: Picker, window: &mut Window, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+    pub(crate) fn render_picker(&mut self, picker: Picker, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let title = self.current.as_ref().map(|v| v.title.clone()).unwrap_or_default();
         let focused = self.picker_focus.is_focused(window);
         let (heading, body) = match picker {
@@ -362,7 +365,7 @@ impl GpuTube {
         };
         let transcript_tab = picker == Picker::Chapters && self.chapter_tab == ChapterTab::Transcript;
         let placeholder = if transcript_tab { "Search transcript" } else { "Type to filter…" };
-        div()
+        let overlay = div()
             .id("picker-overlay")
             // Block hover/clicks from reaching the player controls underneath.
             .occlude()
@@ -464,7 +467,8 @@ impl GpuTube {
                         )
                     }),
             )
-            .child(div().flex().flex_col().flex_1().min_h_0().child(body))
+            .child(div().flex().flex_col().flex_1().min_h_0().child(body));
+        fade_in("picker-fade", self.settings.reduce_motion, overlay)
     }
 
     /// Full-window keyboard cheatsheet (?): keys as keycaps, grouped in columns.

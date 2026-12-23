@@ -19,18 +19,31 @@ import urllib.request
 
 MARKER = "<!-- ui-e2e-media -->"
 MAX_MEDIA_BYTES = 12 * 1024 * 1024
+MAX_RESULTS_BYTES = 1024 * 1024
+MAX_MEDIA_FILES = 200
+MAX_COMMENT_CHARS = 60_000
+TRUNCATION_NOTE = "\n\n_(Comment truncated; see the workflow artifact for the full report.)_"
 BOT_LOGIN = "github-actions[bot]"
 
 
 def md_text(value, limit=200):
     """One-line artifact text with Markdown/HTML syntax escaped for a comment."""
     flat = " ".join(str(value).split())[:limit]
+    flat = "".join(c for c in flat if c.isprintable())
     return "".join("\\" + c if c in "\\`*_{}[]()<>#!|" else c for c in flat)
 
 
 def code_text(value, limit=500):
     """One-line artifact text safe inside an inline code span."""
-    return " ".join(str(value).split())[:limit].replace("`", "'")
+    flat = " ".join(str(value).split())[:limit].replace("`", "'")
+    return "".join(c for c in flat if c.isprintable())
+
+
+def cap_comment(body):
+    if len(body) <= MAX_COMMENT_CHARS:
+        return body
+    keep = MAX_COMMENT_CHARS - len(TRUNCATION_NOTE)
+    return body[:keep].rstrip() + TRUNCATION_NOTE
 
 
 def as_int(value):
@@ -92,7 +105,8 @@ def upload_media(repo, pr, run_id, run_attempt, files):
     if status not in (200, 201):
         raise RuntimeError(f"commit creation failed: HTTP {status} {res}")
     commit_sha = res["sha"]
-    status, _ = api("GET", f"/repos/{repo}/git/ref/heads/{branch}")
+    status, res = api("GET", f"/repos/{repo}/git/ref/heads/{branch}")
+    previous = res.get("object", {}).get("sha") if status == 200 and isinstance(res, dict) else None
     if status == 200:
         status, res = api("PATCH", f"/repos/{repo}/git/refs/heads/{branch}", {"sha": commit_sha, "force": True})
     else:
@@ -100,14 +114,14 @@ def upload_media(repo, pr, run_id, run_attempt, files):
     if status not in (200, 201):
         raise RuntimeError(f"branch update failed: HTTP {status} {res}")
     raw_base = f"https://raw.githubusercontent.com/{repo}/{branch}/{prefix}/"
-    return {path.name: raw_base + urllib.parse.quote(path.name) for path in files}, branch
+    return {path.name: raw_base + urllib.parse.quote(path.name) for path in files}, branch, previous
 
 
 def contained_file(out_dir, name):
     """Return a regular file directly inside out_dir, or None for escapes/symlinks."""
     if not isinstance(name, str) or not name or name in (".", ".."):
         return None
-    if "/" in name or "\\" in name or "\0" in name:
+    if "/" in name or "\\" in name or any(ord(c) < 32 or ord(c) == 127 for c in name):
         return None
     candidate = out_dir / name
     if candidate.is_symlink() or not candidate.is_file():
@@ -121,7 +135,12 @@ def read_results(path):
         print("[ui-e2e] results path is a symlink; ignoring")
         return None
     try:
-        return json.loads(path.read_text())
+        with path.open("rb") as f:
+            raw = f.read(MAX_RESULTS_BYTES + 1)
+        if len(raw) > MAX_RESULTS_BYTES:
+            print(f"[ui-e2e] results too large; ignoring (limit {MAX_RESULTS_BYTES} bytes)")
+            return None
+        return json.loads(raw.decode("utf-8"))
     except (OSError, ValueError) as e:
         print(f"[ui-e2e] results not readable: {e}")
         return None
@@ -143,7 +162,7 @@ def build_comment(results, media_urls, failures_note, run_url):
             "",
             failures_note or "The UI test runner exited before producing `results.json`.",
         ]
-        return "\n".join(lines)
+        return cap_comment("\n".join(lines))
     if not isinstance(results, dict):
         results = {}
     passed, failed = as_int(results.get("passed")), as_int(results.get("failed"))
@@ -208,40 +227,63 @@ def build_comment(results, media_urls, failures_note, run_url):
     if not media_urls:
         lines.append("_Inline media is unavailable for this run (media branch upload failed or token is read-only). "
                      "Download screenshots and recordings from the `ui-e2e-media` workflow artifact._")
-    return "\n".join(lines)
+    return cap_comment("\n".join(lines))
 
 
-def is_sticky_comment(comment):
-    return ((comment.get("user") or {}).get("login") == BOT_LOGIN
+def is_sticky_comment(comment, login=BOT_LOGIN):
+    return ((comment.get("user") or {}).get("login") == login
             and MARKER in (comment.get("body") or ""))
 
 
-def find_sticky_comment(repo, pr):
+def find_sticky_comment(repo, pr, login=BOT_LOGIN):
     for page in range(1, 51):
         status, res = api("GET", f"/repos/{repo}/issues/{pr}/comments?per_page=100&page={page}")
         if status != 200:
             raise RuntimeError(f"comments lookup failed: HTTP {status} {res}")
         if not isinstance(res, list):
             raise RuntimeError(f"comments lookup returned {type(res).__name__}")
-        existing = next((c for c in res if is_sticky_comment(c)), None)
+        existing = next((c for c in res if is_sticky_comment(c, login)), None)
         if existing or len(res) < 100:
             return existing
     return None
 
 
-def post_or_update_comment(repo, pr, body):
-    existing = find_sticky_comment(repo, pr)
+def post_or_update_comment(repo, pr, body, login=BOT_LOGIN):
+    existing = find_sticky_comment(repo, pr, login)
     if existing:
         status, res = api("PATCH", f"/repos/{repo}/issues/comments/{existing['id']}", {"body": body})
         if status != 200:
             print(f"[ui-e2e] comment update failed: HTTP {status} {res}", file=sys.stderr)
-            return
+            return False
     else:
         status, res = api("POST", f"/repos/{repo}/issues/{pr}/comments", {"body": body})
         if status != 201:
             print(f"[ui-e2e] comment create failed: HTTP {status} {res}", file=sys.stderr)
-            return
+            return False
     print(f"[ui-e2e] posted https://github.com/{repo}/pull/{pr}#issuecomment-{res['id']}")
+    return True
+
+
+def auth_login():
+    override = env("E2E_BOT_LOGIN")
+    if override:
+        return override
+    status, res = api("GET", "/user")
+    if status == 200 and isinstance(res, dict) and isinstance(res.get("login"), str) and res["login"]:
+        return res["login"]
+    return BOT_LOGIN
+
+
+def restore_media_branch(repo, branch, previous):
+    try:
+        if previous:
+            status, res = api("PATCH", f"/repos/{repo}/git/refs/heads/{branch}", {"sha": previous, "force": True})
+        else:
+            status, _ = api("DELETE", f"/repos/{repo}/git/refs/heads/{branch}")
+        if status not in (200, 204):
+            print(f"[ui-e2e] media branch rollback failed: HTTP {status}", file=sys.stderr)
+    except Exception as e:
+        print(f"[ui-e2e] media branch rollback error: {code_text(e, 300)}", file=sys.stderr)
 
 
 def main():
@@ -276,6 +318,8 @@ def main():
         if not isinstance(cases, list):
             cases = []
         for case in cases:
+            if len(media) >= MAX_MEDIA_FILES:
+                break
             if not isinstance(case, dict):
                 continue
             for name in case_media_names(case):
@@ -286,19 +330,28 @@ def main():
                     print(f"[ui-e2e] skipping oversized media {name} ({path.stat().st_size} bytes)")
                     continue
                 media.append(path)
+                if len(media) >= MAX_MEDIA_FILES:
+                    print(f"[ui-e2e] media limit reached ({MAX_MEDIA_FILES} files)")
+                    break
     media_urls = {}
     failures_note = ""
+    branch = None
+    previous_ref = None
     if media:
         try:
-            media_urls, _ = upload_media(repo, pr, run_id, run_attempt, media)
+            media_urls, branch, previous_ref = upload_media(repo, pr, run_id, run_attempt, media)
         except Exception as e:
-            failures_note = f"_Media upload failed: {e}_"
+            msg = code_text(e, 300)
+            failures_note = f"_Media upload failed: `{msg}`_"
             print(f"[ui-e2e] {failures_note}")
     body = build_comment(results, media_urls, failures_note, run_url)
+    posted = False
     try:
-        post_or_update_comment(repo, pr, body)
+        posted = post_or_update_comment(repo, pr, body, auth_login())
     except Exception as e:
-        print(f"[ui-e2e] comment failed: {e}")
+        print(f"[ui-e2e] comment failed: {code_text(e, 300)}")
+    if media_urls and not posted and branch:
+        restore_media_branch(repo, branch, previous_ref)
     return 0
 
 

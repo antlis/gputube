@@ -1,5 +1,40 @@
 use super::*;
 
+fn option_page(table: &str, label: &str) -> Option<SettingsSection> {
+    use SettingsSection::*;
+    match table {
+        "SHOW" => match label {
+            "Subscriptions" | "Playlists" | "History" | "Tab counters" | "Shorts" => Some(General),
+            "Recommendations" => Some(Recommendations),
+            "Local only" | "Hide videos with words" => Some(Advanced),
+            "Chapters" | "Description" | "Transcript" | "Comments" | "Watch later tab" => Some(Browsing),
+            "Downloads tab" => Some(Downloads),
+            "Compact video rows" | "Window buttons" | "Light theme" | "Reduce motion" | "Scrollbars" => Some(Appearance),
+            "Vim mode" => Some(Shortcuts),
+            _ => None,
+        },
+        "PLAYER BUTTONS" => Some(Controls),
+        "PLAYER" | "SUBTITLES" => Some(Playback),
+        "NOTIFICATIONS" => Some(Notifications),
+        "VIDEO INFO" => Some(Browsing),
+        "DEARROW" => Some(Advanced),
+        "RECOMMENDATIONS" => Some(Recommendations),
+        _ => None,
+    }
+}
+
+fn text_page(label: &str) -> Option<SettingsSection> {
+    use SettingsSection::*;
+    match label {
+        "Topics" => Some(Recommendations),
+        "Cast command" => Some(Controls),
+        "Subtitle language" | "Extra mpv options" => Some(Playback),
+        "Download folder" => Some(Downloads),
+        "Hide videos with words" | "Proxy address" => Some(Advanced),
+        _ => None,
+    }
+}
+
 impl GpuTube {
     /// Static text that can be dragged over and copied with Ctrl+C.
     fn selectable(&self, key: impl Into<String>, text: impl Into<String>, cx: &mut Context<Self>) -> gpui::Div {
@@ -987,35 +1022,6 @@ impl GpuTube {
 
     pub(crate) fn render_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         use SettingsSection::*;
-        fn option_page(table: &str, label: &str) -> SettingsSection {
-            match table {
-                "SHOW" => match label {
-                    "Subscriptions" | "Playlists" | "History" | "Tab counters" | "Shorts" => General,
-                    "Local only" | "Hide videos with words" => Advanced,
-                    "Chapters" | "Description" | "Transcript" | "Comments" | "Watch later tab" => Browsing,
-                    "Downloads tab" => Downloads,
-                    "Compact video rows" | "Window buttons" | "Light theme" | "Reduce motion" | "Scrollbars" => Appearance,
-                    "Vim mode" => Shortcuts,
-                    _ => General,
-                },
-                "PLAYER BUTTONS" => Controls,
-                "PLAYER" | "SUBTITLES" => Playback,
-                "NOTIFICATIONS" => Notifications,
-                "VIDEO INFO" => Browsing,
-                "DEARROW" => Advanced,
-                _ => General,
-            }
-        }
-        fn text_page(label: &str) -> SettingsSection {
-            match label {
-                "Topics" => Recommendations,
-                "Cast command" => Controls,
-                "Download folder" => Downloads,
-                "Hide videos with words" => Advanced,
-                "Proxy address" => Advanced,
-                _ => Playback,
-            }
-        }
         let query = self.settings_filter.to_lowercase();
         let searching = !query.is_empty();
         let text_matches = |label: &str, hint: &str| {
@@ -1108,7 +1114,7 @@ impl GpuTube {
                 .iter()
                 .enumerate()
                 .filter(|(_, t)| {
-                    show(t.0, t.1, option_page(title, t.0))
+                    option_page(title, t.0).is_some_and(|page| show(t.0, t.1, page))
                         && (has_account || !ACCOUNT_ONLY.contains(&t.0))
                         && !(local && matches!(t.0, "Like" | "Dislike"))
                 })
@@ -1201,7 +1207,7 @@ impl GpuTube {
         let mut sub_rows: Vec<AnyElement> = Vec::new();
         for (i, (label, hint, _)) in TEXT_FIELDS.iter().enumerate() {
             // The proxy's address goes with the rest of Network.
-            if show(label, hint, text_page(label)) && !matches!(*label, "Proxy address" | "Topics") {
+            if let Some(page) = text_page(label) && show(label, hint, page) && !matches!(*label, "Proxy address" | "Topics") {
                 let row = self.text_field(i, window, cx).into_any_element();
                 if *label == "Subtitle language" { sub_rows.push(row) } else { player.push(row) }
             }
@@ -1354,7 +1360,7 @@ impl GpuTube {
             Downloads => "Download changes apply immediately; no restart is needed.",
             Notifications => "Notification changes apply to the next background check immediately; no restart is needed.",
             Account => "Account and import changes apply immediately; no restart is needed.",
-            Advanced => "Advanced changes apply immediately. Changing the mpv source restarts the current video in place; the Network connection applies to new requests; no app restart is needed.",
+            Advanced => "Advanced changes apply immediately; the Network connection applies to new requests; no app restart is needed.",
             _ => "",
         }).filter(|note| !note.is_empty());
         let mut merged: Vec<(&'static str, Vec<AnyElement>)> = Vec::new();
@@ -1458,5 +1464,61 @@ impl GpuTube {
             )
             .scrollbar(self.settings.scrollbars)
             .into_any_element()
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use SettingsSection::*;
+
+    #[test]
+    fn every_settings_toggle_and_text_field_has_an_explicit_page() {
+        for (table, toggles) in [
+            ("SHOW", &TOGGLES[..]),
+            ("PLAYER BUTTONS", &BUTTON_TOGGLES[..]),
+            ("PLAYER", &PLAYER_TOGGLES[..]),
+            ("SUBTITLES", &SUB_TOGGLES[..]),
+            ("NOTIFICATIONS", &NOTIFY_TOGGLES[..]),
+            ("VIDEO INFO", &INFO_TOGGLES[..]),
+            ("DEARROW", &DEARROW_TOGGLES[..]),
+            ("RECOMMENDATIONS", REC_TOGGLES),
+        ] {
+            for (label, _, _) in toggles {
+                assert!(option_page(table, label).is_some(), "unmapped settings toggle {table}/{label}");
+            }
+        }
+        for (label, _, _) in &TEXT_FIELDS {
+            assert!(text_page(label).is_some(), "unmapped settings text field {label}");
+        }
+    }
+
+    #[test]
+    fn settings_pages_match_their_labels() {
+        let mut show = vec![
+            ("Subscriptions", General), ("Playlists", General), ("History", General),
+            ("Tab counters", General), ("Shorts", General), ("Local only", Advanced),
+            ("Hide videos with words", Advanced), ("Chapters", Browsing), ("Description", Browsing),
+            ("Transcript", Browsing), ("Comments", Browsing), ("Watch later tab", Browsing),
+            ("Downloads tab", Downloads), ("Compact video rows", Appearance),
+            ("Light theme", Appearance), ("Reduce motion", Appearance), ("Vim mode", Shortcuts),
+        ];
+        #[cfg(not(windows))]
+        show.push(("Window buttons", Appearance));
+        for (label, page) in show {
+            assert_eq!(option_page("SHOW", label), Some(page), "{label}");
+        }
+        assert_eq!(option_page("SHOW", "Scrollbars"), Some(Appearance));
+        assert_eq!(option_page("SHOW", "Recommendations"), Some(Recommendations));
+        assert_eq!(text_page("Topics"), Some(Recommendations));
+        assert_eq!(text_page("Cast command"), Some(Controls));
+        assert_eq!(text_page("Subtitle language"), Some(Playback));
+        assert_eq!(text_page("Extra mpv options"), Some(Playback));
+        assert_eq!(text_page("Download folder"), Some(Downloads));
+        assert_eq!(text_page("Hide videos with words"), Some(Advanced));
+        assert_eq!(text_page("Proxy address"), Some(Advanced));
+        assert!(option_page("SHOW", "Unknown setting").is_none());
+        assert!(text_page("Unknown field").is_none());
     }
 }

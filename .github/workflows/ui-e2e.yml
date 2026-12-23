@@ -93,6 +93,7 @@ jobs:
           fi
 
       - name: Download UI e2e media and results
+        id: download
         if: steps.publisher.outputs.available == 'true'
         continue-on-error: true
         uses: actions/download-artifact@v4
@@ -101,7 +102,7 @@ jobs:
           path: ${{ runner.temp }}/ui-e2e-media
 
       - name: Post PR comment
-        if: steps.publisher.outputs.available == 'true'
+        if: steps.publisher.outputs.available == 'true' && steps.download.outcome == 'success'
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

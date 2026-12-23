@@ -62,8 +62,8 @@ impl GpuTube {
                         .left_0()
                         .size_full()
                         .occlude()
-                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.playlist_menu = None; cx.notify(); }))
-                        .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| { this.playlist_menu = None; cx.notify(); })),
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.close_playlist_menu(); cx.notify(); }))
+                        .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| { this.close_playlist_menu(); cx.notify(); })),
                 )
                 .child(fade_in("playlist-menu-fade", self.settings.reduce_motion, div()
                         .id("playlist-menu")
@@ -844,25 +844,29 @@ impl GpuTube {
         } else {
             (pos, gpui::Corner::TopLeft)
         };
+        let cut_hole = self.player_menu && over_player;
         let hole_embed = self.embed.clone();
-        let hole = canvas(
-            move |b, window, _| {
-                let Some(embed) = &hole_embed else { return };
-                let s = window.scale_factor();
-                let px = |v: gpui::Pixels| (f32::from(v) * s).round() as i32;
-                let x = px(b.origin.x);
-                let y = px(b.origin.y);
-                let w = (px(b.origin.x + b.size.width) - x).max(0) as u32;
-                let h = (px(b.origin.y + b.size.height) - y).max(0) as u32;
-                embed.borrow_mut().set_hole(Some((x, y, w, h)));
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full();
-        let panel = fade_in("video-menu-fade", self.settings.reduce_motion, div()
+        let hole = cut_hole.then(|| {
+            canvas(
+                move |b, window, _| {
+                    let Some(embed) = &hole_embed else { return };
+                    let s = window.scale_factor();
+                    let px = |v: gpui::Pixels| (f32::from(v) * s).round() as i32;
+                    let x = px(b.origin.x);
+                    let y = px(b.origin.y);
+                    let w = (px(b.origin.x + b.size.width) - x).max(0) as u32;
+                    let h = (px(b.origin.y + b.size.height) - y).max(0) as u32;
+                    embed.borrow_mut().set_hole(Some((x, y, w, h)));
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .into_any_element()
+        });
+        let panel_div = div()
             .id("video-menu")
             .relative()
             .w(px(MENU_W))
@@ -887,7 +891,8 @@ impl GpuTube {
                     .child(body)
                     .scrollbar(self.settings.scrollbars),
             )
-            .child(hole));
+            .when_some(hole, |d, hole| d.child(hole));
+        let panel = fade_in("video-menu-fade", self.settings.reduce_motion, panel_div);
         let placed = if self.player_menu {
             gpui::anchored()
                 .position(anchor_pos)
@@ -976,8 +981,7 @@ impl GpuTube {
         let avail = (win_h - EDGE - 8.).max(ROW_H * 4.);
         let top = f32::from(pos.y).min(win_h - (FIXED_H + list_h).min(avail) - EDGE).max(8.);
         fn close(this: &mut GpuTube, cx: &mut Context<GpuTube>) {
-            this.channel_menu = None;
-            this.confirm_unsub = None;
+            this.close_channel_menu();
             cx.notify();
         }
         Some(
@@ -997,61 +1001,64 @@ impl GpuTube {
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| close(this, cx)))
                         .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| close(this, cx))),
                 )
-                .child(
-                    div()
-                        .id("channel-menu")
+                .child(fade_in("channel-menu-fade", self.settings.reduce_motion, div()
                         .absolute()
                         .left(px(left))
                         .top(px(top))
+                        .w(px(MENU_W))
                         .max_h(px(avail))
-                        .overflow_y_scroll()
-                        .occlude()
-                        .on_hover(cx.listener(|this, hovered: &bool, _, _| {
-                            this.menu_hovered = *hovered;
-                            if let (false, Some((_, _, at))) = (*hovered, &mut this.channel_menu) {
-                                *at = Instant::now();
-                            }
-                        }))
-                        .w(px(220.))
-                        .py_1()
-                        .rounded_md()
-                        .bg(themed(HOVER))
-                        .border_1()
-                        .border_color(themed(BORDER))
-                        .shadow_lg()
-                        .child(div().px_3().py_1().text_xs().text_color(themed(MUTED)).truncate().child(g.title.clone()))
                         .child(
                             div()
-                                .id("channel-menu-unsub")
-                                .px_3()
-                                .py_2()
-                                .text_sm()
-                                .cursor_pointer()
-                                .text_color(if confirming { themed(ERROR) } else { themed(TEXT) })
-                                .hover(|d| d.bg(themed(BORDER)))
-                                .child(if confirming { "Click again to unsubscribe" } else { "Unsubscribe" })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_channel_sub(g.clone(), true, cx);
-                                    // The second click did it; the first only asked for confirmation.
-                                    if this.confirm_unsub.is_none() {
-                                        this.channel_menu = None;
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .child(div().my_1().h(px(1.)).bg(themed(BORDER)))
-                        .child(div().px_3().pb_1().text_xs().text_color(themed(MUTED)).child("Add to group"))
-                        .child(
-                            div()
-                                .id("channel-menu-groups")
-                                .max_h(px(list_max))
+                                .id("channel-menu")
+                                .w_full()
+                                .max_h(px(avail))
                                 .overflow_y_scroll()
-                                .children(group_rows)
+                                .occlude()
+                                .on_hover(cx.listener(|this, hovered: &bool, _, _| {
+                                    this.menu_hovered = *hovered;
+                                    if let (false, Some((_, _, at))) = (*hovered, &mut this.channel_menu) {
+                                        *at = Instant::now();
+                                    }
+                                }))
+                                .py_1()
+                                .rounded_md()
+                                .bg(themed(HOVER))
+                                .border_1()
+                                .border_color(themed(BORDER))
+                                .shadow_lg()
+                                .child(div().px_3().py_1().text_xs().text_color(themed(MUTED)).truncate().child(g.title.clone()))
+                                .child(
+                                    div()
+                                        .id("channel-menu-unsub")
+                                        .px_3()
+                                        .py_2()
+                                        .text_sm()
+                                        .cursor_pointer()
+                                        .text_color(if confirming { themed(ERROR) } else { themed(TEXT) })
+                                        .hover(|d| d.bg(themed(BORDER)))
+                                        .child(if confirming { "Click again to unsubscribe" } else { "Unsubscribe" })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.toggle_channel_sub(g.clone(), true, cx);
+                                            // The second click did it; the first only asked for confirmation.
+                                            if this.confirm_unsub.is_none() {
+                                                this.close_channel_menu();
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(div().my_1().h(px(1.)).bg(themed(BORDER)))
+                                .child(div().px_3().pb_1().text_xs().text_color(themed(MUTED)).child("Add to group"))
+                                .child(
+                                    div()
+                                        .id("channel-menu-groups")
+                                        .max_h(px(list_max))
+                                        .overflow_y_scroll()
+                                        .children(group_rows)
+                                        .scrollbar(self.settings.scrollbars),
+                                )
+                                .when(no_groups, |d| d.child(div().px_3().py_1().text_xs().text_color(themed(MUTED)).child("No groups yet: make one with + Group")))
                                 .scrollbar(self.settings.scrollbars),
-                        )
-                        .when(no_groups, |d| d.child(div().px_3().py_1().text_xs().text_color(themed(MUTED)).child("No groups yet: make one with + Group")))
-                        .scrollbar(self.settings.scrollbars),
-                ),
+                        ))),
         )
     }
 }

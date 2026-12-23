@@ -21,7 +21,7 @@ pub(crate) const ACCENT_TEXT: u32 = 0xff886e;
 /// Error text and icons: distinct from the accent fill.
 pub(crate) const ERROR: u32 = 0xff9bad;
 /// Keyboard focus ring: distinct from accent, errors and selection.
-pub(crate) const FOCUS: u32 = 0x8acaff;
+pub(crate) const FOCUS: u32 = 0xa8dbff;
 
 /// Light theme on (set from the settings): `themed` swaps the palette above for `LIGHT`.
 pub(crate) static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -43,7 +43,7 @@ pub(crate) fn themed_hex(c: u32, light: bool) -> u32 {
         ACCENT => 0xb23a2a,
         ACCENT_TEXT => 0x982e1f,
         ERROR => 0x9a1840,
-        FOCUS => 0x125c94,
+        FOCUS => 0x001529,
         c => c,
     }
 }
@@ -125,6 +125,8 @@ mod tests {
             }
             let ratio = contrast(themed_hex(ON_ACCENT, light), themed_hex(ACCENT, light));
             assert!(ratio >= 4.5, "ON_ACCENT on ACCENT is {ratio:.2}:1 in {} theme", if light { "light" } else { "dark" });
+            let ratio = contrast(themed_hex(FOCUS, light), themed_hex(ACCENT, light));
+            assert!(ratio >= 3.0, "FOCUS on ACCENT is {ratio:.2}:1 in {} theme", if light { "light" } else { "dark" });
         }
     }
 }

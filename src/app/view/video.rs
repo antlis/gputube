@@ -166,9 +166,10 @@ impl GpuTube {
                         .when_some(subs, |d, s| d.child(div().text_xs().text_color(themed(MUTED)).truncate().child(s)))
                         .into_any_element(),
                 };
-                let subscribe = self.subscribe_pill(cx);
+                let account_buttons = self.account_buttons_shown();
+                let subscribe = if account_buttons { self.subscribe_pill(cx) } else { None };
                 let votes = self.vote_pill(cx);
-                let library = self.account_buttons_els(cx);
+                let library = if account_buttons { self.account_buttons_els(cx) } else { Vec::new() };
                 let tools = self.player_tools_els(has_chapters, cx);
                 let has_library = !library.is_empty();
                 let has_tools = !tools.is_empty();

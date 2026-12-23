@@ -77,7 +77,7 @@ pub(crate) struct CinematicSaved {
 }
 
 /// Settings subpage; search still looks across every page.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsSection {
     General,
     Appearance,
@@ -235,6 +235,8 @@ pub(crate) struct GpuTube {
     pub(crate) queue_prompt_focus: FocusHandle,
     /// A Play-all request waiting for the Keep/Replace Up next decision.
     pub(crate) queue_prompt: Option<QueuePrompt>,
+    /// Whether the queue decision already received initial keyboard focus.
+    pub(crate) queue_prompt_focused: bool,
     /// While a kept playlist plays, its next video comes before Up next.
     pub(crate) queue_leads_next: bool,
     /// Last removed History entry, for Undo on its toast.
@@ -660,6 +662,7 @@ impl GpuTube {
             quit_prompt: false,
             queue_prompt_focus: cx.focus_handle(),
             queue_prompt: None,
+            queue_prompt_focused: false,
             queue_leads_next: false,
             history_undo: None,
             focus_return: None,
@@ -852,14 +855,13 @@ impl GpuTube {
             (Some(n), _) => self.notice_seen = Some((n.clone(), now)),
         }
         if !self.menu_hovered && self.channel_menu.as_ref().is_some_and(|(_, _, at)| at.elapsed() > Duration::from_secs(2)) {
-            self.channel_menu = None;
-            self.confirm_unsub = None;
+            self.close_channel_menu();
             cx.notify();
         }
         // Context menus stay open until an outside click or Escape; the gear menu sits above the
         // controls, away from the pointer that opened it.
         if !self.menu_hovered && self.playlist_menu.as_ref().is_some_and(|m| m.2.elapsed() > Duration::from_secs(2)) {
-            self.playlist_menu = None;
+            self.close_playlist_menu();
             cx.notify();
         }
         // Re-render once when a finished download's line should disappear.

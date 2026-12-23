@@ -75,9 +75,11 @@ impl GpuTube {
             return;
         }
         if !self.up_next.is_empty() {
-            if self.queue_prompt.is_none() && self.picker.is_none() && self.video_menu.is_none() {
+            if self.queue_prompt.is_none() && self.picker.is_none() && self.video_menu.is_none()
+                && self.channel_menu.is_none() && self.playlist_menu.is_none() {
                 self.focus_return = self.kb_focus;
             }
+            self.queue_prompt_focused = false;
             self.queue_prompt = Some(QueuePrompt { videos, label: label.into() });
             self.notice = None;
             cx.notify();
@@ -93,6 +95,7 @@ impl GpuTube {
 
     pub(crate) fn resolve_queue_prompt(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.queue_prompt.take() else { return };
+        self.queue_prompt_focused = false;
         self.kb_focus = self.focus_return.take();
         window.focus(&self.root_focus);
         if !keep {
@@ -111,6 +114,7 @@ impl GpuTube {
 
     pub(crate) fn cancel_queue_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.queue_prompt.take().is_some() {
+            self.queue_prompt_focused = false;
             self.kb_focus = self.focus_return.take();
             window.focus(&self.root_focus);
             cx.notify();
@@ -120,7 +124,7 @@ impl GpuTube {
     /// Play a playlist here without opening it: all its videos are listed, then the first plays
     /// with the rest as the queue (Next and autoplay go through them).
     pub(crate) fn play_playlist(&mut self, group: Group, cx: &mut Context<Self>) {
-        self.playlist_menu = None;
+        self.close_playlist_menu();
         if self.playlists.open.as_ref().is_some_and(|g| g.id == group.id) {
             if let Load::Ready(v) = &self.playlists.videos {
                 let videos = self.visible(v);

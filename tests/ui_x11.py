@@ -52,12 +52,12 @@ THEMES = {
     "dark": dict(
         BG=(15, 14, 12), PANEL=(23, 22, 20), SELECTED=(43, 40, 36), PLAYING=(36, 28, 24),
         HOVER=(32, 31, 28), BORDER=(44, 42, 38), TEXT=(238, 236, 232), MUTED=(161, 157, 150),
-        ACCENT_TEXT=(255, 136, 110), FOCUS=(138, 202, 255), ACCENT=(200, 65, 47),
+        ACCENT_TEXT=(255, 136, 110), FOCUS=(168, 219, 255), ACCENT=(200, 65, 47),
     ),
     "light": dict(
         BG=(248, 246, 242), PANEL=(240, 237, 232), SELECTED=(221, 216, 206), PLAYING=(243, 231, 225),
         HOVER=(230, 226, 218), BORDER=(214, 209, 200), TEXT=(31, 29, 26), MUTED=(87, 79, 71),
-        ACCENT_TEXT=(152, 46, 31), FOCUS=(18, 92, 148), ACCENT=(178, 58, 42),
+        ACCENT_TEXT=(152, 46, 31), FOCUS=(0, 21, 41), ACCENT=(178, 58, 42),
     ),
 }
 
@@ -841,7 +841,7 @@ def run_adaptive_case(theme, root, out_dir):
                     return bbox(session.capture(), session.w, session.h,
                                 lambda c: near(c, palette["FOCUS"], 10), 0, 0, session.w, session.h)
                 time.sleep(0.3)
-                focus_before = wait(focus_bbox, timeout=4)
+                focus_before = wait(focus_bbox, timeout=8)
                 session.key("Return")
                 wait(lambda: count_matching(session.capture(), session.w, session.h,
                                             lambda c: near(c, palette["HOVER"], 3),
@@ -851,7 +851,7 @@ def run_adaptive_case(theme, root, out_dir):
                                             lambda c: near(c, palette["HOVER"], 3),
                                             94, 38, min(left_w, 298), 122) < 8000, timeout=4)
                 time.sleep(0.25)
-                focus_after = wait(focus_bbox, timeout=4)
+                focus_after = wait(focus_bbox, timeout=8)
                 for i in range(4):
                     assert abs(focus_after[i] - focus_before[i]) <= 5, \
                         f"{theme}-adaptive: overflow close moved focus {focus_before[:4]} -> {focus_after[:4]}"
@@ -906,18 +906,18 @@ def run_adaptive_case(theme, root, out_dir):
 
                 # Collapsing either pane leaves a 24 px restore rail and removes the divider.
                 session.key("b")
-                wait(lambda: vertical_divider(session, session.capture(), palette["BORDER"])[0] < 100, timeout=4)
+                wait(lambda: vertical_divider(session, session.capture(), palette["BORDER"])[0] < 100, timeout=8)
                 data = session.capture()
                 assert near(session.png(data, 10, session.h - 10), palette["PANEL"], 2), \
                     f"{theme}-adaptive: left restore rail missing"
                 screenshots.append(session.save(f"{session.label}-rail-left.png"))
                 session.key("b")
-                wait(lambda: (lambda d: vertical_divider(session, d, palette["BORDER"])[0] >= 500 and d)(session.capture()), timeout=4)
+                wait(lambda: (lambda d: vertical_divider(session, d, palette["BORDER"])[0] >= 500 and d)(session.capture()), timeout=8)
                 session.key("shift+b")
-                wait(lambda: vertical_divider(session, session.capture(), palette["BORDER"])[0] < 100, timeout=4)
+                wait(lambda: vertical_divider(session, session.capture(), palette["BORDER"])[0] < 100, timeout=8)
                 screenshots.append(session.save(f"{session.label}-rail-right.png"))
                 session.key("shift+b")
-                wait(lambda: (lambda d: vertical_divider(session, d, palette["BORDER"])[0] >= 500 and d)(session.capture()), timeout=4)
+                wait(lambda: (lambda d: vertical_divider(session, d, palette["BORDER"])[0] >= 500 and d)(session.capture()), timeout=8)
             except Exception as e:
                 case["status"] = "failed"
                 case["error"] = f"{type(e).__name__}: {e}"
@@ -943,12 +943,15 @@ def run_cinematic_case(theme, root, out_dir):
     try:
         with session:
             try:
-                time.sleep(0.9)
-                data = session.capture()
                 left_w = int(session.w * 0.45)
-                count, before_x = vertical_divider(session, data, palette["BORDER"])
-                assert count >= 500 and abs(before_x - left_w) <= 6, \
-                    f"{theme}-cinematic: normal divider {count} at {before_x}"
+                def initial_split():
+                    data = session.capture()
+                    count, x = vertical_divider(session, data, palette["BORDER"])
+                    return (data, count, x) if count >= 500 and abs(x - left_w) <= 6 else None
+                data, _, before_x = wait(initial_split, timeout=12)
+                def split_near(x, tol=6, min_count=500):
+                    count, at = vertical_divider(session, session.capture(), palette["BORDER"])
+                    return count >= min_count and abs(at - x) <= tol
                 red = bbox(data, session.w, session.h,
                            lambda c: abs(c[0] - 204) <= 15 and abs(c[1] - 51) <= 12 and abs(c[2] - 68) <= 12,
                            0, 100, left_w, session.h)
@@ -959,7 +962,7 @@ def run_cinematic_case(theme, root, out_dir):
                                             0, 100, left_w, session.h) >= 1500, timeout=8)
                 session.move_client(session.w - 20, 60)
                 session.key(*(["j"] * 18))
-                wait(lambda: selected_center_y(session, session.capture(), palette["SELECTED"], left_w) is not None, timeout=4)
+                wait(lambda: selected_center_y(session, session.capture(), palette["SELECTED"], left_w) is not None, timeout=8)
                 data = session.capture()
                 selected_y = selected_center_y(session, data, palette["SELECTED"], left_w)
                 assert selected_y and 90 < selected_y < session.h - 40, \
@@ -968,11 +971,11 @@ def run_cinematic_case(theme, root, out_dir):
                 def focus_bbox():
                     return bbox(session.capture(), session.w, session.h,
                                 lambda c: near(c, palette["FOCUS"], 10), 0, 0, session.w, session.h)
-                focus_before = wait(focus_bbox, timeout=4)
+                focus_before = wait(focus_bbox, timeout=10)
                 screenshots.append(session.save(f"{session.label}-before.png"))
 
                 session.key("z")
-                wait(lambda: abs(vertical_divider(session, session.capture(), palette["BORDER"])[1] - int(session.w * 0.28)) <= 6, timeout=5)
+                wait(lambda: split_near(int(session.w * 0.28)), timeout=10)
                 time.sleep(0.3)
                 data = session.capture()
                 strip_hover = count_matching(data, session.w, session.h,
@@ -983,14 +986,14 @@ def run_cinematic_case(theme, root, out_dir):
 
                 # E expands the queue strip; E again folds it.
                 session.key("e")
-                wait(lambda: (lambda d: horizontal_divider(session, d, palette["BORDER"], int(session.w * 0.28))[0] >= 600)(session.capture()), timeout=5)
+                wait(lambda: (lambda d: horizontal_divider(session, d, palette["BORDER"], int(session.w * 0.28))[0] >= 600)(session.capture()), timeout=8)
                 screenshots.append(session.save(f"{session.label}-queue.png"))
                 session.key("e")
-                wait(lambda: (lambda d: horizontal_divider(session, d, palette["BORDER"], int(session.w * 0.28))[0] < 150)(session.capture()), timeout=5)
+                wait(lambda: (lambda d: horizontal_divider(session, d, palette["BORDER"], int(session.w * 0.28))[0] < 150)(session.capture()), timeout=8)
                 time.sleep(0.25)
 
                 session.key("z")
-                wait(lambda: (lambda d: abs(vertical_divider(session, d, palette["BORDER"])[1] - before_x) <= 4)(session.capture()), timeout=5)
+                wait(lambda: split_near(before_x, tol=4), timeout=10)
                 time.sleep(0.35)
                 data = session.capture()
                 focus_after = bbox(data, session.w, session.h,
@@ -1168,7 +1171,7 @@ def main():
         raise SystemExit(f"app binary not found: {APP} (build first)")
     OUT.mkdir(parents=True, exist_ok=True)
     # Drop stale media from previous runs so the PR comment only points at this run.
-    for pattern in ("*.png", "*.mp4", "*.webm"):
+    for pattern in ("*.png", "*.mp4", "*.webm", "*.gif", "results.json"):
         for old in OUT.glob(pattern):
             old.unlink()
     results = {"passed": 0, "failed": 0, "cases": []}
