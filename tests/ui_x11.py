@@ -21,7 +21,8 @@ Comfortable densities, and verifies the design foundations in real pixels:
 - Settings subpages isolate sections, search crosses pages, notes explain restart
   behavior, and Reduce motion persists; a 1000-entry History scrolls to the end;
   Ctrl+K opens the quick-jump palette: arrows move the selection, Enter and a row
-  click open tabs, Settings pages and channels, Esc and Ctrl+K close it;
+  click open tabs, Settings pages and channels, Esc and Ctrl+K close it; Settings
+  can hide quick-jump categories, and pasted YouTube links route from the top;
 - current-video actions include Copy link and Copy link at current time, copy
   their real URLs to the clipboard, and Up next toggles are reflected in its store;
 - notice toasts copy and dismiss, and right-clicking the player surface opens its menu before playback.
@@ -1267,6 +1268,27 @@ def run_quick_jump_case(theme, root, out_dir):
                 time.sleep(0.2)
                 shot("settings-appearance")
 
+                # Settings can hide quick-jump categories; disabled commands stop matching.
+                session.click_client(100, 76)
+                for ch in "commands":
+                    session.key(ch)
+                time.sleep(0.35)
+                shot("quick-jump-settings-query")
+                session.click_client(540, 240)
+                wait(lambda: json.loads((root / "XDG_CONFIG_HOME/gputube/settings.json").read_text())
+                     .get("quick_jump_commands") is False, timeout=3)
+                session.key("ctrl+k")
+                wait_open()
+                for ch in "cinematic":
+                    session.key(ch)
+                time.sleep(0.3)
+                assert marker() is None, f"{label}: disabled commands still matched Cinematic"
+                shot("commands-disabled")
+                session.key("Escape")
+                wait(closed, timeout=4)
+                session.click_client(544, 76)  # clear Settings search
+                time.sleep(0.2)
+
                 # Clicking a fuzzy channel result opens the channel's Videos tab.
                 session.key("ctrl+k")
                 wait_open()
@@ -1351,6 +1373,25 @@ def run_quick_jump_case(theme, root, out_dir):
                 session.key("Return")
                 wait(lambda: "bbbbbbbbbbb" not in up_next_ids(), timeout=5)
                 wait(closed, timeout=4)
+
+                # A pasted YouTube link is the top result and opens through open_link.
+                link_url = "https://youtu.be/bbbbbbbbbbb?t=42"
+                setter = sp.Popen(["xclip", "-selection", "clipboard", "-i"], env=session.env,
+                                  stdin=sp.PIPE, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+                setter.communicate(link_url.encode())
+                wait(lambda: session.clipboard() == link_url, timeout=5)
+                session.key("ctrl+k")
+                wait_open()
+                session.key("ctrl+v")
+                session.key("ctrl+a")
+                session.key("ctrl+c")
+                wait(lambda: session.clipboard() == link_url, timeout=5)
+                time.sleep(0.25)
+                shot("link-query")
+                session.key("Return")
+                wait(closed, timeout=4)
+                time.sleep(0.2)
+                shot("link-opened")
 
                 # Empty search state; Esc closes and leaves the app undimmed.
                 session.key("ctrl+k")

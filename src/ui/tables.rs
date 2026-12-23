@@ -24,6 +24,19 @@ pub(crate) const TOGGLES: &[Toggle] = &[
     ("Reduce motion", "Skip optional menu, panel and toast fades; selection, seeking and playback stay immediate", |s| &mut s.reduce_motion),
 ];
 
+/// Ctrl+K quick jump: which kinds of results and commands appear.
+pub(crate) const QUICK_JUMP_TOGGLES: [Toggle; 9] = [
+    ("Quick jump: tabs", "Include header tabs such as Subscriptions, History and Settings", |s| &mut s.quick_jump_tabs),
+    ("Quick jump: channels", "Include subscribed channels, the open channel and the current video's channel", |s| &mut s.quick_jump_channels),
+    ("Quick jump: playlists", "Include your playlists and the open playlist", |s| &mut s.quick_jump_playlists),
+    ("Quick jump: videos", "Include the current, queued and recent History videos", |s| &mut s.quick_jump_videos),
+    ("Quick jump: player panels", "Include Recommended, Description, Up next, Comments and Watch later", |s| &mut s.quick_jump_panels),
+    ("Quick jump: Settings pages", "Include Settings subpages such as Appearance and Playback", |s| &mut s.quick_jump_settings),
+    ("Quick jump: current-video actions", "Include Copy link, Save to playlist, Up next, Like and other actions for the playing video", |s| &mut s.quick_jump_actions),
+    ("Quick jump: commands", "Include Search, Filter, Cinematic, Keyboard shortcuts, Refresh and column toggles", |s| &mut s.quick_jump_commands),
+    ("Quick jump: pasted links", "Show YouTube video, playlist and channel links (and yt:<id>) as the top result", |s| &mut s.quick_jump_links),
+];
+
 pub(crate) const PLAYER_TOGGLES: [Toggle; 8] = [
     ("Autoplay next", "Play the next video of the list when one ends", |s| &mut s.autoplay),
     ("Audio only", "Don't fetch or show video, e.g. for music and podcasts", |s| &mut s.audio_only),

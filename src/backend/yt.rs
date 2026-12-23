@@ -859,12 +859,14 @@ fn topic_feed(cfg: &Config, mut pool: Vec<&str>, mix: Option<bool>, on: &mut dyn
 }
 
 /// A link to one YouTube video, with the start time the link carries.
+#[derive(Clone, Debug, PartialEq)]
 pub struct VideoLink {
     pub id: String,
     pub start: Option<f64>,
 }
 
 /// What a pasted YouTube link points to.
+#[derive(Clone, Debug, PartialEq)]
 pub enum YtLink {
     Video(VideoLink),
     /// `url` is the channel's page without a tab, e.g. https://www.youtube.com/@mkbhd.

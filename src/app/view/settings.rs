@@ -19,6 +19,7 @@ fn option_page(table: &str, label: &str) -> Option<SettingsSection> {
         "VIDEO INFO" => Some(Browsing),
         "DEARROW" => Some(Advanced),
         "RECOMMENDATIONS" => Some(Recommendations),
+        "QUICK JUMP" => Some(Appearance),
         _ => None,
     }
 }
@@ -1103,6 +1104,7 @@ impl GpuTube {
         let mut offset = 0;
         for (title, toggles) in [
             ("SHOW", &TOGGLES[..]),
+            ("QUICK JUMP", &QUICK_JUMP_TOGGLES[..]),
             ("PLAYER BUTTONS", &BUTTON_TOGGLES[..]),
             ("PLAYER", &PLAYER_TOGGLES[..]),
             ("SUBTITLES", &SUB_TOGGLES[..]),
@@ -1477,6 +1479,7 @@ mod tests {
     fn every_settings_toggle_and_text_field_has_an_explicit_page() {
         for (table, toggles) in [
             ("SHOW", &TOGGLES[..]),
+            ("QUICK JUMP", &QUICK_JUMP_TOGGLES[..]),
             ("PLAYER BUTTONS", &BUTTON_TOGGLES[..]),
             ("PLAYER", &PLAYER_TOGGLES[..]),
             ("SUBTITLES", &SUB_TOGGLES[..]),
@@ -1511,6 +1514,9 @@ mod tests {
         }
         assert_eq!(option_page("SHOW", "Scrollbars"), Some(Appearance));
         assert_eq!(option_page("SHOW", "Recommendations"), Some(Recommendations));
+        for (label, _, _) in &QUICK_JUMP_TOGGLES {
+            assert_eq!(option_page("QUICK JUMP", label), Some(Appearance), "{label}");
+        }
         assert_eq!(text_page("Topics"), Some(Recommendations));
         assert_eq!(text_page("Cast command"), Some(Controls));
         assert_eq!(text_page("Subtitle language"), Some(Playback));

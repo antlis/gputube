@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::session::video_link_at;
 
 /// Most quick-jump results kept after filtering.
 pub(crate) const QUICK_JUMP_LIMIT: usize = 60;
@@ -25,6 +26,15 @@ pub(crate) enum JumpAction {
     Dislike,
 }
 
+/// What a pasted-link quick-jump row does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinkAction {
+    Open,
+    Queue,
+    WatchLater,
+    OpenBrowser,
+}
+
 /// What picking a quick-jump row does.
 #[derive(Clone)]
 pub(crate) enum JumpTarget {
@@ -35,6 +45,7 @@ pub(crate) enum JumpTarget {
     Lower(Lower),
     Settings(SettingsSection),
     Action(JumpAction),
+    Link { link: yt::YtLink, action: LinkAction },
 }
 
 /// One searchable quick-jump entry.
@@ -127,6 +138,76 @@ fn lower_key(lower: Lower) -> (&'static str, &'static str, &'static str) {
         Lower::UpNext => ("up-next", "Up next", "queue"),
         Lower::Comments => ("comments", "Comments", "cc"),
         Lower::WatchLater => ("watch-later", "Watch later", "watch-later"),
+    }
+}
+
+/// A YouTube link pasted into the quick-jump field: full URLs and `yt:<id>` / `id:<id>`.
+/// Bare 11-character ids are accepted when they contain a digit, uppercase or `_`/`-`, so
+/// ordinary words are not mistaken for ids.
+pub(crate) fn quick_jump_link(query: &str) -> Option<yt::YtLink> {
+    let query = query.trim();
+    if query.is_empty() {
+        return None;
+    }
+    if let Some(link) = yt::parse_link(query) {
+        return Some(link);
+    }
+    let (id, explicit) = if let Some(rest) = query.strip_prefix("yt:").or_else(|| query.strip_prefix("id:")) {
+        (rest.trim(), true)
+    } else {
+        (query, false)
+    };
+    if id.len() != 11 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+        return None;
+    }
+    if !explicit && !id.bytes().any(|b| b.is_ascii_digit() || b.is_ascii_uppercase() || b == b'_' || b == b'-') {
+        return None;
+    }
+    Some(yt::YtLink::Video(yt::VideoLink { id: id.to_string(), start: None }))
+}
+
+pub(crate) fn link_jump_items(link: &yt::YtLink) -> Vec<JumpItem> {
+    let item = |key: &str, icon: &'static str, title: &str, detail: &str, action: LinkAction| {
+        JumpItem::new(
+            format!("link:{key}"),
+            icon,
+            title,
+            detail,
+            JumpTarget::Link { link: link.clone(), action },
+        )
+    };
+    match link {
+        yt::YtLink::Video(video) => {
+            let detail = match video.start {
+                Some(start) => format!("YouTube video · starts at {}", fmt_duration(start)),
+                None => "YouTube video".into(),
+            };
+            vec![
+                item("video:open", "play", "Open video link", &detail, LinkAction::Open),
+                item("video:queue", "queue", "Add linked video to Up next", "Linked video", LinkAction::Queue),
+                item("video:watch-later", "watch-later", "Save linked video to Watch later", "Linked video", LinkAction::WatchLater),
+                item("video:browser", "browser", "Open link in browser", &detail, LinkAction::OpenBrowser),
+            ]
+        }
+        yt::YtLink::Channel { .. } => vec![
+            item("channel:open", "user", "Open channel link", "YouTube channel", LinkAction::Open),
+            item("channel:browser", "browser", "Open link in browser", "YouTube channel", LinkAction::OpenBrowser),
+        ],
+        yt::YtLink::Playlist(id) => {
+            let detail = format!("YouTube playlist · {id}");
+            vec![
+                item("playlist:open", "save", "Open playlist link", &detail, LinkAction::Open),
+                item("playlist:browser", "browser", "Open link in browser", &detail, LinkAction::OpenBrowser),
+            ]
+        }
+    }
+}
+
+fn link_url(link: &yt::YtLink) -> String {
+    match link {
+        yt::YtLink::Video(video) => video_link_at(&video.id, video.start.unwrap_or(0.).round() as u64),
+        yt::YtLink::Channel { url } => url.clone(),
+        yt::YtLink::Playlist(id) => format!("https://www.youtube.com/playlist?list={id}"),
     }
 }
 
@@ -241,6 +322,12 @@ impl GpuTube {
     }
 
     fn refresh_jump_results(&mut self) {
+        let link_items = if self.settings.quick_jump_links {
+            quick_jump_link(&self.jump_query).map(|link| link_jump_items(&link)).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let remaining = QUICK_JUMP_LIMIT.saturating_sub(link_items.len());
         let mut scored: Vec<(i32, usize, JumpItem)> = self
             .jump_candidates
             .iter()
@@ -248,8 +335,10 @@ impl GpuTube {
             .filter_map(|(i, item)| quick_jump_score(&self.jump_query, &item.title, &item.detail).map(|score| (score, i, item.clone())))
             .collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        scored.truncate(QUICK_JUMP_LIMIT);
-        self.jump_results = scored.into_iter().map(|(_, _, item)| item).collect::<Vec<_>>().into();
+        scored.truncate(remaining);
+        let mut results = link_items;
+        results.extend(scored.into_iter().map(|(_, _, item)| item));
+        self.jump_results = results.into();
         self.jump_pick = 0;
         if !self.jump_results.is_empty() {
             self.jump_scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -260,58 +349,66 @@ impl GpuTube {
         let mut items = Vec::new();
         let mut seen = HashSet::new();
         let auth = self.cfg.has_auth();
-        for tab in self.tab_list() {
-            let (label, icon) = match tab {
-                Tab::Subscriptions if !auth && !self.local_data() => ("Home", "globe"),
-                Tab::Subscriptions => ("Subscriptions", "subscribe"),
-                Tab::Playlists => ("Playlists", "save"),
-                Tab::History => ("History", "recent"),
-                Tab::Downloads => ("Downloads", "download"),
-                Tab::Search => ("Search", "search"),
-                Tab::Settings if !auth && !self.local_data() => ("Sign in", "settings"),
-                Tab::Settings => ("Settings", "settings"),
+        if self.settings.quick_jump_tabs {
+            for tab in self.tab_list() {
+                let (label, icon) = match tab {
+                    Tab::Subscriptions if !auth && !self.local_data() => ("Home", "globe"),
+                    Tab::Subscriptions => ("Subscriptions", "subscribe"),
+                    Tab::Playlists => ("Playlists", "save"),
+                    Tab::History => ("History", "recent"),
+                    Tab::Downloads => ("Downloads", "download"),
+                    Tab::Search => ("Search", "search"),
+                    Tab::Settings if !auth && !self.local_data() => ("Sign in", "settings"),
+                    Tab::Settings => ("Settings", "settings"),
+                };
+                push_jump(&mut items, &mut seen, JumpItem::new(format!("tab:{tab:?}"), icon, label, "Tab", JumpTarget::Tab(tab)));
+            }
+        }
+
+        if self.settings.quick_jump_channels {
+            let mut channels: Vec<Group> = if self.local_data() {
+                self.local_subs.clone()
+            } else {
+                self.subs.groups.items().to_vec()
             };
-            push_jump(&mut items, &mut seen, JumpItem::new(format!("tab:{tab:?}"), icon, label, "Tab", JumpTarget::Tab(tab)));
+            if let Some(open) = &self.subs.open {
+                channels.push(open.clone());
+            }
+            if let Some(video) = &self.current && let Some(channel) = local_channel_group(video, self.current_status()) {
+                channels.push(channel);
+            }
+            for channel in channels {
+                let detail = match channel.subscribers.filter(|_| self.settings.show_subs) {
+                    Some(n) => format!("Channel · {} subscribers", fmt_count(n)),
+                    None => "Channel".to_string(),
+                };
+                push_jump(&mut items, &mut seen, JumpItem::new(format!("channel:{}", channel.id), "user", channel.title.clone(), detail, JumpTarget::Channel(channel)));
+            }
         }
 
-        let mut channels: Vec<Group> = if self.local_data() {
-            self.local_subs.clone()
-        } else {
-            self.subs.groups.items().to_vec()
-        };
-        if let Some(open) = &self.subs.open {
-            channels.push(open.clone());
-        }
-        if let Some(video) = &self.current && let Some(channel) = local_channel_group(video, self.current_status()) {
-            channels.push(channel);
-        }
-        for channel in channels {
-            let detail = match channel.subscribers.filter(|_| self.settings.show_subs) {
-                Some(n) => format!("Channel · {} subscribers", fmt_count(n)),
-                None => "Channel".to_string(),
+        if self.settings.quick_jump_playlists {
+            let playlist_source = if self.local_data() {
+                self.local_playlists.groups()
+            } else {
+                self.playlists.groups.items().to_vec()
             };
-            push_jump(&mut items, &mut seen, JumpItem::new(format!("channel:{}", channel.id), "user", channel.title.clone(), detail, JumpTarget::Channel(channel)));
+            let mut playlists = playlist_source;
+            if let Some(open) = &self.playlists.open {
+                playlists.push(open.clone());
+            }
+            for playlist in playlists {
+                push_jump(&mut items, &mut seen, JumpItem::new(format!("playlist:{}", playlist.id), "save", playlist.title.clone(), "Playlist", JumpTarget::Playlist(playlist)));
+            }
         }
 
-        let playlist_source = if self.local_data() {
-            self.local_playlists.groups()
-        } else {
-            self.playlists.groups.items().to_vec()
-        };
-        let mut playlists = playlist_source;
-        if let Some(open) = &self.playlists.open {
-            playlists.push(open.clone());
-        }
-        for playlist in playlists {
-            push_jump(&mut items, &mut seen, JumpItem::new(format!("playlist:{}", playlist.id), "save", playlist.title.clone(), "Playlist", JumpTarget::Playlist(playlist)));
+        if self.settings.quick_jump_panels {
+            for lower in self.lower_tabs() {
+                let (key, label, icon) = lower_key(lower);
+                push_jump(&mut items, &mut seen, JumpItem::new(format!("panel:{key}"), icon, label, "Panel", JumpTarget::Lower(lower)));
+            }
         }
 
-        for lower in self.lower_tabs() {
-            let (key, label, icon) = lower_key(lower);
-            push_jump(&mut items, &mut seen, JumpItem::new(format!("panel:{key}"), icon, label, "Panel", JumpTarget::Lower(lower)));
-        }
-
-        if let Some(video) = &self.current {
+        if self.settings.quick_jump_videos && let Some(video) = &self.current {
             push_jump(&mut items, &mut seen, JumpItem::new(
                 format!("video:{}", video.id),
                 "play",
@@ -319,6 +416,8 @@ impl GpuTube {
                 video_jump_detail(video),
                 JumpTarget::Video { video: video.clone(), queue: None },
             ));
+        }
+        if self.settings.quick_jump_actions && let Some(video) = &self.current {
             let current = "Current video";
             let action = |key: &str, icon: &'static str, title: &str, action: JumpAction| JumpItem::new(
                 format!("action:current:{key}"),
@@ -361,76 +460,82 @@ impl GpuTube {
                 ));
             }
         }
-        let up_queue: Arc<[Video]> = self.up_next.clone().into();
-        for video in self.up_next.iter().take(100) {
-            push_jump(&mut items, &mut seen, JumpItem::new(
-                format!("video:{}", video.id),
-                "play",
-                video.title.clone(),
-                video_jump_detail(video),
-                JumpTarget::Video { video: video.clone(), queue: Some(up_queue.clone()) },
-            ));
-        }
-        let mut history: Vec<Video> = Vec::new();
-        let mut seen_history = HashSet::new();
-        for watched in &self.history.items {
-            if seen_history.insert(watched.video.id.clone()) {
-                history.push(watched.video.clone());
+        if self.settings.quick_jump_videos {
+            let up_queue: Arc<[Video]> = self.up_next.clone().into();
+            for video in self.up_next.iter().take(100) {
+                push_jump(&mut items, &mut seen, JumpItem::new(
+                    format!("video:{}", video.id),
+                    "play",
+                    video.title.clone(),
+                    video_jump_detail(video),
+                    JumpTarget::Video { video: video.clone(), queue: Some(up_queue.clone()) },
+                ));
+            }
+            let mut history: Vec<Video> = Vec::new();
+            let mut seen_history = HashSet::new();
+            for watched in &self.history.items {
+                if seen_history.insert(watched.video.id.clone()) {
+                    history.push(watched.video.clone());
+                }
+            }
+            for video in self.yt_history.items() {
+                if seen_history.insert(video.id.clone()) {
+                    history.push(video.clone());
+                }
+            }
+            let history_queue: Arc<[Video]> = history.iter().take(300).cloned().collect::<Vec<_>>().into();
+            for video in history.iter().take(200) {
+                push_jump(&mut items, &mut seen, JumpItem::new(
+                    format!("video:{}", video.id),
+                    "play",
+                    video.title.clone(),
+                    video_jump_detail(video),
+                    JumpTarget::Video { video: video.clone(), queue: Some(history_queue.clone()) },
+                ));
             }
         }
-        for video in self.yt_history.items() {
-            if seen_history.insert(video.id.clone()) {
-                history.push(video.clone());
+
+        if self.settings.quick_jump_settings {
+            for section in SettingsSection::ALL {
+                push_jump(&mut items, &mut seen, JumpItem::new(
+                    format!("settings:{section:?}"),
+                    "settings",
+                    format!("Settings: {}", section.label()),
+                    "Settings",
+                    JumpTarget::Settings(section),
+                ));
             }
         }
-        let history_queue: Arc<[Video]> = history.iter().take(300).cloned().collect::<Vec<_>>().into();
-        for video in history.iter().take(200) {
+
+        if self.settings.quick_jump_commands {
+            push_jump(&mut items, &mut seen, JumpItem::new("action:search", "search", "Search YouTube", "Action", JumpTarget::Action(JumpAction::Search)));
+            if matches!(self.tab, Tab::Subscriptions | Tab::Playlists | Tab::History | Tab::Downloads) {
+                push_jump(&mut items, &mut seen, JumpItem::new("action:filter", "sliders", "Filter this list", "Action", JumpTarget::Action(JumpAction::Filter)));
+            }
             push_jump(&mut items, &mut seen, JumpItem::new(
-                format!("video:{}", video.id),
-                "play",
-                video.title.clone(),
-                video_jump_detail(video),
-                JumpTarget::Video { video: video.clone(), queue: Some(history_queue.clone()) },
+                "action:cinematic",
+                "cinematic",
+                if self.cinematic { "Restore layout" } else { "Cinematic viewing mode" },
+                "Action",
+                JumpTarget::Action(JumpAction::Cinematic),
+            ));
+            push_jump(&mut items, &mut seen, JumpItem::new("action:shortcuts", "help", "Show keyboard shortcuts", "Action", JumpTarget::Action(JumpAction::Shortcuts)));
+            push_jump(&mut items, &mut seen, JumpItem::new("action:refresh", "refresh", "Refresh current list", "Action", JumpTarget::Action(JumpAction::Refresh)));
+            push_jump(&mut items, &mut seen, JumpItem::new(
+                "action:left",
+                "arrow-left",
+                if self.left_collapsed { "Show left column" } else { "Hide left column" },
+                "Action",
+                JumpTarget::Action(JumpAction::ToggleLeft),
+            ));
+            push_jump(&mut items, &mut seen, JumpItem::new(
+                "action:right",
+                "arrow-right",
+                if self.right_collapsed { "Show right column" } else { "Hide right column" },
+                "Action",
+                JumpTarget::Action(JumpAction::ToggleRight),
             ));
         }
-
-        for section in SettingsSection::ALL {
-            push_jump(&mut items, &mut seen, JumpItem::new(
-                format!("settings:{section:?}"),
-                "settings",
-                format!("Settings: {}", section.label()),
-                "Settings",
-                JumpTarget::Settings(section),
-            ));
-        }
-
-        push_jump(&mut items, &mut seen, JumpItem::new("action:search", "search", "Search YouTube", "Action", JumpTarget::Action(JumpAction::Search)));
-        if matches!(self.tab, Tab::Subscriptions | Tab::Playlists | Tab::History | Tab::Downloads) {
-            push_jump(&mut items, &mut seen, JumpItem::new("action:filter", "sliders", "Filter this list", "Action", JumpTarget::Action(JumpAction::Filter)));
-        }
-        push_jump(&mut items, &mut seen, JumpItem::new(
-            "action:cinematic",
-            "cinematic",
-            if self.cinematic { "Restore layout" } else { "Cinematic viewing mode" },
-            "Action",
-            JumpTarget::Action(JumpAction::Cinematic),
-        ));
-        push_jump(&mut items, &mut seen, JumpItem::new("action:shortcuts", "help", "Show keyboard shortcuts", "Action", JumpTarget::Action(JumpAction::Shortcuts)));
-        push_jump(&mut items, &mut seen, JumpItem::new("action:refresh", "refresh", "Refresh current list", "Action", JumpTarget::Action(JumpAction::Refresh)));
-        push_jump(&mut items, &mut seen, JumpItem::new(
-            "action:left",
-            "arrow-left",
-            if self.left_collapsed { "Show left column" } else { "Hide left column" },
-            "Action",
-            JumpTarget::Action(JumpAction::ToggleLeft),
-        ));
-        push_jump(&mut items, &mut seen, JumpItem::new(
-            "action:right",
-            "arrow-right",
-            if self.right_collapsed { "Show right column" } else { "Hide right column" },
-            "Action",
-            JumpTarget::Action(JumpAction::ToggleRight),
-        ));
         items
     }
 
@@ -476,6 +581,31 @@ impl GpuTube {
                 self.show_lower(lower, cx);
             }
             JumpTarget::Settings(section) => self.open_settings(section, cx),
+            JumpTarget::Link { link, action } => {
+                self.leave_search_for_jump();
+                match action {
+                    LinkAction::Open => self.open_link(link, cx),
+                    LinkAction::OpenBrowser => {
+                        let url = link_url(&link);
+                        self.open_url(&url, cx);
+                    }
+                    LinkAction::Queue | LinkAction::WatchLater => {
+                        let yt::YtLink::Video(video) = link else { return };
+                        let progress = if action == LinkAction::Queue {
+                            "Looking up the linked video for Up next…"
+                        } else {
+                            "Looking up the linked video for Watch later…"
+                        };
+                        self.resolve_link_video(video, progress, cx, move |this, video, cx| {
+                            if action == LinkAction::Queue {
+                                this.enqueue(video, cx);
+                            } else {
+                                this.add_to_watch_later(video, cx);
+                            }
+                        });
+                    }
+                }
+            }
             JumpTarget::Action(action) => match action {
                 JumpAction::Search => self.open_search(window, cx),
                 JumpAction::Filter => {
@@ -526,6 +656,44 @@ impl GpuTube {
             },
         }
     }
+
+    /// Resolve a pasted video link's metadata before queueing or saving it.
+    fn resolve_link_video(
+        &mut self,
+        link: yt::VideoLink,
+        progress: &'static str,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, Video, &mut Context<Self>) + 'static,
+    ) {
+        self.notice = Some(progress.into());
+        let (cfg, id) = (self.cfg.clone(), link.id.clone());
+        let format = player::format_at(&self.settings, self.settings.quality_override.get(&id).copied());
+        let task = blocking::unblock(move || {
+            if let Some(video) = prefetch::resolve_link(&id, &format) {
+                return Ok(video);
+            }
+            yt::video(&cfg, &id)
+        });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            this.update(cx, |this, cx| {
+                match res {
+                    Ok(video) => {
+                        this.notice = None;
+                        done(this, video, cx);
+                        cx.notify();
+                    }
+                    Err(e) => {
+                        this.notice = Some(format!("Couldn't open the link: {e}"));
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
 }
 
 fn video_jump_detail(video: &Video) -> String {
@@ -560,5 +728,49 @@ mod tests {
         assert!(prefix > inner);
         assert!(inner > fuzzy);
         assert_eq!(score_text("home", "hom"), None);
+    }
+
+    #[test]
+    fn quick_jump_recognizes_pasted_links_and_explicit_ids() {
+        assert!(matches!(
+            quick_jump_link("https://youtu.be/dQw4w9WgXcQ?t=42"),
+            Some(yt::YtLink::Video(video)) if video.id == "dQw4w9WgXcQ" && video.start == Some(42.)
+        ));
+        assert!(matches!(
+            quick_jump_link("yt:dQw4w9WgXcQ"),
+            Some(yt::YtLink::Video(video)) if video.id == "dQw4w9WgXcQ"
+        ));
+        assert!(matches!(
+            quick_jump_link("dQw4w9WgXcQ"),
+            Some(yt::YtLink::Video(video)) if video.id == "dQw4w9WgXcQ"
+        ));
+        assert!(matches!(
+            quick_jump_link("https://www.youtube.com/playlist?list=PLgputubetest1"),
+            Some(yt::YtLink::Playlist(id)) if id == "PLgputubetest1"
+        ));
+        assert!(matches!(
+            quick_jump_link("https://www.youtube.com/@mkbhd"),
+            Some(yt::YtLink::Channel { url }) if url == "https://www.youtube.com/@mkbhd"
+        ));
+        assert!(quick_jump_link("recommended").is_none());
+        assert!(quick_jump_link("ssssssssssss").is_none());
+    }
+
+    #[test]
+    fn pasted_links_offer_kind_appropriate_actions() {
+        let video = quick_jump_link("https://youtu.be/dQw4w9WgXcQ?t=42").unwrap();
+        let items = link_jump_items(&video);
+        assert_eq!(items.len(), 4);
+        assert!(items[0].detail.contains("starts at"));
+        assert!(matches!(items[0].target, JumpTarget::Link { action: LinkAction::Open, .. }));
+        assert!(matches!(items[1].target, JumpTarget::Link { action: LinkAction::Queue, .. }));
+        assert!(matches!(items[2].target, JumpTarget::Link { action: LinkAction::WatchLater, .. }));
+        assert!(matches!(items[3].target, JumpTarget::Link { action: LinkAction::OpenBrowser, .. }));
+        assert_eq!(link_url(&video), "https://youtu.be/dQw4w9WgXcQ?t=42");
+
+        let playlist = quick_jump_link("https://www.youtube.com/playlist?list=PLgputubetest1").unwrap();
+        let items = link_jump_items(&playlist);
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|item| matches!(item.target, JumpTarget::Link { .. })));
     }
 }

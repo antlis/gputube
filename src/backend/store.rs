@@ -542,6 +542,16 @@ pub struct Settings {
     pub light_theme: bool,
     /// Skip optional menu, panel and toast fades; playback controls stay immediate.
     pub reduce_motion: bool,
+    /// Ctrl+K quick jump categories.
+    pub quick_jump_tabs: bool,
+    pub quick_jump_channels: bool,
+    pub quick_jump_playlists: bool,
+    pub quick_jump_videos: bool,
+    pub quick_jump_panels: bool,
+    pub quick_jump_settings: bool,
+    pub quick_jump_actions: bool,
+    pub quick_jump_commands: bool,
+    pub quick_jump_links: bool,
     pub subscribe_button: bool,
     pub save_button: bool,
     pub like_button: bool,
@@ -656,6 +666,15 @@ impl Default for Settings {
             window_buttons: !cfg!(windows),
             light_theme: true,
             reduce_motion: false,
+            quick_jump_tabs: true,
+            quick_jump_channels: true,
+            quick_jump_playlists: true,
+            quick_jump_videos: true,
+            quick_jump_panels: true,
+            quick_jump_settings: true,
+            quick_jump_actions: true,
+            quick_jump_commands: true,
+            quick_jump_links: true,
             subscribe_button: true,
             save_button: true,
             like_button: false,
@@ -813,6 +832,9 @@ mod tests {
         assert_eq!(settings.compact_rows, Settings::default().compact_rows);
         assert_eq!(settings.continue_collapsed, Settings::default().continue_collapsed);
         assert_eq!(settings.reduce_motion, Settings::default().reduce_motion);
+        assert!(settings.quick_jump_tabs && settings.quick_jump_channels && settings.quick_jump_playlists);
+        assert!(settings.quick_jump_videos && settings.quick_jump_panels && settings.quick_jump_settings);
+        assert!(settings.quick_jump_actions && settings.quick_jump_commands && settings.quick_jump_links);
     }
 
     #[test]
