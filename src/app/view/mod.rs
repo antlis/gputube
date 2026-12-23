@@ -57,9 +57,11 @@ impl Render for GpuTube {
                 .size_full()
                 .bg(gpui::black())
                 .track_focus(&self.root_focus)
+                .capture_key_down(cx.listener(Self::capture_shortcut))
                 .on_key_down(cx.listener(Self::shortcut))
                 .child(self.screen(&video, true, cx))
-                .children(self.render_video_menu(window, cx));
+                .children(self.render_video_menu(window, cx))
+                .children(self.render_quick_jump(window, cx));
         }
         let auth = self.cfg.has_auth();
         let win_w = f32::from(window.viewport_size().width);
@@ -597,7 +599,7 @@ impl Render for GpuTube {
             self.kb_focus = self.kb_current(&targets).map(|i| targets[i].0).or(self.kb_focus);
         }
         self.kb_hold = false;
-        let kb_ring = self.kb_focus.map(|b| {
+        let kb_ring = (!self.quick_jump).then_some(self.kb_focus).flatten().map(|b| {
             let win = window.viewport_size();
             let x = (b.origin.x - px(2.)).max(px(0.));
             let y = (b.origin.y - px(2.)).max(px(0.));
@@ -625,6 +627,7 @@ impl Render for GpuTube {
             .flex()
             .font_family(FONT_UI)
             .track_focus(&self.root_focus)
+            .capture_key_down(cx.listener(Self::capture_shortcut))
             .on_key_down(cx.listener(Self::shortcut))
             .on_mouse_down(
                 MouseButton::Left,
@@ -697,6 +700,7 @@ impl Render for GpuTube {
             .children(sheet)
             .children(hint_overlay)
             .children(welcome)
+            .children(self.render_quick_jump(window, cx))
             // While dragging, X keeps sending us pointer events even over mpv's window.
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
                 // A text selection grows with the drag wherever the pointer goes — past the

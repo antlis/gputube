@@ -25,6 +25,8 @@ stay saved on this device whichever mode you choose.
 
 ## Browsing
 
+- **Quick jump (Ctrl+K)**: a fuzzy command palette for moving around without hunting through tabs. Start typing a channel, playlist, recent or queued video, tab, player panel, Settings page or command (Search, Filter, Cinematic, Keyboard shortcuts, Refresh, Hide/Show columns); arrow keys or Tab (also Ctrl+N/P or PgUp/PgDn) choose a row, Enter opens it, and Esc closes the palette back to where focus was. Results rank title matches above details, titles can match out of order (for example `hme` for Home), and multiple words all have to match. When a video is open, its actions are included: **Copy link**, **Copy link at current time**, **Open in browser**, **Save to Watch later**, **Save to playlist**, **Add/Remove from Up next**, **Download**, **Play in separate window**, and **Like/Dislike** (when account status is available).
+
 - **Scrollbars** under Settings → Appearance controls visibility across lists, panels, and menus.
   **On hover** (default) shows a bar while the pointer is over a scrollable area.
   **Always visible** keeps it visible whenever content overflows. **Hidden** leaves
@@ -369,6 +371,7 @@ remembered.
 | B | Hide or show the left column (`b` in Vim mode) |
 | ⇧B | Hide or show the right column |
 | / | Search |
+| Ctrl+K | Quick jump to a channel, playlist, video, tab, Settings page, command or action for the current video |
 | Ctrl+F | Filter the list |
 | Ctrl+V | Play the YouTube link on the clipboard |
 | T | Cast the video to the first cast target (`t` in Vim mode) |

@@ -471,6 +471,185 @@ impl GpuTube {
         fade_in("picker-fade", self.settings.reduce_motion, overlay)
     }
 
+    /// Ctrl+K quick jump over the whole window: one field, matched tabs, channels, playlists,
+    /// videos, settings pages and commands.
+    pub(crate) fn render_quick_jump(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.quick_jump {
+            return None;
+        }
+        let win_h = f32::from(window.viewport_size().height);
+        let max_rows = (((win_h - 170.).max(44.)) / 44.).floor().clamp(1., 8.) as usize;
+        let results = self.jump_results.clone();
+        let list_h = results.len().min(max_rows) as f32 * 44.;
+        let focused = self.jump_focus.is_focused(window);
+        let placeholder = "Jump to a channel, playlist, video, setting or action…";
+        let input_content = if focused {
+            self.caret_text("jump", &self.jump_query, placeholder)
+        } else if self.jump_query.is_empty() {
+            div().text_color(themed(MUTED)).child(placeholder)
+        } else {
+            div().child(self.jump_query.clone())
+        };
+        let input = div()
+            .id("quick-jump-input")
+            .flex_1()
+            .min_w_0()
+            .px_2()
+            .py(px(3.))
+            .text_sm()
+            .text_color(themed(TEXT))
+            .cursor_text()
+            .child(input_content)
+            .on_click(cx.listener(|this, _, window, cx| {
+                window.focus(&this.jump_focus);
+                cx.notify();
+            }));
+        let body: AnyElement = if results.is_empty() {
+            div()
+                .id("quick-jump-empty")
+                .px_4()
+                .py_6()
+                .text_sm()
+                .text_color(themed(MUTED))
+                .child(if self.jump_query.trim().is_empty() { "Nothing to jump to yet." } else { "No matches." })
+                .into_any_element()
+        } else {
+            let pick = self.jump_pick;
+            let row_results = results.clone();
+            uniform_list(
+                "quick-jump-list",
+                row_results.len(),
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                    range
+                        .map(|i| {
+                            let item = row_results[i].clone();
+                            let selected = i == pick;
+                            let click_item = item.clone();
+                            div()
+                                .id(("quick-jump-row", i))
+                                .relative()
+                                .w_full()
+                                .h(px(44.))
+                                .px_3()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .cursor_pointer()
+                                .when(selected, |d| d.bg(themed(SELECTED)))
+                                .when(!selected, |d| d.hover(|d| d.bg(themed(HOVER))))
+                                .when(selected, |d| {
+                                    d.child(div().absolute().left_0().top_0().h_full().w(px(2.)).bg(themed(ACCENT)))
+                                })
+                                .child(
+                                    svg()
+                                        .path(icons::path(item.icon))
+                                        .size(px(16.))
+                                        .flex_none()
+                                        .text_color(if selected { themed(ACCENT_TEXT) } else { themed(MUTED) }),
+                                )
+                                .child(div().flex_1().min_w_0().truncate().text_sm().text_color(themed(TEXT)).child(item.title.clone()))
+                                .child(div().flex_none().max_w(px(220.)).truncate().text_xs().text_color(themed(MUTED)).child(item.detail.clone()))
+                                .on_click_hinted(&this.hint_reg(), cx, move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.finish_jump_item(click_item.clone(), window, cx);
+                                })
+                        })
+                        .collect()
+                }),
+            )
+            .h(px(list_h))
+            .scrollbar(self.settings.scrollbars)
+            .tracked(self.jump_scroll.clone())
+            .into_any_element()
+        };
+        let panel = div()
+            .id("quick-jump-panel")
+            .track_focus(&self.jump_focus)
+            .on_key_down(cx.listener(Self::quick_jump_key))
+            .occlude()
+            .w(px(640.))
+            .max_w(relative(0.92))
+            .flex()
+            .flex_col()
+            .rounded_lg()
+            .bg(themed(PANEL))
+            .border_1()
+            .border_color(themed(BORDER))
+            .shadow_lg()
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(themed(BORDER))
+                    .child(svg().path(icons::path("search")).size(px(16.)).flex_none().text_color(themed(MUTED)))
+                    .child(input)
+                    .child(
+                        div()
+                            .id("quick-jump-close")
+                            .flex_none()
+                            .p(px(6.))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|d| d.bg(themed(HOVER)))
+                            .child(svg().path(icons::path("close")).size(px(14.)).text_color(themed(MUTED)))
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| this.close_quick_jump(window, cx)),
+                    ),
+            )
+            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(themed(BORDER))
+                    .child(div().text_xs().text_color(themed(MUTED)).child("↑↓ Move  ·  Enter Open  ·  Esc Close"))
+                    .child(div().text_xs().text_color(themed(MUTED)).child(format!(
+                        "{} result{}",
+                        results.len(),
+                        if results.len() == 1 { "" } else { "s" }
+                    ))),
+            );
+        let overlay = div()
+            .id("quick-jump-overlay")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .child(
+                div()
+                    .id("quick-jump-backdrop")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .occlude()
+                    .bg(gpui::black().opacity(0.55))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_quick_jump(window, cx))),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .items_start()
+                    .justify_center()
+                    .pt(px(72.))
+                    .child(fade_in("quick-jump-fade", self.settings.reduce_motion, panel)),
+            );
+        Some(overlay.into_any_element())
+    }
+
     /// Full-window keyboard cheatsheet (?): keys as keycaps, grouped in columns.
     pub(crate) fn render_cheatsheet(&self, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let keycap = |k: &str| {

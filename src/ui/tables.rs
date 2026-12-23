@@ -132,7 +132,7 @@ pub(crate) const DEARROW_TOGGLES: [Toggle; 2] = [
 
 /// Keyboard shortcuts (also listed in Settings). Keys reach mpv instead while the pointer is
 /// over the video; mpv's own defaults there are similar (Space, arrows, f).
-pub(crate) const SHORTCUTS: [(&str, &str); 29] = [
+pub(crate) const SHORTCUTS: [(&str, &str); 30] = [
     ("Space / K", "Play / pause"),
     ("← / →", "Back / forward 5 seconds"),
     ("J / L", "Back / forward 10 seconds"),
@@ -157,6 +157,7 @@ pub(crate) const SHORTCUTS: [(&str, &str); 29] = [
     ("B", "Hide or show the left column"),
     ("⇧B", "Hide or show the right column"),
     ("/", "Search (a pasted YouTube link plays)"),
+    ("Ctrl+K", "Quick jump: channels, playlists, videos, settings and commands"),
     ("Ctrl-v", "Play the YouTube link on the clipboard"),
     ("Ctrl-f", "Filter the list (channels, videos, history)"),
     ("?", "Show these shortcuts"),
@@ -165,10 +166,10 @@ pub(crate) const SHORTCUTS: [(&str, &str); 29] = [
 ];
 
 /// Cheatsheet groups: title, how many SHORTCUTS entries it takes (in order), and its column.
-pub(crate) const SHEET_GROUPS: [(&str, usize, usize); 2] = [("Playback", 9, 0), ("Navigation", 19, 1)];
+pub(crate) const SHEET_GROUPS: [(&str, usize, usize); 2] = [("Playback", 9, 0), ("Navigation", 20, 1)];
 
 /// Vim mode's keys (case matters: ⇧ means Shift).
-pub(crate) const VIM_SHORTCUTS: [(&str, &str); 36] = [
+pub(crate) const VIM_SHORTCUTS: [(&str, &str); 37] = [
     ("Space", "Play / pause"),
     ("← / →", "Back / forward 5 seconds"),
     (", / .", "Back / forward 10 seconds"),
@@ -201,10 +202,11 @@ pub(crate) const VIM_SHORTCUTS: [(&str, &str); 36] = [
     ("⇧B", "Hide or show the right column"),
     ("Ctrl-w > / < / + / - / =", "Resize columns and player split ( = resets)"),
     ("/", "Search (a pasted YouTube link plays)"),
+    ("Ctrl+K", "Quick jump: channels, playlists, videos, settings and commands"),
     ("Ctrl-v", "Play the YouTube link on the clipboard"),
     ("Ctrl-f", "Filter the list (channels, videos, history)"),
     ("?", "Show these shortcuts"),
     ("Esc", "Cancel / close / back"),
 ];
 
-pub(crate) const VIM_SHEET_GROUPS: [(&str, usize, usize); 3] = [("Playback", 10, 0), ("Navigation", 16, 1), ("General", 10, 0)];
+pub(crate) const VIM_SHEET_GROUPS: [(&str, usize, usize); 3] = [("Playback", 10, 0), ("Navigation", 16, 1), ("General", 11, 0)];

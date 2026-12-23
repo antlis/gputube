@@ -226,6 +226,7 @@ impl GpuTube {
             && !(self.loading && self.hide_while_loading)
             && self.playback_error.is_none()
             && self.picker.is_none()
+            && !self.quick_jump
             && !self.show_keys
             && !self.pip
             // On X11 the menu cuts its rectangle out of the video window instead, so the video

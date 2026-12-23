@@ -36,6 +36,7 @@ mod layout;
 mod library;
 mod menus;
 mod navigation;
+mod palette;
 mod playback;
 mod playlist_edit;
 mod session;
@@ -47,6 +48,7 @@ mod video_info;
 mod view;
 
 pub(crate) use state::*;
+pub(crate) use palette::*;
 pub(crate) use playlist_edit::{Owner, PlaylistEdit};
 pub(crate) use subscriptions::*;
 pub(crate) use settings::*;
@@ -197,6 +199,16 @@ pub(crate) struct GpuTube {
     /// Bumped when the query changes, so a slow suggestion response for an old query is dropped.
     pub(crate) suggest_generation: u64,
     pub(crate) search_focus: FocusHandle,
+    /// Ctrl+K quick jump: whether it's open, the typed query, candidates/results, selection,
+    /// focus and the focus to return to on Escape.
+    pub(crate) quick_jump: bool,
+    pub(crate) jump_query: String,
+    pub(crate) jump_candidates: Vec<JumpItem>,
+    pub(crate) jump_results: Arc<[JumpItem]>,
+    pub(crate) jump_pick: usize,
+    pub(crate) jump_focus: FocusHandle,
+    pub(crate) jump_scroll: UniformListScrollHandle,
+    pub(crate) jump_return_focus: Option<FocusHandle>,
     pub(crate) picker_filter: String,
     /// Ids of the playlists the open Save list may offer (YouTube's own list of ones you can add to):
     /// None while it loads, Some(None) when YouTube didn't say (then every playlist is shown).
@@ -633,6 +645,14 @@ impl GpuTube {
             suggest_pick: None,
             suggest_generation: 0,
             search_focus: cx.focus_handle(),
+            quick_jump: false,
+            jump_query: String::new(),
+            jump_candidates: Vec::new(),
+            jump_results: Arc::from(Vec::<JumpItem>::new()),
+            jump_pick: 0,
+            jump_focus: cx.focus_handle(),
+            jump_scroll: UniformListScrollHandle::new(),
+            jump_return_focus: None,
             picker_filter: String::new(),
             save_editable: None,
             picker_focus: cx.focus_handle(),

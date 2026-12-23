@@ -34,6 +34,11 @@ impl GpuTube {
     /// Keyboard shortcuts; see SHORTCUTS. Text fields stop the keys they use from reaching here.
     pub(crate) fn shortcut(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
+        if self.quick_jump {
+            self.quick_jump_key(ev, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if k.key == "escape" && self.welcome_visible() {
             self.finish_welcome(cx);
             cx.stop_propagation();

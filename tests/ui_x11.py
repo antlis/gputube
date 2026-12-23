@@ -20,6 +20,10 @@ Comfortable densities, and verifies the design foundations in real pixels:
   never changes the saved layout;
 - Settings subpages isolate sections, search crosses pages, notes explain restart
   behavior, and Reduce motion persists; a 1000-entry History scrolls to the end;
+  Ctrl+K opens the quick-jump palette: arrows move the selection, Enter and a row
+  click open tabs, Settings pages and channels, Esc and Ctrl+K close it;
+- current-video actions include Copy link and Copy link at current time, copy
+  their real URLs to the clipboard, and Up next toggles are reflected in its store;
 - notice toasts copy and dismiss, and right-clicking the player surface opens its menu before playback.
 
 Run with the project's Nix environment (or an equivalent system setup):
@@ -108,7 +112,7 @@ def count_matching(pixels, w, h, pred, x0, y0, x1, y1):
     return found[4] if found else 0
 
 
-def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, extra_history=0, reduce_motion=True):
+def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, extra_history=0, reduce_motion=True, with_channels=False):
     cfg = root / "XDG_CONFIG_HOME/gputube"
     cfg.mkdir(parents=True)
     (cfg / "settings.json").write_text(json.dumps(dict(
@@ -156,6 +160,13 @@ def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, e
             ],
             "next_id": 2,
         }))
+    if with_channels:
+        (data / "local_subscriptions.json").write_text(json.dumps([
+            {"id": "UCtest0000000000000001", "title": "Channel A", "subscribers": 12000,
+             "url": "https://www.youtube.com/channel/UCtest0000000000000001/videos"},
+            {"id": "UCtest0000000000000002", "title": "Channel B", "subscribers": 50000,
+             "url": "https://www.youtube.com/channel/UCtest0000000000000002/videos"},
+        ]))
 
     thumbs = root / "XDG_CACHE_HOME/gputube/thumbs"
     thumbs.mkdir(parents=True)
@@ -172,7 +183,7 @@ def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, e
 
 class Session:
     def __init__(self, root, theme, out_dir, compact=True, with_playlists=False, label=None,
-                 split=0.45, extra_history=0, reduce_motion=True):
+                 split=0.45, extra_history=0, reduce_motion=True, with_channels=False):
         self.root = root
         self.theme = theme
         self.compact = compact
@@ -180,6 +191,7 @@ class Session:
         self.split = split
         self.extra_history = extra_history
         self.reduce_motion = reduce_motion
+        self.with_channels = with_channels
         self.label = label or f"{theme}-{'compact' if compact else 'comfortable'}"
         self.out_dir = out_dir
         self.stack = ExitStack()
@@ -213,7 +225,8 @@ class Session:
                      "XDG_STATE_HOME", "XDG_RUNTIME_DIR"):
             (root / name).mkdir(mode=0o700)
             env[name] = str(root / name)
-        write_fixture(root, self.theme, self.compact, self.with_playlists, self.split, self.extra_history, self.reduce_motion)
+        write_fixture(root, self.theme, self.compact, self.with_playlists, self.split, self.extra_history,
+                      self.reduce_motion, self.with_channels)
         env.pop("WAYLAND_DISPLAY", None)
         env.update(LIBGL_ALWAYS_SOFTWARE="1", DBUS_SESSION_BUS_ADDRESS="disabled:",
                    I3SOCK=str(root / "i3.sock"), GPUTUBE_TIMING="1")
@@ -335,6 +348,14 @@ class Session:
     def move_client(self, x, y):
         sp.run(["xdotool", "mousemove", str(self.x + x), str(self.y + y)],
                env=self.env, check=True, timeout=5)
+
+    def clipboard(self):
+        try:
+            return sp.check_output(["xclip", "-o", "-selection", "clipboard"],
+                                   env=self.env, input=b"", stderr=sp.DEVNULL,
+                                   timeout=5).decode().strip()
+        except (OSError, sp.SubprocessError):
+            return ""
 
     def key(self, *keys):
         sp.run(["xdotool", "key", *keys], env=self.env, check=True, timeout=5)
@@ -1188,6 +1209,169 @@ def run_settings_case(theme, root, out_dir):
     return case
 
 
+def run_quick_jump_case(theme, root, out_dir):
+    """Ctrl+K quick jump navigates tabs, Settings pages and channels."""
+    palette = THEMES[theme]
+    screenshots = []
+    label = f"{theme}-quick-jump"
+    case = dict(name=label, title=f"{theme.capitalize()} quick jump for channels, settings and actions",
+                status="passed", duration_ms=0, screenshots=screenshots, video=None, video_preview=None)
+    session = Session(root, theme, out_dir, True, with_playlists=True, with_channels=True, label=label)
+    try:
+        with session:
+            try:
+                left = max(0, (session.w - 640) // 2)
+
+                def shot(name):
+                    screenshots.append(session.save(f"{label}-{name}.png"))
+
+                def marker():
+                    data = session.capture()
+                    box = bbox(data, session.w, session.h, lambda c: near(c, palette["ACCENT"], 5),
+                               max(0, left - 2), 70, min(session.w, left + 8), min(session.h, 600))
+                    return (box[1], box[3]) if box and box[4] >= 50 else None
+
+                def closed():
+                    data = session.capture()
+                    return near(session.png(data, 10, session.h - 10), palette["BG"], 2)
+
+                def wait_open():
+                    value = wait(marker, timeout=6)
+                    time.sleep(0.15)
+                    return value
+
+                time.sleep(0.4)
+                session.key("ctrl+k")
+                y0 = wait_open()
+                shot("palette")
+                session.key("Down")
+                wait(lambda: (lambda v: v if v and v[0] >= y0[0] + 30 else None)(marker()), timeout=4)
+                session.key("Up")
+                wait(lambda: (lambda v: v if v and abs(v[0] - y0[0]) <= 3 else None)(marker()), timeout=4)
+                shot("navigated")
+                session.key("ctrl+k")
+                wait(closed, timeout=4)
+
+                # Multi-word settings search: Enter opens the Appearance subpage.
+                session.key("ctrl+k")
+                wait_open()
+                for ch in "settings app":
+                    session.key("space" if ch == " " else ch)
+                time.sleep(0.25)
+                shot("settings-query")
+                session.key("Return")
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["ACCENT"], 5),
+                                            86, 98, 154, 124) >= 300, timeout=8)
+                wait(closed, timeout=4)
+                time.sleep(0.2)
+                shot("settings-appearance")
+
+                # Clicking a fuzzy channel result opens the channel's Videos tab.
+                session.key("ctrl+k")
+                wait_open()
+                for ch in "channel a":
+                    session.key("space" if ch == " " else ch)
+                time.sleep(0.25)
+                box = wait(lambda: (lambda b: b if b and b[4] >= 40 else None)(bbox(
+                    session.capture(), session.w, session.h, lambda c: near(c, palette["ACCENT"], 5),
+                    max(0, left - 2), 70, min(session.w, left + 8), min(session.h, 600))), timeout=4)
+                shot("channel-query")
+                session.click_client(left + 200, (box[1] + box[3]) // 2)
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["ACCENT"], 5),
+                                            0, 85, int(session.w * 0.45), 150) >= 30, timeout=8)
+                wait(closed, timeout=4)
+                time.sleep(0.2)
+                shot("channel")
+
+                # Play a History video; current-video commands act on it and copy real URLs.
+                session.key("2")
+                def history_thumbnail():
+                    data = session.capture()
+                    found = bbox(data, session.w, session.h,
+                                 lambda c: abs(c[0] - 204) <= 15 and abs(c[1] - 51) <= 12 and abs(c[2] - 68) <= 12,
+                                 0, 100, int(session.w * 0.45), session.h)
+                    return found if found else None
+                thumb = wait(history_thumbnail, timeout=8)
+                session.click_client((thumb[0] + thumb[2]) // 2, (thumb[1] + thumb[3]) // 2)
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["PLAYING"], 2),
+                                            0, 100, int(session.w * 0.45), 300) >= 1500, timeout=8)
+                time.sleep(0.4)
+
+                session.key("ctrl+k")
+                wait_open()
+                for ch in "copy link":
+                    session.key("space" if ch == " " else ch)
+                time.sleep(0.25)
+                shot("current-actions")
+                session.key("Return")
+                plain = wait(lambda: (lambda t: t if t.startswith("https://youtu.be/") else None)(
+                    session.clipboard()), timeout=5)
+                time.sleep(0.2)
+                assert plain.startswith("https://youtu.be/bbbbbbbbbbb"), \
+                    f"{label}: Copy link clipboard {plain!r}"
+
+                # Replace the clipboard so the next action has to write its own link.
+                sentinel = sp.Popen(["xclip", "-selection", "clipboard", "-i"], env=session.env,
+                                    stdin=sp.PIPE, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+                sentinel.communicate(b"quick-jump-sentinel")
+                wait(lambda: session.clipboard() == "quick-jump-sentinel", timeout=5)
+
+                session.key("ctrl+k")
+                wait_open()
+                for ch in "copy link current time":
+                    session.key("space" if ch == " " else ch)
+                time.sleep(0.25)
+                shot("copy-time-query")
+                session.key("Return")
+                timed = wait(lambda: (lambda t: t if t.startswith(plain) else None)(
+                    session.clipboard()), timeout=5)
+                assert timed == plain or timed.startswith(plain + "?t="), \
+                    f"{label}: Copy link at time clipboard {timed!r}"
+
+                # A contextual command changes persistent state and its title flips.
+                def up_next_ids():
+                    data = json.loads((session.root / "XDG_DATA_HOME/gputube/up_next.json").read_text())
+                    return [v["id"] for v in data]
+                session.key("ctrl+k")
+                wait_open()
+                for ch in "add to up next":
+                    session.key("space" if ch == " " else ch)
+                time.sleep(0.25)
+                session.key("Return")
+                wait(lambda: "bbbbbbbbbbb" in up_next_ids(), timeout=5)
+                session.key("ctrl+k")
+                wait_open()
+                for ch in "remove from up next":
+                    session.key("space" if ch == " " else ch)
+                time.sleep(0.25)
+                shot("remove-up-next")
+                session.key("Return")
+                wait(lambda: "bbbbbbbbbbb" not in up_next_ids(), timeout=5)
+                wait(closed, timeout=4)
+
+                # Empty search state; Esc closes and leaves the app undimmed.
+                session.key("ctrl+k")
+                wait_open()
+                for ch in "zzzzzz":
+                    session.key(ch)
+                time.sleep(0.3)
+                shot("no-matches")
+                session.key("Escape")
+                wait(closed, timeout=4)
+                time.sleep(0.2)
+                shot("closed")
+            except Exception:
+                screenshots.append(session.save(f"{session.label}-failed.png"))
+                raise
+    except Exception as e:
+        case["status"] = "failed"
+        case["error"] = f"{type(e).__name__}: {e}"
+    return case
+
+
 def main():
     if not APP.exists():
         raise SystemExit(f"app binary not found: {APP} (build first)")
@@ -1227,7 +1411,8 @@ def main():
                 print(f"FAIL {case['name']} ({case['duration_ms']} ms): {case['error']}")
             results["cases"].append(case)
         for theme in ("dark", "light"):
-            for name, runner in (("adaptive", run_adaptive_case), ("cinematic", run_cinematic_case), ("settings", run_settings_case)):
+            for name, runner in (("adaptive", run_adaptive_case), ("cinematic", run_cinematic_case),
+                                 ("settings", run_settings_case), ("quick-jump", run_quick_jump_case)):
                 started = time.monotonic()
                 root = Path(tmp) / f"{theme}-{name}"
                 root.mkdir()

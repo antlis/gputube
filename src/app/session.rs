@@ -1136,7 +1136,7 @@ impl GpuTube {
     }
 
     pub(crate) fn copy_video_link(&mut self, video: &Video, cx: &mut Context<Self>) {
-        let link = format!("https://youtu.be/{}", video.id);
+        let link = video_link_at(&video.id, 0);
         cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
         self.notice = Some(format!("Link copied: {link}"));
         cx.notify();
@@ -1302,11 +1302,16 @@ impl GpuTube {
         } else {
             self.history.position(id) as u64
         };
-        let link = if secs > 0 { format!("https://youtu.be/{id}?t={secs}") } else { format!("https://youtu.be/{id}") };
+        let link = video_link_at(id, secs);
         cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
         self.notice = Some(format!("Link copied at {}: {link}", fmt_duration(secs as f64)));
         cx.notify();
     }
+}
+
+/// YouTube share URL for a video, starting at `secs` when non-zero.
+pub(crate) fn video_link_at(id: &str, secs: u64) -> String {
+    if secs > 0 { format!("https://youtu.be/{id}?t={secs}") } else { format!("https://youtu.be/{id}") }
 }
 
 #[cfg(test)]
@@ -1315,6 +1320,12 @@ mod tests {
 
     fn group(id: &str, title: &str) -> Group {
         Group { id: id.into(), title: title.into(), url: String::new(), thumb: None, subscribers: None, privacy: None }
+    }
+
+    #[test]
+    fn video_links_include_time_only_when_needed() {
+        assert_eq!(video_link_at("abc", 0), "https://youtu.be/abc");
+        assert_eq!(video_link_at("abc", 65), "https://youtu.be/abc?t=65");
     }
 
     #[test]

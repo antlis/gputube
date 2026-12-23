@@ -4,6 +4,10 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## Unreleased
+
+- **Quick jump (Ctrl+K)**: a fuzzy command palette for jumping to subscribed channels, playlists, recent and queued videos, tabs, player panels, Settings pages and common actions (search, filter, Cinematic, shortcuts, refresh, column toggles). When a video is current it also offers its actions: Copy link, Copy link at current time, Open in browser, Save to Watch later, Save to playlist, Add/Remove from Up next, Download, Play in separate window and Like/Dislike. Type to filter, use ↑/↓ (or Tab, Ctrl+N/P, PgUp/PgDn) and Enter to open, or click a row; Esc closes and returns focus. The field also matches channel names and video titles, and the palette works from the search and filter fields.
+
 ## 0.58.1 - 2026-12-23
 
 - Row hover quick actions (**Watch later** and **Up next**) stay visible and clickable when the pointer moves onto them instead of vanishing before a click.
