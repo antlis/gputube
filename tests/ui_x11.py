@@ -21,8 +21,9 @@ Comfortable densities, and verifies the design foundations in real pixels:
 - Settings subpages isolate sections, search crosses pages, notes explain restart
   behavior, and Reduce motion persists; a 1000-entry History scrolls to the end;
   Ctrl+K opens the quick-jump palette: arrows move the selection, Enter and a row
-  click open tabs, Settings pages and channels, Esc and Ctrl+K close it; Settings
-  can hide quick-jump categories, and pasted YouTube links route from the top;
+  click open tabs, Settings pages, exact Settings rows and channels, Esc and Ctrl+K
+  close it; Settings can hide quick-jump categories, and pasted YouTube links route
+  from the top;
 - current-video actions include Copy link and Copy link at current time, copy
   their real URLs to the clipboard, and Up next toggles are reflected in its store;
 - notice toasts copy and dismiss, and right-clicking the player surface opens its menu before playback.
@@ -1279,8 +1280,8 @@ def run_quick_jump_case(theme, root, out_dir):
                      .get("quick_jump_commands") is False, timeout=3)
                 session.key("ctrl+k")
                 wait_open()
-                for ch in "cinematic":
-                    session.key(ch)
+                for ch in "cinematic viewing":
+                    session.key("space" if ch == " " else ch)
                 time.sleep(0.3)
                 assert marker() is None, f"{label}: disabled commands still matched Cinematic"
                 shot("commands-disabled")
@@ -1288,6 +1289,20 @@ def run_quick_jump_case(theme, root, out_dir):
                 wait(closed, timeout=4)
                 session.click_client(544, 76)  # clear Settings search
                 time.sleep(0.2)
+
+                # An individual Settings row is scrolled to and highlighted from Ctrl+K.
+                session.key("ctrl+k")
+                wait_open()
+                for ch in "pasted links":
+                    session.key("space" if ch == " " else ch)
+                time.sleep(0.3)
+                shot("setting-row-query")
+                session.key("Return")
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["ACCENT"], 5),
+                                            0, 70, 6, session.h - 20) >= 50, timeout=8)
+                time.sleep(0.2)
+                shot("setting-row-highlight")
 
                 # Clicking a fuzzy channel result opens the channel's Videos tab.
                 session.key("ctrl+k")

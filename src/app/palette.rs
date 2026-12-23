@@ -44,6 +44,7 @@ pub(crate) enum JumpTarget {
     Video { video: Video, queue: Option<Arc<[Video]>> },
     Lower(Lower),
     Settings(SettingsSection),
+    Setting { section: SettingsSection, key: String },
     Action(JumpAction),
     Link { link: yt::YtLink, action: LinkAction },
 }
@@ -55,17 +56,30 @@ pub(crate) struct JumpItem {
     pub(crate) icon: &'static str,
     pub(crate) title: String,
     pub(crate) detail: String,
+    pub(crate) keywords: String,
     pub(crate) target: JumpTarget,
 }
 
 impl JumpItem {
     fn new(key: impl Into<String>, icon: &'static str, title: impl Into<String>, detail: impl Into<String>, target: JumpTarget) -> Self {
-        Self { key: key.into(), icon, title: title.into(), detail: detail.into(), target }
+        Self { key: key.into(), icon, title: title.into(), detail: detail.into(), keywords: String::new(), target }
+    }
+
+    fn with_keywords(mut self, keywords: impl Into<String>) -> Self {
+        self.keywords = keywords.into();
+        self
     }
 }
 
 /// Match `query` against a title and detail line. Every whitespace-separated word must match,
 /// and a title match ranks above a detail-only match.
+pub(crate) fn quick_jump_score_query(query: &str, title: &str, detail: &str, keywords: &str) -> Option<i32> {
+    if keywords.is_empty() {
+        return quick_jump_score(query, title, detail);
+    }
+    quick_jump_score(query, title, &format!("{detail} {keywords}"))
+}
+
 pub(crate) fn quick_jump_score(query: &str, title: &str, detail: &str) -> Option<i32> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
@@ -332,7 +346,7 @@ impl GpuTube {
             .jump_candidates
             .iter()
             .enumerate()
-            .filter_map(|(i, item)| quick_jump_score(&self.jump_query, &item.title, &item.detail).map(|score| (score, i, item.clone())))
+            .filter_map(|(i, item)| quick_jump_score_query(&self.jump_query, &item.title, &item.detail, &item.keywords).map(|score| (score, i, item.clone())))
             .collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         scored.truncate(remaining);
@@ -505,6 +519,16 @@ impl GpuTube {
                     JumpTarget::Settings(section),
                 ));
             }
+            let has_account = self.cfg.has_auth() || self.local_data();
+            for entry in setting_jump_entries(&self.settings, has_account, self.local_data()) {
+                push_jump(&mut items, &mut seen, JumpItem::new(
+                    format!("setting:{}", entry.key),
+                    "settings",
+                    entry.title,
+                    format!("Settings · {}", entry.section.label()),
+                    JumpTarget::Setting { section: entry.section, key: entry.key },
+                ).with_keywords(entry.hint));
+            }
         }
 
         if self.settings.quick_jump_commands {
@@ -581,6 +605,10 @@ impl GpuTube {
                 self.show_lower(lower, cx);
             }
             JumpTarget::Settings(section) => self.open_settings(section, cx),
+            JumpTarget::Setting { section, key } => {
+                self.jump_to_setting(section, key, cx);
+                window.focus(&self.root_focus);
+            }
             JumpTarget::Link { link, action } => {
                 self.leave_search_for_jump();
                 match action {

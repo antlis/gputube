@@ -765,6 +765,10 @@ impl GpuTube {
         self.searching = false;
         self.close_tab_overflow();
         self.search_filters_open = false;
+        if tab != Tab::Settings {
+            self.settings_highlight = None;
+            self.settings_jump = None;
+        }
         if tab == Tab::Downloads {
             self.prune_library();
         }

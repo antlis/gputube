@@ -1,39 +1,35 @@
 use super::*;
 
-fn option_page(table: &str, label: &str) -> Option<SettingsSection> {
-    use SettingsSection::*;
-    match table {
-        "SHOW" => match label {
-            "Subscriptions" | "Playlists" | "History" | "Tab counters" | "Shorts" => Some(General),
-            "Recommendations" => Some(Recommendations),
-            "Local only" | "Hide videos with words" => Some(Advanced),
-            "Chapters" | "Description" | "Transcript" | "Comments" | "Watch later tab" => Some(Browsing),
-            "Downloads tab" => Some(Downloads),
-            "Compact video rows" | "Window buttons" | "Light theme" | "Reduce motion" | "Scrollbars" => Some(Appearance),
-            "Vim mode" => Some(Shortcuts),
-            _ => None,
-        },
-        "PLAYER BUTTONS" => Some(Controls),
-        "PLAYER" | "SUBTITLES" => Some(Playback),
-        "NOTIFICATIONS" => Some(Notifications),
-        "VIDEO INFO" => Some(Browsing),
-        "DEARROW" => Some(Advanced),
-        "RECOMMENDATIONS" => Some(Recommendations),
-        "QUICK JUMP" => Some(Appearance),
-        _ => None,
-    }
+type SettingsRow = (Option<String>, AnyElement);
+
+fn keyed_setting_row(key: String, row: impl IntoElement) -> SettingsRow {
+    (Some(key), row.into_any_element())
 }
 
-fn text_page(label: &str) -> Option<SettingsSection> {
-    use SettingsSection::*;
-    match label {
-        "Topics" => Some(Recommendations),
-        "Cast command" => Some(Controls),
-        "Subtitle language" | "Extra mpv options" => Some(Playback),
-        "Download folder" => Some(Downloads),
-        "Hide videos with words" | "Proxy address" => Some(Advanced),
-        _ => None,
-    }
+fn plain_setting_row(row: impl IntoElement) -> SettingsRow {
+    (None, row.into_any_element())
+}
+
+fn mark_settings_row(key: &str, row: AnyElement, highlight: &Option<String>) -> AnyElement {
+    let selected = highlight.as_deref() == Some(key);
+    div()
+        .id(SharedString::from(format!("settings-row-{key}")))
+        .relative()
+        .w_full()
+        .when(selected, |d| {
+            d.bg(themed(SELECTED)).child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_1()
+                    .bottom_1()
+                    .w(px(3.))
+                    .rounded_full()
+                    .bg(themed(ACCENT)),
+            )
+        })
+        .child(row)
+        .into_any_element()
 }
 
 impl GpuTube {
@@ -132,25 +128,24 @@ impl GpuTube {
 
     /// Settings → Network: the connection, then the bypass method or the proxy's address, presets
     /// and a test.
-    pub(crate) fn network_rows(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(crate) fn network_rows(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) -> Vec<SettingsRow> {
         let matches = |label: &str, hint: &str| query.is_empty() || format!("{label} {hint}").to_lowercase().contains(query);
         let mut rows = Vec::new();
         if !matches("Connection", "network proxy bypass blocked slowdown russia tor byedpi vpn") {
             return rows;
         }
         let conn = self.settings.connection.clone();
-        rows.push(
-            self.choice_row("Connection", CONNECTIONS.iter().map(|(l, v)| (l.to_string(), *v == conn)).collect(), |s, i| s.connection = CONNECTIONS[i].1.into(), cx)
-                .into_any_element(),
-        );
+        rows.push(keyed_setting_row(
+            choice_setting_key("Connection"),
+            self.choice_row("Connection", CONNECTIONS.iter().map(|(l, v)| (l.to_string(), *v == conn)).collect(), |s, i| s.connection = CONNECTIONS[i].1.into(), cx),
+        ));
         let hint = |text: &'static str, cx: &mut Context<Self>| {
-            div()
+            plain_setting_row(div()
                 .px_4()
                 .pb_2()
                 .text_xs()
                 .text_color(themed(MUTED))
-                .child(self.selectable(format!("settings-network-hint-{:x}", text.len()), text, cx))
-                .into_any_element()
+                .child(self.selectable(format!("settings-network-hint-{:x}", text.len()), text, cx)))
         };
         match conn.as_str() {
             "bypass" => {
@@ -159,10 +154,10 @@ impl GpuTube {
                     cx,
                 ));
                 let method = self.settings.bypass_method.clone();
-                rows.push(
-                    self.choice_row("Method", BYPASS_METHODS.iter().map(|(l, v)| (l.to_string(), *v == method)).collect(), |s, i| s.bypass_method = BYPASS_METHODS[i].1.into(), cx)
-                        .into_any_element(),
-                );
+                rows.push(keyed_setting_row(
+                    choice_setting_key("Method"),
+                    self.choice_row("Method", BYPASS_METHODS.iter().map(|(l, v)| (l.to_string(), *v == method)).collect(), |s, i| s.bypass_method = BYPASS_METHODS[i].1.into(), cx),
+                ));
             }
             "proxy" => {
                 rows.push(hint(
@@ -170,18 +165,22 @@ impl GpuTube {
                     cx,
                 ));
                 let current = self.settings.proxy.trim().to_string();
-                rows.push(
-                    self.choice_row("Preset", PROXY_PRESETS.iter().map(|(l, v)| (l.to_string(), *v == current)).collect(), |s, i| s.proxy = PROXY_PRESETS[i].1.into(), cx)
-                        .into_any_element(),
-                );
+                rows.push(keyed_setting_row(
+                    choice_setting_key("Preset"),
+                    self.choice_row("Preset", PROXY_PRESETS.iter().map(|(l, v)| (l.to_string(), *v == current)).collect(), |s, i| s.proxy = PROXY_PRESETS[i].1.into(), cx),
+                ));
                 let field = TEXT_FIELDS.iter().position(|(l, _, _)| *l == "Proxy address").unwrap();
-                rows.push(self.text_field(field, window, cx).into_any_element());
+                rows.push(keyed_setting_row(
+                    text_setting_key("Proxy address"),
+                    self.text_field(field, window, cx),
+                ));
             }
             _ => {}
         }
         if conn != "direct" {
             let result = self.net_test.clone();
-            rows.push(
+            rows.push(keyed_setting_row(
+                "action:network-test".into(),
                 div()
                     .px_4()
                     .pb_3()
@@ -189,9 +188,8 @@ impl GpuTube {
                     .items_center()
                     .gap_3()
                     .child(self.chip("net-test", "Test connection", false).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.test_connection(cx)))
-                    .when_some(result, |d, r| d.child(div().text_xs().text_color(themed(MUTED)).child(self.selectable(format!("settings-net-test-{}", r.len()), r, cx))))
-                    .into_any_element(),
-            );
+                    .when_some(result, |d, r| d.child(div().text_xs().text_color(themed(MUTED)).child(self.selectable(format!("settings-net-test-{}", r.len()), r, cx)))),
+            ));
         }
         rows
     }
@@ -1052,7 +1050,7 @@ impl GpuTube {
         let has_account = self.cfg.has_auth() || local;
         let custom = self.settings.recommendations && self.settings.custom_recs;
         let show_recs = show("Recommendations", "source youtube home feed under the player custom topics interests disabled mix evenly hide watched videos", Recommendations);
-        let mut toggle_row = |i: usize, &(label, hint, field): &Toggle, cx: &mut Context<Self>| {
+        let mut toggle_row = |i: usize, table: &str, &(label, hint, field): &Toggle, cx: &mut Context<Self>| {
             let editing_topics = label == "Mix topics evenly" && self.topics_changed;
             let on = *field(&mut self.settings);
             let switch = div()
@@ -1100,7 +1098,7 @@ impl GpuTube {
                 .into_any_element()
         };
         // Each section: header and its matching rows (hidden when none match).
-        let mut sections: Vec<(&str, Vec<AnyElement>)> = Vec::new();
+        let mut sections: Vec<(&str, Vec<SettingsRow>)> = Vec::new();
         let mut offset = 0;
         for (title, toggles) in [
             ("SHOW", &TOGGLES[..]),
@@ -1120,54 +1118,68 @@ impl GpuTube {
                         && (has_account || !ACCOUNT_ONLY.contains(&t.0))
                         && !(local && matches!(t.0, "Like" | "Dislike"))
                 })
-                .map(|(i, t)| toggle_row(offset + i, t, cx))
+                .map(|(i, t)| (Some(toggle_setting_key(title, t.0)), toggle_row(offset + i, title, t, cx)))
                 .collect();
             offset += toggles.len();
             sections.push((heading(title), rows));
         }
-        let mut rec_rows = Vec::new();
+        let mut rec_rows: Vec<SettingsRow> = Vec::new();
         if show_recs && custom {
-            rec_rows.extend(REC_TOGGLES.iter().enumerate().map(|(i, t)| toggle_row(offset + i, t, cx)));
+            rec_rows.extend(REC_TOGGLES.iter().enumerate().map(|(i, t)| {
+                (Some(toggle_setting_key("RECOMMENDATIONS", t.0)), toggle_row(offset + i, "RECOMMENDATIONS", t, cx))
+            }));
         }
         if show_recs {
             let enabled = self.settings.recommendations;
             if custom {
                 let field = TEXT_FIELDS.iter().position(|t| t.0 == "Topics").unwrap();
-                rec_rows.insert(0, self.text_field(field, window, cx).into_any_element());
-                rec_rows.insert(1, div().px_4().text_xs().text_color(themed(MUTED))
-                    .child("Separate topics with commas. Each refresh searches YouTube for up to five topics.").into_any_element());
+                rec_rows.insert(0, keyed_setting_row(
+                    text_setting_key("Topics"),
+                    self.text_field(field, window, cx),
+                ));
+                rec_rows.insert(1, plain_setting_row(div().px_4().text_xs().text_color(themed(MUTED))
+                    .child("Separate topics with commas. Each refresh searches YouTube for up to five topics.")));
             }
-            rec_rows.insert(0, self.choice_row(
-                "Source",
-                vec![((if self.cfg.has_auth() { "YouTube" } else { "Default" }).into(), enabled && !custom),
-                     ("Custom topics".into(), custom), ("Disabled".into(), !enabled)],
-                |s, i| {
-                    s.recommendations = i != 2;
-                    s.custom_recs = i == 1;
-                }, cx,
-            ).into_any_element());
+            rec_rows.insert(0, keyed_setting_row(
+                choice_setting_key("Source"),
+                self.choice_row(
+                    "Source",
+                    vec![((if self.cfg.has_auth() { "YouTube" } else { "Default" }).into(), enabled && !custom),
+                         ("Custom topics".into(), custom), ("Disabled".into(), !enabled)],
+                    |s, i| {
+                        s.recommendations = i != 2;
+                        s.custom_recs = i == 1;
+                    }, cx,
+                ),
+            ));
         }
         if show("Scrollbars", "hidden on hover always visible", Appearance) {
             use store::ScrollbarMode::*;
             const MODES: [(&str, store::ScrollbarMode); 3] = [("Hidden", Hidden), ("On hover", OnHover), ("Always visible", Always)];
-            sections[0].1.insert(0, self.choice_row(
-                "Scrollbars",
-                MODES.iter().map(|(label, mode)| (label.to_string(), self.settings.scrollbars == *mode)).collect(),
-                |s, i| s.scrollbars = MODES[i].1,
-                cx,
-            ).into_any_element());
+            sections[0].1.insert(0, keyed_setting_row(
+                choice_setting_key("Scrollbars"),
+                self.choice_row(
+                    "Scrollbars",
+                    MODES.iter().map(|(label, mode)| (label.to_string(), self.settings.scrollbars == *mode)).collect(),
+                    |s, i| s.scrollbars = MODES[i].1,
+                    cx,
+                ),
+            ));
         }
-        let mut source_rows: Vec<AnyElement> = Vec::new();
+        let mut source_rows: Vec<SettingsRow> = Vec::new();
         if show("mpv source", "player direct native sabr streaming experimental", Playback) {
             let hint = {
                 use crate::backend::native_sabr;
                 let native = native_sabr::enabled(&self.settings);
-                source_rows.push(self.choice_row(
-                    "mpv source",
-                    vec![("Direct".into(), !native), ("Native SABR (experimental)".into(), native)],
-                    |s, i| s.native_sabr = Some(i == 1),
-                    cx,
-                ).into_any_element());
+                source_rows.push(keyed_setting_row(
+                    choice_setting_key("mpv source"),
+                    self.choice_row(
+                        "mpv source",
+                        vec![("Direct".into(), !native), ("Native SABR (experimental)".into(), native)],
+                        |s, i| s.native_sabr = Some(i == 1),
+                        cx,
+                    ),
+                ));
                 if native_sabr::helper().is_none() {
                     "Native SABR helper missing. Install sabr-probe beside GPUTube or rebuild with cargo build. Using Direct."
                 } else if self.cfg.has_auth() || !crate::backend::proxy::is_direct() {
@@ -1176,54 +1188,57 @@ impl GpuTube {
                     "Native SABR uses mpv without a WebView. Public videos may fail to start. Unsupported videos and failed sessions use Direct playback."
                 }
             };
-            source_rows.push(div().px_4().pb_3().text_xs().text_color(themed(MUTED))
-                .child(self.selectable("settings-mpv-source-hint", hint, cx)).into_any_element());
+            source_rows.push(plain_setting_row(div().px_4().pb_3().text_xs().text_color(themed(MUTED))
+                .child(self.selectable("settings-mpv-source-hint", hint, cx))));
         }
         sections[2].1.splice(0..0, source_rows);
         let player = &mut sections[2].1;
         if self.settings.sponsorblock && show("SponsorBlock segments", "sponsor ads skip", Playback) {
-            player.push(self.segment_chips(cx).into_any_element());
+            player.push(keyed_setting_row(
+                segment_setting_key("SponsorBlock segments"),
+                self.segment_chips(cx),
+            ));
         }
         if show("Max quality", "resolution 1080p", Playback) {
-            player.push(
+            player.push(keyed_setting_row(
+                choice_setting_key("Max quality"),
                 self.choice_row(
                     "Max quality",
                     QUALITIES.iter().map(|q| (format!("{q}p"), *q == self.settings.max_quality)).collect(),
                     |s, i| s.max_quality = QUALITIES[i],
                     cx,
-                )
-                .into_any_element(),
-            );
+                ),
+            ));
         }
         if show("Default speed", "playback speed", Playback) {
-            player.push(
+            player.push(keyed_setting_row(
+                choice_setting_key("Default speed"),
                 self.choice_row(
                     "Default speed",
                     SPEEDS.iter().map(|v| (format!("{v}×"), *v == self.settings.speed)).collect(),
                     |s, i| s.speed = SPEEDS[i],
                     cx,
-                )
-                .into_any_element(),
-            );
+                ),
+            ));
         }
-        let mut sub_rows: Vec<AnyElement> = Vec::new();
+        let mut sub_rows: Vec<SettingsRow> = Vec::new();
         for (i, (label, hint, _)) in TEXT_FIELDS.iter().enumerate() {
             // The proxy's address goes with the rest of Network.
             if let Some(page) = text_page(label) && show(label, hint, page) && !matches!(*label, "Proxy address" | "Topics") {
-                let row = self.text_field(i, window, cx).into_any_element();
+                let row = keyed_setting_row(text_setting_key(label), self.text_field(i, window, cx));
                 if *label == "Subtitle language" { sub_rows.push(row) } else { player.push(row) }
             }
         }
         if show("Subtitle size", "subtitles captions text size", Playback) {
-            sub_rows.push(
+            sub_rows.push(keyed_setting_row(
+                choice_setting_key("Subtitle size"),
                 self.choice_row(
                     "Subtitle size",
                     SUB_SCALES.iter().map(|(name, v)| (name.to_string(), *v == self.settings.sub_scale)).collect(),
                     |s, i| s.sub_scale = SUB_SCALES[i].1,
                     cx,
-                )
-                .into_any_element(),
-            );
+                ),
+            ));
         }
         sections[3].1.extend(sub_rows);
         if self.settings.notifications && show("Check every", "notifications minutes interval", Notifications) {
@@ -1233,7 +1248,7 @@ impl GpuTube {
                 |s, i| s.notify_minutes = NOTIFY_MINUTES[i],
                 cx,
             );
-            sections[4].1.push(row.into_any_element());
+            sections[4].1.push(keyed_setting_row(choice_setting_key("Check every"), row));
         }
         sections.insert(1, ("RECOMMENDATIONS", rec_rows));
         let net = if searching || section == Advanced { self.network_rows(&query, window, cx) } else { Vec::new() };
@@ -1302,6 +1317,8 @@ impl GpuTube {
                         .child(svg().path(icons::path("close")).size(px(12.)).text_color(themed(MUTED)))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.settings_filter.clear();
+                            this.settings_highlight = None;
+                            this.settings_jump = None;
                             window.focus(&this.settings_focus);
                             cx.stop_propagation();
                             cx.notify();
@@ -1317,9 +1334,14 @@ impl GpuTube {
                     Edit::Submit => window.blur(),
                     Edit::Cancel => {
                         this.settings_filter.clear();
+                        this.settings_highlight = None;
+                        this.settings_jump = None;
                         window.blur();
                     }
-                    Edit::Changed => {}
+                    Edit::Changed => {
+                        this.settings_highlight = None;
+                        this.settings_jump = None;
+                    }
                     Edit::Moved => {}
                     Edit::Ignored => {
                 cx.stop_propagation();
@@ -1351,6 +1373,8 @@ impl GpuTube {
                     .on_click_hinted(&self.hint_reg(), cx, move |this, _, window, cx| {
                         this.settings_section = page;
                         this.settings_filter.clear();
+                        this.settings_highlight = None;
+                        this.settings_jump = None;
                         window.focus(&this.root_focus);
                         cx.notify();
                     })
@@ -1365,13 +1389,151 @@ impl GpuTube {
             Advanced => "Advanced changes apply immediately; the Network connection applies to new requests; no app restart is needed.",
             _ => "",
         }).filter(|note| !note.is_empty());
-        let mut merged: Vec<(&'static str, Vec<AnyElement>)> = Vec::new();
+        let mut merged: Vec<(&'static str, Vec<SettingsRow>)> = Vec::new();
         for (title, rows) in sections.into_iter().filter(|(_, rows)| !rows.is_empty()) {
             if let Some((last_title, last_rows)) = merged.last_mut() && *last_title == title {
                 last_rows.extend(rows);
             } else {
                 merged.push((title, rows));
             }
+        }
+        let mut pre_rows: Vec<SettingsRow> = Vec::new();
+        if show_connect {
+            pre_rows.push(keyed_setting_row("action:connect-youtube".into(), self.connect_section(window, cx)));
+        }
+        if show_import {
+            pre_rows.push(keyed_setting_row(
+                "action:import-data".into(),
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(div().px_4().pt_4().pb_2().text_xs().text_color(themed(MUTED)).child(self.selectable("settings-import-header", "IMPORT DATA", cx)))
+                    .child(div().px_4().text_sm().text_color(themed(TEXT)).child(self.selectable("settings-import-title", "Import subscriptions, playlists and history", cx)))
+                    .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child(self.selectable(
+                        "settings-import-hint",
+                        "Read a FreeTube .db, YouTube Takeout subscriptions.csv / watch-history.json / OPML, or NewPipe JSON file into the local stores. After importing, Local only turns on.",
+                        cx,
+                    )))
+                    .child(self.data_import_panel(window, cx, "settings-data-import")),
+            ));
+        }
+        let mut flat: Vec<SettingsRow> = Vec::new();
+        flat.push(plain_setting_row(search));
+        flat.push(plain_setting_row(nav));
+        if let Some(note) = page_note {
+            flat.push(plain_setting_row(
+                div()
+                    .px_4()
+                    .pb_2()
+                    .text_xs()
+                    .text_color(themed(MUTED))
+                    .child(self.selectable("settings-page-note", note, cx)),
+            ));
+        }
+        flat.extend(pre_rows);
+        if nothing {
+            flat.push(plain_setting_row(self.status("No settings match.")));
+        }
+        for (title, rows) in merged {
+            flat.push(plain_setting_row(
+                div()
+                    .px_4()
+                    .pt_4()
+                    .pb_2()
+                    .text_xs()
+                    .text_color(themed(MUTED))
+                    .child(self.selectable(format!("settings-section-title-{title}"), title, cx)),
+            ));
+            flat.extend(rows);
+        }
+        if query.is_empty() || text_matches("Changes apply", "player") {
+            flat.push(plain_setting_row(
+                div()
+                    .px_4()
+                    .pt_2()
+                    .text_xs()
+                    .text_color(themed(MUTED))
+                    .child(self.selectable("settings-apply-note", "Changes apply right away; no app restart is needed (text fields: after Enter).", cx)),
+            ));
+        }
+        if self.settings.sponsorblock && player::sponsorblock_script().is_none() {
+            flat.push(plain_setting_row(
+                div()
+                    .px_4()
+                    .pt_1()
+                    .text_xs()
+                    .text_color(themed(ERROR))
+                    .child(self.selectable("settings-sponsorblock-missing", "SponsorBlock script not found: set GPUTUBE_SPONSORBLOCK to sponsorblock_minimal.lua.", cx)),
+            ));
+        }
+        if self.shortcuts().iter().any(|(k, what)| shortcut_match(k, what)) || show_shortcuts {
+            flat.push(plain_setting_row(
+                div()
+                    .px_4()
+                    .pt_4()
+                    .pb_2()
+                    .text_xs()
+                    .text_color(themed(MUTED))
+                    .child(self.selectable("settings-shortcuts-header", "KEYBOARD SHORTCUTS", cx)),
+            ));
+            flat.extend(self.shortcuts().iter().filter(|(k, what)| shortcut_match(k, what)).enumerate().map(|(i, (k, what))| {
+                plain_setting_row(
+                    div()
+                        .px_4()
+                        .py_1()
+                        .flex()
+                        .text_sm()
+                        .child(div().w(px(190.)).flex_none().text_color(themed(TEXT)).child(self.selectable(format!("settings-key-{i}"), *k, cx)))
+                        .child(div().text_color(themed(MUTED)).child(self.selectable(format!("settings-key-what-{i}"), *what, cx))),
+                )
+            }));
+        }
+        flat.push(plain_setting_row(
+            div()
+                .px_4()
+                .pt_4()
+                .pb_4()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .id("about-github")
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py(px(7.))
+                        .rounded_md()
+                        .bg(themed(HOVER))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(themed(BORDER)))
+                        .tooltip(tip(REPO_URL))
+                        .child(svg().path(icons::path("github")).size(px(16.)).text_color(themed(TEXT)))
+                        .child(div().text_sm().text_color(themed(TEXT)).child("GitHub"))
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.open_url(REPO_URL, cx)),
+                )
+                .child(div().text_xs().text_color(themed(MUTED)).child(self.selectable("settings-version", format!("GPUTube {}", env!("CARGO_PKG_VERSION")), cx))),
+        ));
+        let highlight = self.settings_highlight.clone();
+        let jump = self.settings_jump.clone();
+        let scroll_handle = self.settings_scroll.clone();
+        let mut jump_index = None;
+        let mut rendered: Vec<AnyElement> = Vec::with_capacity(flat.len());
+        for (index, (key, row)) in flat.into_iter().enumerate() {
+            match key {
+                Some(key) => {
+                    if jump.as_deref() == Some(key.as_str()) {
+                        jump_index = Some(index);
+                    }
+                    rendered.push(mark_settings_row(&key, row, &highlight));
+                }
+                None => rendered.push(row),
+            }
+        }
+        if let Some(index) = jump_index && scroll_handle.bounds().size.height > px(0.) {
+            scroll_handle.scroll_to_item(index);
+            self.settings_jump = None;
         }
         div()
             .id(("settings-page", if searching { SettingsSection::ALL.len() } else { section as usize }))
@@ -1380,91 +1542,9 @@ impl GpuTube {
             .flex()
             .flex_col()
             .py_2()
-            .child(search)
-            .child(nav)
-            .when_some(page_note, |d, note| {
-                d.child(div().px_4().pb_2().text_xs().text_color(themed(MUTED)).child(self.selectable("settings-page-note", note, cx)))
-            })
-            .when(show_connect, |d| d.child(self.connect_section(window, cx)))
-            .when(show_import, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(div().px_4().pt_4().pb_2().text_xs().text_color(themed(MUTED)).child(self.selectable("settings-import-header", "IMPORT DATA", cx)))
-                        .child(div().px_4().text_sm().text_color(themed(TEXT)).child(self.selectable("settings-import-title", "Import subscriptions, playlists and history", cx)))
-                        .child(div().px_4().pt_1().text_xs().text_color(themed(MUTED)).child(self.selectable(
-                            "settings-import-hint",
-                            "Read a FreeTube .db, YouTube Takeout subscriptions.csv / watch-history.json / OPML, or NewPipe JSON file into the local stores. After importing, Local only turns on.",
-                            cx,
-                        )))
-                        .child(self.data_import_panel(window, cx, "settings-data-import")),
-                )
-            })
-            .when(nothing, |d| d.child(self.status("No settings match.")))
-            .children(merged.into_iter().map(|(title, rows)| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(div().px_4().pt_4().pb_2().text_xs().text_color(themed(MUTED)).child(title))
-                    .children(rows)
-            }))
-            .when(query.is_empty() || text_matches("Changes apply", "player"), |d| {
-                d.child(
-                    div()
-                        .px_4()
-                        .pt_2()
-                        .text_xs()
-                        .text_color(themed(MUTED))
-                        .child(self.selectable("settings-apply-note", "Changes apply right away; no app restart is needed (text fields: after Enter).", cx)),
-                )
-            })
-            .when(self.settings.sponsorblock && player::sponsorblock_script().is_none(), |d| {
-                d.child(div().px_4().pt_1().text_xs().text_color(themed(ERROR)).child(
-                    self.selectable("settings-sponsorblock-missing", "SponsorBlock script not found: set GPUTUBE_SPONSORBLOCK to sponsorblock_minimal.lua.", cx),
-                ))
-            })
-            .when(self.shortcuts().iter().any(|(k, what)| shortcut_match(k, what)) || show_shortcuts, |d| {
-                d.child(div().px_4().pt_4().pb_2().text_xs().text_color(themed(MUTED)).child(self.selectable("settings-shortcuts-header", "KEYBOARD SHORTCUTS", cx))).children(
-                    self.shortcuts().iter().filter(|(k, what)| shortcut_match(k, what)).enumerate().map(|(i, (k, what))| {
-                        div()
-                            .px_4()
-                            .py_1()
-                            .flex()
-                            .text_sm()
-                            .child(div().w(px(190.)).flex_none().text_color(themed(TEXT)).child(self.selectable(format!("settings-key-{i}"), *k, cx)))
-                            .child(div().text_color(themed(MUTED)).child(self.selectable(format!("settings-key-what-{i}"), *what, cx)))
-                    }),
-                )
-            })
-            .child(
-                div()
-                    .px_4()
-                    .pt_4()
-                    .pb_4()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .id("about-github")
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_3()
-                            .py(px(7.))
-                            .rounded_md()
-                            .bg(themed(HOVER))
-                            .cursor_pointer()
-                            .hover(|d| d.bg(themed(BORDER)))
-                            .tooltip(tip(REPO_URL))
-                            .child(svg().path(icons::path("github")).size(px(16.)).text_color(themed(TEXT)))
-                            .child(div().text_sm().text_color(themed(TEXT)).child("GitHub"))
-                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.open_url(REPO_URL, cx)),
-                    )
-                    .child(div().text_xs().text_color(themed(MUTED)).child(self.selectable("settings-version", format!("GPUTube {}", env!("CARGO_PKG_VERSION")), cx))),
-            )
+            .children(rendered)
             .scrollbar(self.settings.scrollbars)
+            .tracked_pane(scroll_handle)
             .into_any_element()
     }
 }

@@ -7,7 +7,7 @@ use gpui::{
     Animation, AnimationExt, HighlightStyle, Pixels, AnyElement, ClipboardItem, Context, CursorStyle, ElementId, FocusHandle, Hsla, KeyDownEvent, MouseButton,
     MouseMoveEvent, ObjectFit, SharedString, Stateful, Task,
     Transformation, Window, canvas, div, img, list, prelude::*, px, radians, relative, rgb, svg,
-    uniform_list, ListAlignment, ListState, ScrollStrategy, UniformListScrollHandle, Bounds as GBounds, Pixels as GPixels,
+    uniform_list, ListAlignment, ListState, ScrollStrategy, UniformListScrollHandle, ScrollHandle, Bounds as GBounds, Pixels as GPixels,
 };
 use crate::backend::player::Player;
 use serde::{Serialize, de::DeserializeOwned};
@@ -385,6 +385,9 @@ pub(crate) struct GpuTube {
     pub(crate) settings_filter: String,
     pub(crate) settings_section: SettingsSection,
     pub(crate) settings_focus: FocusHandle,
+    pub(crate) settings_scroll: ScrollHandle,
+    pub(crate) settings_highlight: Option<String>,
+    pub(crate) settings_jump: Option<String>,
     /// Focus of the settings text fields, in TEXT_FIELDS order.
     pub(crate) field_focus: [FocusHandle; TEXT_FIELDS.len()],
     /// Latest fetch per list; older fetches of the same list are ignored.
@@ -746,6 +749,9 @@ impl GpuTube {
             settings_filter: String::new(),
             settings_section: SettingsSection::General,
             settings_focus: cx.focus_handle(),
+            settings_scroll: ScrollHandle::new(),
+            settings_highlight: None,
+            settings_jump: None,
             field_focus: std::array::from_fn(|_| cx.focus_handle()),
             generations: HashMap::new(),
             local_playlists,

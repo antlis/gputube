@@ -23,12 +23,195 @@ pub(crate) fn apply_network(s: &Settings) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn option_page(table: &str, label: &str) -> Option<SettingsSection> {
+    use SettingsSection::*;
+    match table {
+        "SHOW" => match label {
+            "Subscriptions" | "Playlists" | "History" | "Tab counters" | "Shorts" => Some(General),
+            "Recommendations" => Some(Recommendations),
+            "Local only" | "Hide videos with words" => Some(Advanced),
+            "Chapters" | "Description" | "Transcript" | "Comments" | "Watch later tab" => Some(Browsing),
+            "Downloads tab" => Some(Downloads),
+            "Compact video rows" | "Window buttons" | "Light theme" | "Reduce motion" | "Scrollbars" => Some(Appearance),
+            "Vim mode" => Some(Shortcuts),
+            _ => None,
+        },
+        "PLAYER BUTTONS" => Some(Controls),
+        "PLAYER" | "SUBTITLES" => Some(Playback),
+        "NOTIFICATIONS" => Some(Notifications),
+        "VIDEO INFO" => Some(Browsing),
+        "DEARROW" => Some(Advanced),
+        "RECOMMENDATIONS" => Some(Recommendations),
+        "QUICK JUMP" => Some(Appearance),
+        _ => None,
+    }
+}
+
+pub(crate) fn text_page(label: &str) -> Option<SettingsSection> {
+    use SettingsSection::*;
+    match label {
+        "Topics" => Some(Recommendations),
+        "Cast command" => Some(Controls),
+        "Subtitle language" | "Extra mpv options" => Some(Playback),
+        "Download folder" => Some(Downloads),
+        "Hide videos with words" | "Proxy address" => Some(Advanced),
+        _ => None,
+    }
+}
+
+pub(crate) fn toggle_setting_key(table: &str, label: &str) -> String {
+    format!("toggle:{table}:{label}")
+}
+
+pub(crate) fn choice_setting_key(label: &str) -> String {
+    format!("choice:{label}")
+}
+
+pub(crate) fn text_setting_key(label: &str) -> String {
+    format!("field:{label}")
+}
+
+pub(crate) fn segment_setting_key(label: &str) -> String {
+    format!("segments:{label}")
+}
+
+/// Row in Settings → Appearance that Settings search and Ctrl+K can jump to.
+pub(crate) struct SettingJump {
+    pub key: String,
+    pub title: &'static str,
+    pub hint: &'static str,
+    pub section: SettingsSection,
+}
+
+/// Every visible individual Settings control, in page order.
+pub(crate) fn setting_jump_entries(settings: &Settings, has_account: bool, local: bool) -> Vec<SettingJump> {
+    use SettingsSection::*;
+    let mut entries = Vec::new();
+    let mut push = |key: String, title: &'static str, hint: &'static str, section: SettingsSection| {
+        entries.push(SettingJump { key, title, hint, section });
+    };
+    for (table, toggles) in [
+        ("SHOW", &TOGGLES[..]),
+        ("QUICK JUMP", &QUICK_JUMP_TOGGLES[..]),
+        ("PLAYER BUTTONS", &BUTTON_TOGGLES[..]),
+        ("PLAYER", &PLAYER_TOGGLES[..]),
+        ("SUBTITLES", &SUB_TOGGLES[..]),
+        ("NOTIFICATIONS", &NOTIFY_TOGGLES[..]),
+        ("VIDEO INFO", &INFO_TOGGLES[..]),
+        ("DEARROW", &DEARROW_TOGGLES[..]),
+    ] {
+        for &(label, hint, _) in toggles {
+            let Some(page) = option_page(table, label) else { continue };
+            if !has_account && ACCOUNT_ONLY.contains(&label) {
+                continue;
+            }
+            if local && matches!(label, "Like" | "Dislike") {
+                continue;
+            }
+            push(toggle_setting_key(table, label), label, hint, page);
+        }
+    }
+    if settings.recommendations && settings.custom_recs {
+        for &(label, hint, _) in REC_TOGGLES {
+            push(toggle_setting_key("RECOMMENDATIONS", label), label, hint, Recommendations);
+        }
+    }
+    for &(label, hint, _) in &TEXT_FIELDS {
+        let Some(page) = text_page(label) else { continue };
+        let visible = match label {
+            "Topics" => settings.recommendations && settings.custom_recs,
+            "Proxy address" => settings.connection == "proxy",
+            _ => true,
+        };
+        if visible {
+            push(text_setting_key(label), label, hint, page);
+        }
+    }
+    for (label, hint, page, visible) in [
+        ("Scrollbars", "hidden on hover always visible", Appearance, true),
+        ("Source", "source youtube default home feed custom topics interests disabled", Recommendations, true),
+        ("mpv source", "player direct native sabr streaming experimental", Playback, true),
+        ("Max quality", "resolution 1080p 720p 1440p 2160p", Playback, true),
+        ("Default speed", "playback speed default", Playback, true),
+        ("Subtitle size", "subtitles captions text size", Playback, true),
+        ("Check every", "notifications minutes interval", Notifications, settings.notifications),
+        ("Connection", "network proxy bypass blocked slowdown russia tor byedpi vpn", Advanced, true),
+        ("Method", "bypass split tls tcp", Advanced, settings.connection == "bypass"),
+        ("Preset", "proxy tor byedpi preset", Advanced, settings.connection == "proxy"),
+    ] {
+        if visible {
+            push(choice_setting_key(label), label, hint, page);
+        }
+    }
+    if settings.sponsorblock {
+        push(
+            segment_setting_key("SponsorBlock segments"),
+            "SponsorBlock segments",
+            "sponsor ads skip categories self-promotion intro outro filler",
+            Playback,
+        );
+    }
+    push(
+        "action:connect-youtube".into(),
+        "Connect YouTube",
+        "account login logged in sign in with google tv device code switch account add account browser connect cookies cookies.txt",
+        Account,
+    );
+    push(
+        "action:import-data".into(),
+        "Import data",
+        "Import subscriptions playlists history FreeTube YouTube Takeout NewPipe OPML local",
+        Account,
+    );
+    if settings.connection != "direct" {
+        push(
+            "action:network-test".into(),
+            "Test connection",
+            "network proxy bypass connection test",
+            Advanced,
+        );
+    }
+    entries
+}
+
 impl GpuTube {
     /// Open Settings on a specific subpage, clearing any previous Settings search.
     pub(crate) fn open_settings(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
         self.settings_filter.clear();
+        self.settings_highlight = None;
+        self.settings_jump = None;
         self.settings_section = section;
         self.select_tab(Tab::Settings, cx);
+    }
+
+    /// Open Settings and scroll to / highlight one individual row.
+    pub(crate) fn jump_to_setting(&mut self, section: SettingsSection, key: String, cx: &mut Context<Self>) {
+        self.open_settings(section, cx);
+        self.settings_highlight = Some(key.clone());
+        self.settings_jump = Some(key);
+        cx.notify();
+        if self.settings_scroll.bounds().size.height <= px(0.) {
+            // The tracked scroll area gets its bounds during its first layout; notify one
+            // more time after that so the row index can be scrolled immediately.
+            cx.spawn(async move |this, cx| {
+                for _ in 0..12 {
+                    cx.background_executor().timer(Duration::from_millis(16)).await;
+                    let done = this
+                        .update(cx, |this, cx| {
+                            if this.settings_jump.is_none() {
+                                return true;
+                            }
+                            cx.notify();
+                            false
+                        })
+                        .unwrap_or(true);
+                    if done {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
     }
 
     pub(crate) fn toggle(&mut self, field: fn(&mut Settings) -> &mut bool, cx: &mut Context<Self>) {
@@ -194,5 +377,48 @@ impl GpuTube {
         })
         .detach();
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setting_jump_entries_match_visibility_and_have_unique_keys() {
+        let mut settings = Settings::default();
+        settings.recommendations = true;
+        settings.custom_recs = false;
+        settings.notifications = true;
+        settings.sponsorblock = false;
+        settings.connection = "direct".into();
+
+        let entries = setting_jump_entries(&settings, false, false);
+        let mut keys: Vec<_> = entries.iter().map(|entry| entry.key.as_str()).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), entries.len());
+        assert!(entries.iter().any(|entry| entry.key == toggle_setting_key("QUICK JUMP", "Quick jump: commands")));
+        assert!(entries.iter().any(|entry| entry.key == choice_setting_key("Scrollbars")));
+        assert!(entries.iter().any(|entry| entry.key == text_setting_key("Hide videos with words")));
+        assert!(entries.iter().any(|entry| entry.key == "action:connect-youtube"));
+        assert!(entries.iter().any(|entry| entry.key == "action:import-data"));
+        assert!(!entries.iter().any(|entry| entry.key == toggle_setting_key("SHOW", "Subscriptions")));
+        assert!(!entries.iter().any(|entry| entry.key == toggle_setting_key("PLAYER BUTTONS", "Watch later")));
+        assert!(!entries.iter().any(|entry| entry.key == text_setting_key("Topics")));
+        assert!(!entries.iter().any(|entry| entry.key == text_setting_key("Proxy address")));
+        assert!(!entries.iter().any(|entry| entry.key == choice_setting_key("Preset")));
+
+        settings.custom_recs = true;
+        settings.connection = "proxy".into();
+        settings.sponsorblock = true;
+        let entries = setting_jump_entries(&settings, true, true);
+        assert!(entries.iter().any(|entry| entry.key == text_setting_key("Topics")));
+        assert!(entries.iter().any(|entry| entry.key == toggle_setting_key("RECOMMENDATIONS", "Mix topics evenly")));
+        assert!(entries.iter().any(|entry| entry.key == text_setting_key("Proxy address")));
+        assert!(entries.iter().any(|entry| entry.key == choice_setting_key("Preset")));
+        assert!(entries.iter().any(|entry| entry.key == choice_setting_key("Check every")));
+        assert!(entries.iter().any(|entry| entry.key == segment_setting_key("SponsorBlock segments")));
+        assert!(entries.iter().any(|entry| entry.key == "action:network-test"));
     }
 }

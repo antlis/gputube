@@ -4,9 +4,9 @@ use crate::backend::store::ScrollbarMode;
 use gpui::{
     App, Bounds, CursorStyle, DispatchPhase, Div, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement,
     LayoutId, List, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle, Stateful,
-    StatefulInteractiveElement, UniformList, UniformListScrollHandle, Window, fill, point, px, size,
+    StatefulInteractiveElement, UniformList, UniformListScrollHandle, UniformListScrollState, Window, fill, point, px, size,
 };
-use std::{cell::Cell, rc::Rc};
+use std::{cell::{Cell, RefCell}, rc::Rc};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Thumb {
@@ -93,6 +93,7 @@ pub(crate) struct Scrollbar<E> {
     mode: ScrollbarMode,
     bind: fn(E, UniformListScrollHandle) -> E,
     tracked: Option<UniformListScrollHandle>,
+    tracked_pane: Option<ScrollHandle>,
     history: Option<Target>,
 }
 
@@ -106,6 +107,7 @@ impl Scrollable for Stateful<Div> {
             inner: Some(self),
             mode,
             tracked: None,
+            tracked_pane: None,
             history: None,
             bind: |d, h| d.track_scroll(&h.0.borrow().base_handle),
         }
@@ -118,6 +120,7 @@ impl Scrollable for UniformList {
             inner: Some(self),
             mode,
             tracked: None,
+            tracked_pane: None,
             history: None,
             bind: UniformList::track_scroll,
         }
@@ -131,11 +134,19 @@ impl Scrollbar<UniformList> {
     }
 }
 
+impl Scrollbar<Stateful<Div>> {
+    pub(crate) fn tracked_pane(mut self, handle: ScrollHandle) -> Self {
+        self.tracked_pane = Some(handle);
+        self
+    }
+}
+
 pub(crate) fn history_scrollbar(list: List, mode: ScrollbarMode, state: ListState, starts: Vec<f32>) -> Scrollbar<List> {
     Scrollbar {
         inner: Some(list),
         mode,
         tracked: None,
+        tracked_pane: None,
         history: Some(Target::History(state, starts.into())),
         bind: |list, _| list,
     }
@@ -146,6 +157,7 @@ pub(crate) fn list_scrollbar(list: List, mode: ScrollbarMode, state: ListState) 
         inner: Some(list),
         mode,
         tracked: None,
+        tracked_pane: None,
         history: Some(Target::Measured(state)),
         bind: |list, _| list,
     }
@@ -182,11 +194,18 @@ impl<E: Element> Element for Scrollbar<E> {
             (state.clone(), state)
         });
         let handle = self.tracked.clone().unwrap_or_else(|| state.handle.clone());
-        let target = self
-            .history
-            .clone()
-            .unwrap_or_else(|| Target::Pane(handle.0.borrow().base_handle.clone()));
-        let mut inner = (self.bind)(self.inner.take().unwrap(), handle);
+        let pane = self.tracked_pane.clone();
+        let target = self.history.clone().unwrap_or_else(|| {
+            Target::Pane(pane.clone().unwrap_or_else(|| handle.0.borrow().base_handle.clone()))
+        });
+        let bind_handle = match pane {
+            Some(pane) => UniformListScrollHandle(Rc::new(RefCell::new(UniformListScrollState {
+                base_handle: pane,
+                ..Default::default()
+            }))),
+            None => handle,
+        };
+        let mut inner = (self.bind)(self.inner.take().unwrap(), bind_handle);
         let (layout, request) = inner.request_layout(id, inspector, window, cx);
         self.inner = Some(inner);
         (layout, (request, state, target))
