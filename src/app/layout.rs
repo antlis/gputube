@@ -153,10 +153,12 @@ impl GpuTube {
         }
         let resized = self.last_layout.content_w > 0. && (self.last_layout.content_w - target.content_w).abs() > 0.5;
         if self.last_layout.content_w <= 0. || resized {
-            if self.layout_anim.take().is_some() {
+            let was_animating = self.layout_anim.take().is_some();
+            self.closing_picker = None;
+            self.last_layout = target;
+            if was_animating {
                 window.request_animation_frame();
             }
-            self.last_layout = target;
             return target;
         }
         let now = Instant::now();

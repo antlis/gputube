@@ -11,7 +11,7 @@ use gpui::{
 };
 use crate::backend::player::Player;
 use serde::{Serialize, de::DeserializeOwned};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -155,6 +155,8 @@ pub(crate) struct GpuTube {
     pub(crate) tabs_anim: Option<TabStripAnim>,
     /// Clip the native video to consecutive frames while panes are moving.
     pub(crate) embed_clip: bool,
+    /// Generation of the latest deferred native-video placement.
+    pub(crate) embed_place_seq: Rc<Cell<u64>>,
     /// Once tab placement has been configured, keep the strip visible even with one tab.
     pub(crate) tabs_chrome: bool,
     /// Horizontal tab strip's "All tabs" popover and the focus ring to restore.
@@ -869,6 +871,7 @@ impl GpuTube {
             player: Player::new(volume),
             volume_set: Instant::now(),
             embed: None,
+            embed_place_seq: Rc::new(Cell::new(0)),
             preloaded: false,
             hover_video: None,
             subs_live: false,

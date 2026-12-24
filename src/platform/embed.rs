@@ -189,8 +189,8 @@ impl X11Video {
         if !self.input_transparent && self.wanted && !self.collapsed {
             let (x, y, w, h) = self.clip.unwrap_or((0, 0, self.rect.2, self.rect.3));
             vec![Rectangle {
-                x: x.min(u16::MAX as u32) as u16 as i16,
-                y: y.min(u16::MAX as u32) as u16 as i16,
+                x: x.min(i16::MAX as u32) as i16,
+                y: y.min(i16::MAX as u32) as i16,
                 width: w.min(u16::MAX as u32) as u16,
                 height: h.min(u16::MAX as u32) as u16,
             }]
@@ -243,8 +243,8 @@ impl X11Video {
         // into a mapped window, so the first frame is there when the window is shown again.
         let (fx, fy, fw, fh) = self.clip.unwrap_or((0, 0, self.rect.2, self.rect.3));
         let full = Rectangle {
-            x: fx.min(u16::MAX as u32) as u16 as i16,
-            y: fy.min(u16::MAX as u32) as u16 as i16,
+            x: fx.min(i16::MAX as u32) as i16,
+            y: fy.min(i16::MAX as u32) as i16,
             width: fw.min(u16::MAX as u32) as u16,
             height: fh.min(u16::MAX as u32) as u16,
         };
@@ -259,21 +259,24 @@ impl X11Video {
             let y0 = (hy as i32).max(fy0);
             let x1 = (hx + hw).min(fx1 as u32) as i32;
             let y1 = (hy + hh).min(fy1 as u32) as i32;
-            if x1 <= x0 || y1 <= y0 {
+            let coord = |v: i32| v.min(i16::MAX as i32) as i16;
+            if x0 == fx0 && y0 == fy0 && x1 == fx1 && y1 == fy1 {
+                Vec::new()
+            } else if x1 <= x0 || y1 <= y0 {
                 vec![full]
             } else {
                 let mut out = Vec::new();
                 if y0 > fy0 {
-                    out.push(Rectangle { x: fx0 as i16, y: fy0 as i16, width: full.width, height: (y0 - fy0) as u16 });
+                    out.push(Rectangle { x: coord(fx0), y: coord(fy0), width: full.width, height: (y0 - fy0) as u16 });
                 }
                 if y1 < fy1 {
-                    out.push(Rectangle { x: fx0 as i16, y: y1 as i16, width: full.width, height: (fy1 - y1) as u16 });
+                    out.push(Rectangle { x: coord(fx0), y: coord(y1), width: full.width, height: (fy1 - y1) as u16 });
                 }
                 if x0 > fx0 {
-                    out.push(Rectangle { x: fx0 as i16, y: y0 as i16, width: (x0 - fx0) as u16, height: (y1 - y0) as u16 });
+                    out.push(Rectangle { x: coord(fx0), y: coord(y0), width: (x0 - fx0) as u16, height: (y1 - y0) as u16 });
                 }
                 if x1 < fx1 {
-                    out.push(Rectangle { x: x1 as i16, y: y0 as i16, width: (fx1 - x1) as u16, height: (y1 - y0) as u16 });
+                    out.push(Rectangle { x: coord(x1), y: coord(y0), width: (fx1 - x1) as u16, height: (y1 - y0) as u16 });
                 }
                 out
             }

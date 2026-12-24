@@ -234,6 +234,10 @@ impl GpuTube {
         self.tabs.push(WorkspaceTab { id, state: state.clone() });
         self.active_tab = 0;
         self.tabs_chrome = self.settings.tab_position != store::TabPosition::Top;
+        self.tabs_anim = None;
+        self.layout_anim = None;
+        self.closing_picker = None;
+        self.picker_side = false;
         self.apply_tab_state(state);
         self.sync_embed();
     }

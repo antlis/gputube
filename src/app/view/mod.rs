@@ -662,7 +662,6 @@ impl Render for GpuTube {
                     .tooltip(tip(if side_picker { "Show left column and close picker" } else { "Show left column (b)" }))
                     .on_click_hinted(&self.hint_reg(), cx, move |this, _, window, cx| {
                         if side_picker {
-                            this.left_collapsed = false;
                             this.close_picker(window, cx);
                         } else {
                             this.toggle_left_collapsed(cx);
@@ -1023,6 +1022,7 @@ impl GpuTube {
         }
         if let Some(embed) = self.embed.clone() {
             let clip_to_previous = self.embed_clip;
+            let place_seq = self.embed_place_seq.clone();
             screen = screen.child(
                 canvas(|_, _, _| {}, move |b, _, window, cx| {
                     let s = window.scale_factor();
@@ -1033,10 +1033,14 @@ impl GpuTube {
                     let bot = px(b.origin.y + b.size.height) as i32;
                     let (w, h) = ((r - x).max(0) as u32, (bot - y).max(0) as u32);
                     let embed = embed.clone();
+                    let seq = place_seq.get().wrapping_add(1);
+                    place_seq.set(seq);
                     // A native X11 child sits above the GPU surface. Move it only after
                     // this frame is presented so it stays aligned with animated panels.
                     window.defer(cx, move |_, _| {
-                        embed.borrow_mut().place(x, y, w, h, s, clip_to_previous);
+                        if place_seq.get() == seq {
+                            embed.borrow_mut().place(x, y, w, h, s, clip_to_previous);
+                        }
                     });
                 })
                 .absolute()
