@@ -196,8 +196,25 @@ pub(crate) struct GpuTube {
     /// Comments of the video `comments_for`; fetched when the Comments tab is first shown.
     pub(crate) comments: Load<Comment>,
     pub(crate) comments_for: Option<String>,
-    /// How many comments the last fetch asked for; "Load more" raises it.
-    pub(crate) comments_limit: usize,
+    /// Continuation token for the next page of top-level comments.
+    pub(crate) comments_next: Option<String>,
+    /// Total comment count as YouTube words it ("2,464,228 Comments").
+    pub(crate) comments_total: Option<String>,
+    /// Sort orders YouTube offers and the label currently selected.
+    pub(crate) comments_sorts: Vec<yt::CommentSort>,
+    pub(crate) comments_sort: Option<String>,
+    /// A top-level "Load more comments" page is in flight or failed.
+    pub(crate) comments_more_loading: bool,
+    pub(crate) comments_more_error: Option<String>,
+    /// Long comments expanded with "Read more".
+    pub(crate) comments_text_open: HashSet<String>,
+    /// Expanded reply threads, in-flight reply requests and their errors.
+    pub(crate) comments_replies_open: HashSet<String>,
+    pub(crate) comments_replies_loading: HashSet<String>,
+    pub(crate) comments_replies_error: HashMap<String, String>,
+    /// Bumped whenever the comment list resets, so stale async results are dropped and
+    /// the scroll list starts fresh.
+    pub(crate) comments_request: u64,
     /// Latest uploads across subscriptions, for the "New uploads" row and per-channel counts.
     pub(crate) feed: Load<Video>,
     /// Streams live now across all subscribed channels (Subscriptions → Live).
@@ -669,7 +686,17 @@ impl GpuTube {
             transcript_width: 0.,
             comments: Load::Idle,
             comments_for: None,
-            comments_limit: COMMENTS_PAGE,
+            comments_next: None,
+            comments_total: None,
+            comments_sorts: Vec::new(),
+            comments_sort: None,
+            comments_more_loading: false,
+            comments_more_error: None,
+            comments_text_open: HashSet::new(),
+            comments_replies_open: HashSet::new(),
+            comments_replies_loading: HashSet::new(),
+            comments_replies_error: HashMap::new(),
+            comments_request: 0,
             feed: Load::Idle,
             live: Load::Idle,
             live_at: None,

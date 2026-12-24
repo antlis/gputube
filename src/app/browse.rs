@@ -350,7 +350,7 @@ impl GpuTube {
 
     pub(crate) fn retry_comments(&mut self, cx: &mut Context<Self>) {
         self.comments_for = None;
-        self.comments = Load::Idle;
+        self.clear_comments_state();
         cx.notify();
     }
 

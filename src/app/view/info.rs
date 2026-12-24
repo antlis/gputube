@@ -274,14 +274,259 @@ impl GpuTube {
         list_scrollbar(list, self.settings.scrollbars, self.transcript_list_state.clone()).into_any_element()
     }
 
+    fn comment_avatar_key(c: &Comment) -> String {
+        let raw = c.author_id.as_deref().filter(|s| !s.is_empty())
+            .or_else(|| (!c.id.is_empty()).then_some(c.id.as_str()))
+            .unwrap_or(&c.author);
+        let mut key = String::from("comment-avatar-");
+        for ch in raw.chars().filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_').take(64) {
+            key.push(ch);
+        }
+        key
+    }
+
+    fn comment_avatar(&self, c: &Comment, size: f32) -> AnyElement {
+        let radius = px(size / 2.);
+        let initial = c.author.trim_start_matches('@').chars().find(|ch| ch.is_alphanumeric())
+            .unwrap_or('?').to_uppercase().next().unwrap_or('?');
+        let monogram = || {
+            div()
+                .size(px(size))
+                .flex_none()
+                .rounded_full()
+                .bg(themed(HOVER))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(if size >= 30. { 12. } else { 10. }))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(themed(MUTED))
+                .child(initial.to_string())
+        };
+        if c.author_avatar.is_some() {
+            let key = Self::comment_avatar_key(c);
+            if let Thumb::Ready(path) = self.cached_thumb(&key) {
+                return div()
+                    .size(px(size))
+                    .flex_none()
+                    .rounded_full()
+                    .overflow_hidden()
+                    .child(img(path).size_full().rounded(radius).object_fit(ObjectFit::Cover))
+                    .into_any_element();
+            }
+        }
+        monogram().into_any_element()
+    }
+
+    fn comment_badge(&self, label: impl Into<SharedString>, accent: bool) -> gpui::Div {
+        div()
+            .flex_none()
+            .px(px(4.))
+            .py(px(1.))
+            .rounded(px(3.))
+            .bg(if accent { themed(ACCENT) } else { themed(HOVER) })
+            .text_size(px(10.))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(if accent { themed(ON_ACCENT) } else { themed(MUTED) })
+            .child(label.into())
+    }
+
+    fn comment_row(&self, c: &Comment, key: &str, reply: bool, cx: &mut Context<Self>) -> AnyElement {
+        let avatar = self.comment_avatar(c, if reply { 24. } else { 32. });
+        let meta = div().flex().flex_wrap().items_center().gap_1().min_w_0()
+            .child(div().text_xs().font_weight(gpui::FontWeight::MEDIUM).text_color(themed(TEXT)).child(c.author.clone()))
+            .when(c.creator, |d| d.child(self.comment_badge("CREATOR", true)))
+            .when(c.verified, |d| d.child(
+                div().id((SharedString::from(format!("{key}-verified")), 0usize)).tooltip(tip("Verified"))
+                    .child(svg().path(icons::path("check")).size(px(12.)).text_color(themed(ACCENT_TEXT))),
+            ))
+            .when(c.pinned, |d| d.child(self.comment_badge("PINNED", false)));
+        let mut details = div().flex().flex_wrap().items_center().gap_2().min_w_0();
+        if !c.age.is_empty() {
+            details = details.child(div().text_xs().text_color(themed(MUTED)).child(c.age.clone()));
+        }
+        if let Some(n) = c.likes.filter(|n| *n > 0) {
+            details = details.child(
+                div().flex().items_center().gap_1()
+                    .child(svg().path(icons::path(if c.liked { "liked" } else { "like" })).size(px(12.))
+                        .text_color(if c.liked { themed(ACCENT_TEXT) } else { themed(MUTED) }))
+                    .child(div().text_xs().text_color(themed(MUTED)).child(fmt_count(n))),
+            );
+        }
+        if c.disliked {
+            details = details.child(
+                div().id((SharedString::from(format!("{key}-disliked")), 0usize)).tooltip(tip("Disliked"))
+                    .child(svg().path(icons::path("disliked")).size(px(12.)).text_color(themed(ACCENT_TEXT))),
+            );
+        }
+        if c.creator_heart {
+            details = details.child(
+                div().id((SharedString::from(format!("{key}-heart")), 0usize)).tooltip(tip("Hearted by the video's creator"))
+                    .flex().items_center().gap_1()
+                    .child(svg().path(icons::path("heart")).size(px(12.)).text_color(themed(ACCENT_TEXT)))
+                    .child(div().text_xs().text_color(themed(ACCENT_TEXT)).child("creator")),
+            );
+        }
+        let text_id = if c.id.is_empty() { key.to_string() } else { c.id.clone() };
+        let clamped = comment_clamp_text(&c.text, 5, 400);
+        let text_open = self.comments_text_open.contains(&text_id);
+        let shown_text = match (&clamped, text_open) {
+            (Some(short), false) => short.clone(),
+            _ => c.text.clone(),
+        };
+        let content = div().flex_1().min_w_0().flex().flex_col().gap_1()
+            .child(meta)
+            .child(
+                div().min_w_0().text_sm().text_color(themed(TEXT)).line_height(relative(1.35))
+                    .child(self.linked_text(format!("{key}-text"), shown_text, cx)),
+            )
+            .when(clamped.is_some(), |d| {
+                let id = text_id.clone();
+                d.child(
+                    div().flex().items_center().child(
+                        div()
+                            .id((SharedString::from(format!("{key}-text-toggle")), 0usize))
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(themed(ACCENT_TEXT))
+                            .cursor_pointer()
+                            .hover(|d| d.opacity(0.85))
+                            .child(if text_open { "Show less" } else { "Read more" })
+                            .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.toggle_comment_text(&id, cx)),
+                    ),
+                )
+            })
+            .child(details);
+        div().flex().items_start().gap_2().child(avatar).child(content).into_any_element()
+    }
+
+    /// A reply and, hanging under it, the replies that answer it (see `reply_parents`).
+    fn reply_subtree(&self, list: &[Comment], parents: &[Option<usize>], i: usize, base: &str, cx: &mut Context<Self>) -> AnyElement {
+        let me = self.comment_row(&list[i], &format!("{base}-r{i}"), true, cx);
+        let kids: Vec<usize> = (i + 1..list.len()).filter(|&j| parents[j] == Some(i)).collect();
+        if kids.is_empty() {
+            return me;
+        }
+        let mut col = div().flex().flex_col().child(me);
+        for (k, &j) in kids.iter().enumerate() {
+            col = col.child(thread_branch(
+                self.reply_subtree(list, parents, j, base, cx),
+                k + 1 == kids.len(),
+                24.,
+                themed(BORDER),
+            ));
+        }
+        col.into_any_element()
+    }
+
+    fn comment_thread(&self, c: &Comment, idx: usize, cx: &mut Context<Self>) -> AnyElement {
+        let key = format!("comment-{}-{}", self.comments_for.clone().unwrap_or_default(), idx);
+        let mut thread = div()
+            .w_full()
+            .px_3()
+            .py_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .border_b_1()
+            .border_color(themed(BORDER))
+            .child(self.comment_row(c, &format!("{key}-top"), false, cx));
+        let open = self.comments_replies_open.contains(&c.id);
+        let loading = self.comments_replies_loading.contains(&c.id);
+        let error = self.comments_replies_error.get(&c.id).cloned();
+        if open {
+            let line = themed(BORDER);
+            let parents = reply_parents(&c.replies);
+            let roots: Vec<usize> = (0..c.replies.len()).filter(|&i| parents[i].is_none()).collect();
+            let mut replies = div().flex().flex_col();
+            for (k, &ri) in roots.iter().enumerate() {
+                let last = k + 1 == roots.len() && c.reply_token.is_none() && !loading;
+                replies = replies.child(thread_branch(
+                    self.reply_subtree(&c.replies, &parents, ri, &key, cx),
+                    last,
+                    32.,
+                    line,
+                ));
+            }
+            if loading {
+                replies = replies.child(thread_branch(
+                    div().flex().items_center().gap_2().py(px(4.)).text_xs().text_color(themed(MUTED)).child(
+                        svg().path(icons::path("refresh")).size(px(12.)).text_color(themed(MUTED)).with_animation(
+                            ("comment-replies-spin", idx),
+                            Animation::new(Duration::from_millis(900)).repeat(),
+                            |s, t| s.with_transformation(Transformation::rotate(radians(t * std::f32::consts::TAU))),
+                        ),
+                    ).child("Loading replies…").into_any_element(),
+                    true,
+                    32.,
+                    line,
+                ));
+            }
+            if let Some(e) = error.as_ref() {
+                let id = c.id.clone();
+                replies = replies.child(thread_branch(
+                    div().flex().flex_wrap().items_center().gap_2().py(px(4.)).text_xs().text_color(themed(MUTED))
+                        .child(format!("Couldn't load replies: {e}"))
+                        .child(
+                            self.chip((SharedString::from(format!("comment-replies-retry-{}", c.id)), 0usize), "Retry", false)
+                                .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.load_more_comment_replies(&id, cx)),
+                        ).into_any_element(),
+                    true,
+                    32.,
+                    line,
+                ));
+            } else if c.reply_token.is_some() && !loading {
+                let id = c.id.clone();
+                replies = replies.child(thread_branch(
+                    div().flex().items_center().child(
+                        self.chip((SharedString::from(format!("comment-replies-more-{}", c.id)), 0usize), "Load more replies", false)
+                            .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.load_more_comment_replies(&id, cx)),
+                    ).into_any_element(),
+                    true,
+                    32.,
+                    line,
+                ));
+            }
+            let id = c.id.clone();
+            thread = thread.child(replies.child(
+                div().pl(px(48.)).py(px(2.)).flex().items_center().child(
+                    self.chip((SharedString::from(format!("comment-replies-hide-{}", c.id)), 0usize), "Hide replies", false)
+                        .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.toggle_comment_replies(&id, cx)),
+                ),
+            ));
+        } else {
+            let has_replies = !c.replies.is_empty() || c.reply_token.is_some() || c.reply_count.is_some_and(|n| n > 0);
+            if has_replies {
+                if c.reply_token.is_some() || !c.replies.is_empty() {
+                    let label = match c.reply_count.filter(|n| *n > 0) {
+                        Some(1) => "View 1 reply".to_string(),
+                        Some(n) => format!("View {} replies", fmt_count(n)),
+                        None => "View replies".to_string(),
+                    };
+                    let id = c.id.clone();
+                    thread = thread.child(
+                        div().ml(px(42.)).py(px(2.)).flex().items_center().child(
+                            self.chip((SharedString::from(format!("comment-replies-open-{}", c.id)), 0usize), label, false)
+                                .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.toggle_comment_replies(&id, cx)),
+                        ),
+                    );
+                } else if let Some(n) = c.reply_count.filter(|n| *n > 0) {
+                    thread = thread.child(
+                        div().ml(px(42.)).py(px(2.)).flex().items_center().text_xs().text_color(themed(MUTED))
+                            .child(format!("{} replies not available", fmt_count(n))),
+                    );
+                }
+            }
+        }
+        thread.into_any_element()
+    }
+
     /// Comments of the current video, fetched on first view (and again after the video changes).
     pub(crate) fn render_comments(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let id = self.current.as_ref().map(|v| v.id.clone());
         if self.comments_for != id {
             self.comments_for = id;
-            self.comments_limit = COMMENTS_PAGE;
-            // Not the previous video's comments while these load.
-            self.comments = Load::Idle;
+            self.clear_comments_state();
             self.fetch_comments(cx);
         }
         let comments_failed = match &self.comments {
@@ -294,71 +539,69 @@ impl GpuTube {
         if let Some(p) = self.placeholder(&self.comments, "No comments.", Rows::Comments) {
             return p;
         }
-        // A full page suggests there are more (yt-dlp can't continue, so more means refetching).
-        let loading = matches!(self.comments, Load::Loading(_));
-        let more = loading || self.comments.items().len() >= self.comments_limit;
-        div()
-            .id("comments")
+        // Kick off visible author avatars before borrowing the list; rendering then stays
+        // read-only and does not clone threads every frame.
+        let avatar_jobs: Vec<(String, String)> = self.comments.items().iter()
+            .flat_map(|c| std::iter::once(c).chain(c.replies.iter()))
+            .filter_map(|c| c.author_avatar.clone().map(|url| (Self::comment_avatar_key(c), url)))
+            .collect();
+        for (key, url) in avatar_jobs {
+            let _ = self.thumb(&key, Some(url), cx);
+        }
+        let selected_sort = self.comments_sort.as_deref();
+        let mut header = div().flex().items_center().flex_wrap().gap_2().px_3().py_2().border_b_1().border_color(themed(BORDER))
+            .child(div().flex_1().min_w_0().text_xs().text_color(themed(MUTED)).child(self.comments_total.clone().unwrap_or_else(|| "Comments".to_string())));
+        if self.comments_sorts.len() > 1 {
+            for (i, sort) in self.comments_sorts.iter().enumerate() {
+                let selected = selected_sort == Some(sort.label.as_str()) || (selected_sort.is_none() && sort.selected);
+                header = header.child(
+                    self.chip(("comment-sort", i), sort.label.clone(), selected)
+                        .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.select_comment_sort(i, cx)),
+                );
+            }
+        }
+        let mut list = div()
+            .id(("comments", self.comments_request))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .children(self.comments.items().iter().enumerate().map(|(i, c)| {
-                let meta = [Some(c.author.clone()), (!c.age.is_empty()).then(|| c.age.clone()), c.likes.filter(|n| *n > 0).map(|n| format!("{} likes", fmt_count(n)))]
-                    .into_iter()
-                    .flatten()
-                    .chain(c.pinned.then(|| "pinned".to_string()))
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                div()
-                    .id(i)
-                    .w_full()
-                    .px_3()
-                    .py_2()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .border_b_1()
-                    .border_color(themed(BORDER))
-                    .child(div().text_xs().text_color(themed(MUTED)).child(meta))
-                    .child(div().text_sm().text_color(themed(TEXT)).child(self.linked_text(format!("comment-text-{}-{i}", self.comments_for.clone().unwrap_or_default()), c.text.clone(), cx)))
-            }))
-            .when(more, |d| {
-                d.child(
-                    div().p_3().flex().justify_center().child(
-                        div()
-                            .id("comments-more")
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .text_sm()
-                            .text_color(themed(MUTED))
-                            .when(!loading, |b| b.cursor_pointer().hover(|b| b.bg(themed(HOVER))))
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .when(loading, |b| {
-                                b.child(svg().path(icons::path("refresh")).size(px(14.)).text_color(themed(MUTED)).with_animation(
-                                    "comments-spin",
-                                    Animation::new(Duration::from_millis(900)).repeat(),
-                                    |s, t| s.with_transformation(Transformation::rotate(radians(t * std::f32::consts::TAU))),
-                                ))
-                            })
-                            .child(if loading { "Loading more comments…" } else { "Load more comments" })
-                            .when(!loading, |b| {
-                                b.on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
-                                    this.comments_limit += COMMENTS_PAGE;
-                                    this.fetch_comments(cx);
-                                })
-                            }),
-                    ),
-                )
-            })
-            .when(!more, |d| {
-                let n = self.comments.items().len();
-                d.child(div().p_3().flex().justify_center().text_xs().text_color(themed(MUTED)).child(format!("All {n} comments shown")))
-            })
-            .scrollbar(self.settings.scrollbars)
-            .into_any_element()
+            .flex()
+            .flex_col()
+            .child(header);
+        for (idx, c) in self.comments.items().iter().enumerate() {
+            list = list.child(self.comment_thread(c, idx, cx));
+        }
+        let loading_more = self.comments_more_loading;
+        let more_error = self.comments_more_error.clone();
+        let more_available = self.comments_next.is_some();
+        if loading_more || more_error.is_some() || more_available {
+            let mut footer = div().p_3().flex().flex_col().items_center().gap_2();
+            if let Some(e) = more_error.as_ref() {
+                footer = footer.child(div().max_w(px(520.)).text_xs().text_color(themed(MUTED)).child(format!("Couldn't load more comments: {e}")));
+            }
+            if loading_more {
+                footer = footer.child(
+                    div().id("comments-more").flex().items_center().gap_2().text_sm().text_color(themed(MUTED))
+                        .child(svg().path(icons::path("refresh")).size(px(14.)).text_color(themed(MUTED)).with_animation(
+                            "comments-spin",
+                            Animation::new(Duration::from_millis(900)).repeat(),
+                            |s, t| s.with_transformation(Transformation::rotate(radians(t * std::f32::consts::TAU))),
+                        ))
+                        .child("Loading more comments…"),
+                );
+            } else {
+                let label = if more_error.is_some() { "Retry" } else { "Load more comments" };
+                footer = footer.child(
+                    self.chip("comments-more", label, false)
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.load_more_comments(cx)),
+                );
+            }
+            list = list.child(footer);
+        } else {
+            let n = self.comments.items().len();
+            list = list.child(div().p_3().flex().justify_center().text_xs().text_color(themed(MUTED)).child(format!("All {n} comments shown")));
+        }
+        list.scrollbar(self.settings.scrollbars).into_any_element()
     }
 
     /// Clickable chapters in the In this video picker; the current one is highlighted and scrolled into view when it changes.
@@ -461,4 +704,30 @@ impl GpuTube {
         .scrollbar(self.settings.scrollbars).tracked(self.chapters_scroll.clone())
         .into_any_element()
     }
+}
+
+/// One branch of a comment thread: the child hangs off the line that comes down from its
+/// parent's avatar with an elbow; the line runs on past every child but the last.
+fn thread_branch(child: AnyElement, last: bool, avatar: f32, line: gpui::Rgba) -> AnyElement {
+    let x = avatar / 2. - 1.;
+    let indent = avatar + 16.;
+    div()
+        .relative()
+        .pt_3()
+        .pl(px(indent))
+        .when(!last, |d| d.child(div().absolute().left(px(x)).top_0().bottom_0().w(px(2.)).bg(line)))
+        .child(
+            div()
+                .absolute()
+                .left(px(x))
+                .top_0()
+                .w(px(indent - x - 4.))
+                .h(px(24.))
+                .border_l_2()
+                .border_b_2()
+                .rounded_bl(px(12.))
+                .border_color(line),
+        )
+        .child(child)
+        .into_any_element()
 }
