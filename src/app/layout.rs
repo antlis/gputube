@@ -117,6 +117,11 @@ impl GpuTube {
                 picker_w,
             };
         }
+        if self.left_collapsed && self.right_collapsed {
+            let left_w = COLLAPSED_RAIL_W.min(content_w);
+            let right_w = COLLAPSED_RAIL_W.min((content_w - left_w).max(0.));
+            return LayoutMetrics { content_w, left_w, divider_w: 0., right_w, picker_w: 0. };
+        }
         if self.left_collapsed {
             let left_w = COLLAPSED_RAIL_W.min(content_w);
             return LayoutMetrics { content_w, left_w, divider_w: 0., right_w: (content_w - left_w).max(0.), picker_w: 0. };
@@ -138,9 +143,12 @@ impl GpuTube {
 
     pub(crate) fn animate_layout_metrics(&mut self, window: &Window, target: LayoutMetrics) -> LayoutMetrics {
         if !self.settings.animations || self.settings.reduce_motion || self.dragging.is_some() {
-            self.layout_anim = None;
+            let was_animating = self.layout_anim.take().is_some();
             self.closing_picker = None;
             self.last_layout = target;
+            if was_animating {
+                window.request_animation_frame();
+            }
             return target;
         }
         let resized = self.last_layout.content_w > 0. && (self.last_layout.content_w - target.content_w).abs() > 0.5;

@@ -110,6 +110,7 @@ impl GpuTube {
                         let recs = (this.settings.recommendations, this.settings.custom_recs);
                         let previous = this.settings.native_sabr;
                         let scrollbars = this.settings.scrollbars;
+                        let tab_position = this.settings.tab_position;
                         let tabs = (this.settings.tab_position, this.settings.vertical_tabs);
                         set(&mut this.settings, i);
                         this.settings.save();
@@ -123,7 +124,9 @@ impl GpuTube {
                         } else if tabs != (this.settings.tab_position, this.settings.vertical_tabs) {
                             this.tabs_hovered = false;
                             this.tabs_anim = None;
-                            this.tabs_chrome = true;
+                            if tab_position != this.settings.tab_position {
+                                this.tabs_chrome = true;
+                            }
                             this.sync_embed();
                             cx.notify();
                         } else {
