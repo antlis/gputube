@@ -301,6 +301,8 @@ impl GpuTube {
     /// Clear overlays, menus and pending edits that belong to the previous tab's context.
     fn close_tab_switch_overlays(&mut self) {
         self.picker = None;
+        self.closing_picker = None;
+        self.picker_side = false;
         self.picker_video = None;
         self.video_menu = None;
         self.channel_menu = None;

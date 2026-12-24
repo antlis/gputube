@@ -21,7 +21,8 @@ pub(crate) const TOGGLES: &[Toggle] = &[
     #[cfg(not(windows))]
     ("Window buttons", "Minimize, maximize and close, top right", |s| &mut s.window_buttons),
     ("Light theme", "Light colors instead of dark", |s| &mut s.light_theme),
-    ("Reduce motion", "Skip optional menu, panel and toast fades; selection, seeking and playback stay immediate", |s| &mut s.reduce_motion),
+    ("Reduce motion", "Skip optional menu, panel and toast fades and layout animations; selection, seeking and playback stay immediate", |s| &mut s.reduce_motion),
+    ("Animations", "Animate column collapse, pane shifts and the picker side panel; off snaps instantly", |s| &mut s.animations),
 ];
 
 /// Ctrl+K quick jump: which kinds of results and commands appear.

@@ -55,6 +55,7 @@ pub(crate) use playlist_edit::{Owner, PlaylistEdit};
 pub(crate) use subscriptions::*;
 pub(crate) use settings::*;
 pub(crate) use hints::*;
+pub(crate) use layout::{LayoutAnim, LayoutMetrics};
 
 /// A Play-all request waiting for the user to decide what happens to Up next.
 pub(crate) struct QueuePrompt {
@@ -377,6 +378,14 @@ pub(crate) struct GpuTube {
     pub(crate) left_collapsed: bool,
     /// The right column (player and lower pane) is hidden; the left one takes the window.
     pub(crate) right_collapsed: bool,
+    /// Layout width transition currently being drawn (column collapse, split, side picker).
+    pub(crate) layout_anim: Option<LayoutAnim>,
+    /// Last settled pane widths, used as the start of the next layout transition.
+    pub(crate) last_layout: LayoutMetrics,
+    /// A picker panel still sliding closed after `picker` was cleared.
+    pub(crate) closing_picker: Option<Picker>,
+    /// The picker is currently docked as a right-hand panel (wide window only).
+    pub(crate) picker_side: bool,
     /// Right-click menu on a subscription: the channel, where it was opened and when (it closes by itself).
     pub(crate) channel_menu: Option<(Group, gpui::Point<Pixels>, Instant)>,
     /// Right-click menu of a video in any list: the video, where it opened, and whether mpv's
@@ -900,6 +909,10 @@ impl GpuTube {
             status: None,
             status_requested: None,
             ended: None,
+            layout_anim: None,
+            last_layout: LayoutMetrics::default(),
+            closing_picker: None,
+            picker_side: false,
             picker: None,
             notice: None,
             notice_seen: None,

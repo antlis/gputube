@@ -87,6 +87,8 @@ impl GpuTube {
             self.chapter_tab = if self.chapter_list().is_empty() { ChapterTab::Transcript } else { ChapterTab::Chapters };
         }
         self.clear_picker_filter();
+        self.closing_picker = None;
+        self.picker_side = Self::side_picker_fits(self.workspace_content_bounds(window).2);
         window.focus(&self.picker_focus);
         self.sync_embed();
         cx.notify();
@@ -103,9 +105,16 @@ impl GpuTube {
     }
 
     pub(crate) fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picker.take() == Some(Picker::Chapters) {
+        let closed = self.picker.take();
+        if closed == Some(Picker::Chapters) {
             self.chapter_shown = None;
         }
+        self.closing_picker = if self.picker_side && self.settings.animations && !self.settings.reduce_motion {
+            closed
+        } else {
+            None
+        };
+        self.picker_side = false;
         self.picker_video = None;
         self.kb_focus = self.focus_return.take();
         window.focus(&self.root_focus);
@@ -547,6 +556,8 @@ impl GpuTube {
         self.watch_later = Load::Idle;
         self.playlist_owner = None;
         self.picker = None;
+        self.closing_picker = None;
+        self.picker_side = false;
         self.picker_video = None;
         self.focus_return = None;
         self.tab_overflow = false;

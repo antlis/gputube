@@ -32,7 +32,7 @@ pub(crate) fn option_page(table: &str, label: &str) -> Option<SettingsSection> {
             "Local only" | "Hide videos with words" => Some(Advanced),
             "Chapters" | "Description" | "Transcript" | "Comments" | "Watch later tab" => Some(Browsing),
             "Downloads tab" => Some(Downloads),
-            "Compact video rows" | "Window buttons" | "Light theme" | "Reduce motion" | "Scrollbars"
+            "Compact video rows" | "Window buttons" | "Light theme" | "Reduce motion" | "Animations" | "Scrollbars"
             | "Tab position" | "Vertical tabs" => Some(Appearance),
             "Vim mode" => Some(Shortcuts),
             _ => None,
@@ -267,6 +267,8 @@ impl GpuTube {
         self.status_requested = None;
         self.playlist_owner = None;
         self.picker = None;
+        self.closing_picker = None;
+        self.picker_side = false;
         self.focus_return = None;
         self.tab_overflow = false;
         self.tab_overflow_return = None;

@@ -225,7 +225,7 @@ impl GpuTube {
         let visible = self.player.alive()
             && !(self.loading && self.hide_while_loading)
             && self.playback_error.is_none()
-            && self.picker.is_none()
+            && (self.picker.is_none() || self.picker_side)
             && !self.quick_jump
             && !self.show_keys
             && !self.pip
@@ -234,7 +234,7 @@ impl GpuTube {
             && !(menu_over_player && !can_overlay)
             && self.casting.is_none()
             && !self.lower_full
-            && !self.right_collapsed
+            && (!self.right_collapsed || self.picker_side)
             // The connect screen is a GPUI overlay; a native child window would float above it.
             && !self.welcome_visible()
             // Audio only: keep showing the thumbnail.
@@ -570,6 +570,8 @@ impl GpuTube {
         if self.picker.take().is_some() && self.video_menu.is_none() && self.queue_prompt.is_none() {
             self.focus_return = None;
         }
+        self.closing_picker = None;
+        self.picker_side = false;
         self.notice = None;
         // Windows has no console: a player that did not take the video has to say so on screen.
         let url = self.media_path(&video);

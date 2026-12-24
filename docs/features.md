@@ -123,10 +123,13 @@ stay saved on this device whichever mode you choose.
 
 ## Playlists done right
 
-- **Save to playlist** opens a full-height picker **with search**: type a few letters, press
-  Enter. It lists the playlists you can add to (what YouTube's own Save menu offers) and Watch
-  later, not the ones you only saved from other people; those stay in the Playlists tab. In
-  Local only mode it lists your local playlists and Watch later instead.
+- **Save to playlist** opens a picker **with search**: type a few letters, press
+  Enter. On wide windows it docks in a right-hand column beside the video while the browsing
+  column collapses, so the video and its description/comments/recommendations stay visible; on
+  narrow windows it overlays the right column. It lists the playlists you can add to (what
+  YouTube's own Save menu offers) and Watch later, not the ones you only saved from other
+  people; those stay in the Playlists tab. In Local only mode it lists your local playlists and
+  Watch later instead.
 - **Remove from playlist**: right-click a video in an open playlist or use its **⋯ More**
   button, then **Remove from …** (in Liked videos this unlikes it). It removes that one entry;
   if the video is in the playlist several times, the first copy goes.
@@ -219,8 +222,9 @@ stay saved on this device whichever mode you choose.
   mode), also while the pointer is over the video. Remembered between runs.
 - **In this video** in the player controls is a picker with **Chapters** and **Transcript** tabs
   for videos that have chapters: click one to jump there; the current chapter is highlighted and
-  kept in view. Chapter rows show the title above its time. Chapter titles and times can be
-  selected and copied with Ctrl+C.
+  kept in view. On wide windows it docks in a right-hand column beside the video while the
+  browsing column collapses (narrow windows overlay the right column). Chapter rows show the
+  title above its time. Chapter titles and times can be selected and copied with Ctrl+C.
 - **Description tab** under the player (Settings → Browsing turns it off): the video's
   description, fetched when you open the tab. Timestamps in it (`12:34`, `1:02:03`) jump the
   video there, `#tags` are searched for, `@handles` and YouTube links open in the app, and other

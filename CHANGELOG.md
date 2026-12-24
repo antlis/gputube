@@ -4,6 +4,10 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## Unreleased
+
+- **Docked pickers and layout animations**: **In this video** (Chapters / Transcript) and **Save to playlist** now open in their own right-hand column on wide windows instead of over the video; the video, title/actions, comments, recommendations and Up next stay visible in the left main column while the browsing column (History / Playlists / Settings tabs and list) collapses out of the way and returns when the picker closes. Narrow windows keep the overlay picker. Column collapse/expand, pane resize, picker open/close and Cinematic layout changes animate smoothly; Settings → Appearance adds **Animations** (on by default) and **Reduce motion** skips layout animations along with optional fades.
+
 ## 0.62.0 - 2026-12-24
 
 - **Comments closer to YouTube parity**: **Top** / **Newest** sort controls when YouTube offers them, the total count and **Load more comments** / **Load more replies** now follow InnerTube continuation tokens instead of refetching the whole list. Top-level comments and replies show circular author avatars (monogram fallback), **CREATOR** and verified markers, pinned labels, liked/disliked state, creator hearts and like counts; **View N replies** opens nested replies indented under their parent, with Stream Tube-style avatar thread branches and answers that start with an `@handle` nested under the reply they answer (up to three levels), **Hide replies** keeps loaded replies for reopening, long comments clamp with **Read more** / **Show less**, and failures offer per-page or per-thread **Retry**. Links, timestamps and @handles stay clickable/selectable in comments and replies.

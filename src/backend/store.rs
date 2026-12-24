@@ -577,8 +577,10 @@ pub struct Settings {
     /// Draw minimize / maximize / close, for desktops (or tiling WMs) without a title bar.
     pub window_buttons: bool,
     pub light_theme: bool,
-    /// Skip optional menu, panel and toast fades; playback controls stay immediate.
+    /// Skip optional menu, panel and toast fades and layout animations; playback controls stay immediate.
     pub reduce_motion: bool,
+    /// Animate column collapse/expand, pane shifts and the picker side panel.
+    pub animations: bool,
     /// Workspace tab strip placement around the main panes.
     pub tab_position: TabPosition,
     /// Vertical tab strip presentation (when `tab_position` is left or right).
@@ -708,6 +710,7 @@ impl Default for Settings {
             window_buttons: !cfg!(windows),
             light_theme: true,
             reduce_motion: false,
+            animations: true,
             tab_position: TabPosition::default(),
             vertical_tabs: VerticalTabStyle::default(),
             quick_jump_tabs: true,
@@ -873,6 +876,7 @@ mod tests {
         assert_eq!(loaded.rec_topics, settings.rec_topics);
         assert!(Settings::default().recommendations);
         assert!(!settings.reduce_motion && !Settings::default().reduce_motion);
+        assert!(settings.animations && Settings::default().animations);
     }
 
     #[test]
@@ -886,6 +890,7 @@ mod tests {
         assert_eq!(settings.compact_rows, Settings::default().compact_rows);
         assert_eq!(settings.continue_collapsed, Settings::default().continue_collapsed);
         assert_eq!(settings.reduce_motion, Settings::default().reduce_motion);
+        assert!(settings.animations);
         assert!(settings.quick_jump_tabs && settings.quick_jump_channels && settings.quick_jump_playlists);
         assert!(settings.quick_jump_videos && settings.quick_jump_panels && settings.quick_jump_settings);
         assert!(settings.quick_jump_actions && settings.quick_jump_commands && settings.quick_jump_links && settings.quick_jump_live);

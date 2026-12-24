@@ -30,6 +30,9 @@ Comfortable densities, and verifies the design foundations in real pixels:
 - workspace tabs: Ctrl-click opens a video in a new tab, the top strip appears with multiple tabs,
   Ctrl+Tab restores pages/videos, the all-tabs popover and mouse close/reopen work, and an
   auto-hiding left rail expands on hover;
+- side-picker layout: on a wide window Save to playlist docks beside the still-visible video,
+  hides the browsing column, and restores both after Escape; animations are enabled for this
+  case and the layout still settles correctly;
 - comments: Creator badges, verified/creator-heart markers and sort controls render, like/dislike
   reactions and top-level/reply posting write the expected InnerTube actions/params, Load more
   comments appends a page, View replies expands and hides nested replies, Load more replies
@@ -1864,6 +1867,85 @@ def run_comments_readonly_case(theme, root, out_dir):
     return case
 
 
+def run_side_picker_case(theme, root, out_dir):
+    """Wide pickers dock beside the video, hide the browsing column, and restore on close."""
+    palette = THEMES[theme]
+    screenshots = []
+    label = f"{theme}-side-picker"
+    case = dict(name=label, title=f"{theme.capitalize()} docked side picker and layout animations", status="passed",
+                duration_ms=0, screenshots=screenshots, video=None, video_preview=None)
+    session = Session(root, theme, out_dir, True, with_playlists=True, label=label, reduce_motion=False)
+    try:
+        with session:
+            try:
+                def shot(name):
+                    screenshots.append(session.save(f"{label}-{name}.png"))
+
+                def is_green(c):
+                    return c[1] > 100 and c[1] > c[0] * 1.8 and c[1] > c[2] * 1.8
+
+                def first_green_row():
+                    data = session.capture()
+                    for y in range(80, min(session.h - 40, 520)):
+                        count = sum(1 for x in range(8, min(130, int(session.w * 0.45)))
+                                    if is_green(session.png(data, x, y)))
+                        if count > 45:
+                            return y
+                    return None
+
+                def green_in(x0, x1, y0=60, y1=420):
+                    return count_matching(session.capture(), session.w, session.h, is_green, x0, y0, x1, y1)
+
+                def tab_accent(x1):
+                    return count_matching(session.capture(), session.w, session.h,
+                                          lambda c: near(c, palette["ACCENT"], 6), 0, 0, x1, 48)
+
+                time.sleep(0.8)
+                session.key("2")
+                row_y = wait(first_green_row, timeout=6) + 20
+                time.sleep(0.3)
+                session.click_client(190, row_y)
+                wait(lambda: green_in(min(500, session.w // 2), session.w) > 20000, timeout=8)
+                shot("start")
+
+                session.key("ctrl+k")
+                time.sleep(0.25)
+                for ch in "save to playlist":
+                    session.key("space" if ch == " " else ch)
+                time.sleep(0.3)
+                session.key("Return")
+                panel_w = max(300, min(400, int(session.w * 0.32)))
+                border_x = session.w - panel_w
+                time.sleep(0.5)
+                shot("open")
+                # The video stays mounted in the left/main column while the browsing list is gone.
+                assert green_in(20, border_x - 20) > 12000, \
+                    f"{label}: video square should stay visible beside the picker"
+                assert tab_accent(min(500, border_x - 20)) < 40, \
+                    f"{label}: browsing tabs should collapse while the picker is open"
+                borders = count_matching(session.capture(), session.w, session.h,
+                                         lambda c: near(c, palette["BORDER"], 5),
+                                         border_x - 4, 80, border_x + 5, session.h - 30)
+                assert borders > 300, f"{label}: docked picker border missing ({borders} px)"
+                assert green_in(border_x + 10, session.w) < 1500, \
+                    f"{label}: picker should not cover the video"
+
+                session.key("Escape")
+                time.sleep(0.5)
+                shot("closed")
+                left_w = int(session.w * 0.45)
+                assert tab_accent(left_w) > 80, f"{label}: browsing tabs should return after close"
+                assert green_in(left_w + 20, session.w) > 12000, \
+                    f"{label}: video should remain visible after closing the picker"
+            except Exception:
+                screenshots.append(session.save(f"{label}-failed.png"))
+                raise
+    except Exception as e:
+        case["status"] = "failed"
+        case["error"] = f"{type(e).__name__}: {e}"
+    return case
+
+
 def run_vertical_tabs_case(theme, root, out_dir):
     """Vertical auto-hiding rail expands on hover; Ctrl+T keeps tabs in the left sidebar."""
     palette = THEMES[theme]
@@ -1949,6 +2031,7 @@ def main():
             for name, runner in (("adaptive", run_adaptive_case), ("cinematic", run_cinematic_case),
                                  ("settings", run_settings_case), ("quick-jump", run_quick_jump_case),
                                  ("tabs", run_tabs_case), ("vertical-tabs", run_vertical_tabs_case),
+                                 ("side-picker", run_side_picker_case),
                                  ("comments", run_comments_case),
                                  ("comments-readonly", run_comments_readonly_case)):
                 started = time.monotonic()

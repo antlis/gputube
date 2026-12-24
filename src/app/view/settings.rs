@@ -1625,7 +1625,7 @@ mod tests {
             ("Hide videos with words", Advanced), ("Chapters", Browsing), ("Description", Browsing),
             ("Transcript", Browsing), ("Comments", Browsing), ("Watch later tab", Browsing),
             ("Downloads tab", Downloads), ("Compact video rows", Appearance),
-            ("Light theme", Appearance), ("Reduce motion", Appearance), ("Vim mode", Shortcuts),
+            ("Light theme", Appearance), ("Animations", Appearance), ("Reduce motion", Appearance), ("Vim mode", Shortcuts),
         ];
         #[cfg(not(windows))]
         show.push(("Window buttons", Appearance));
