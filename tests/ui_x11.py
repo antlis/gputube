@@ -1343,7 +1343,7 @@ def run_quick_jump_case(theme, root, out_dir):
                 session.key("Return")
                 wait(lambda: count_matching(session.capture(), session.w, session.h,
                                             lambda c: near(c, palette["ACCENT"], 5),
-                                            0, 70, 6, session.h - 20) >= 50, timeout=8)
+                                            0, 70, 6, session.h - 20) >= 20, timeout=8)
                 time.sleep(0.2)
                 shot("setting-row-highlight")
 

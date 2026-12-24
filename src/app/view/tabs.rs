@@ -458,6 +458,7 @@ impl GpuTube {
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if this.settings.vertical_tabs == store::VerticalTabStyle::Hover && this.tabs_hovered != *hovered {
                     this.tabs_hovered = *hovered;
+                    this.sync_embed();
                     cx.notify();
                 }
             }))

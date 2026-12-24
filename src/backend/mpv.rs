@@ -364,7 +364,11 @@ impl Mpv {
     }
 
     pub fn pause(&self) {
-        let _ = self.command(json!(["set_property", "pause", true]));
+        self.set_paused(true);
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        let _ = self.command(json!(["set_property", "pause", paused]));
     }
 
     pub fn toggle_mute(&self) {

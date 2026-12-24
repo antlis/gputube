@@ -441,7 +441,7 @@ impl GpuTube {
         let context_rows = 2;
         let flag = |on: bool| if on { 1. } else { 0. };
         let share_rows = flag(self.settings.share_button) + flag(self.settings.share_time_button);
-        let action_rows = 2.
+        let action_rows = 3.
             + flag(self.settings.browser_button)
             + flag(show_download)
             + flag(downloaded)
@@ -695,6 +695,18 @@ impl GpuTube {
                 }
                 body = body
                 .children(cast_rows)
+                .child(
+                    row("video-menu-new-tab", Some("add"), "Open in new tab".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, window, cx| {
+                        this.close_video_menu(cx);
+                        this.open_video_in_new_tab(v_new_tab.clone(), v_new_tab_queue.clone(), window, cx);
+                    }),
+                )
+                .child(
+                    row("video-menu-separate", Some("pip"), "Play in separate window".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
+                        this.close_video_menu(cx);
+                        this.play_separate(&v_separate, cx);
+                    }),
+                )
                 .when(self.settings.browser_button, |d| {
                     let v_browser = video.clone();
                     d.child(
@@ -755,18 +767,6 @@ impl GpuTube {
                         }),
                     )
                 })
-                .child(
-                    row("video-menu-new-tab", Some("add"), "Open in new tab".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, window, cx| {
-                        this.close_video_menu(cx);
-                        this.open_video_in_new_tab(v_new_tab.clone(), v_new_tab_queue.clone(), window, cx);
-                    }),
-                )
-                .child(
-                    row("video-menu-separate", Some("pip"), "Play in separate window".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
-                        this.close_video_menu(cx);
-                        this.play_separate(&v_separate, cx);
-                    }),
-                )
                 .child(
                     row("video-menu-queue", Some("queue"), if queued { "Remove from Up next" } else { "Add to Up next" }.into())
                         .on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {

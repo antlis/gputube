@@ -955,6 +955,17 @@ impl GpuTube {
         }
     }
 
+    /// Put the local player in the requested pause state without toggling blindly.
+    pub(crate) fn set_playback_paused(&mut self, paused: bool) {
+        self.player.set_paused(paused);
+        if let Some(st) = self.state.as_mut() {
+            st.paused = paused;
+        }
+        if let Some(session) = self.player.native.as_mut() {
+            session.paused = paused;
+        }
+    }
+
     /// Seek by `secs`: the receiver while casting, else the local player.
     pub(crate) fn seek_by(&mut self, secs: f64, cx: &mut Context<Self>) {
         match self.casting.as_ref().and_then(|c| c.status.as_ref()) {

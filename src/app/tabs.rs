@@ -1,5 +1,9 @@
 use super::*;
 
+/// Keep workspace memory bounded when users keep opening tabs or closing many at once.
+const MAX_OPEN_TABS: usize = 16;
+const MAX_CLOSED_TABS: usize = 8;
+
 /// A snapshot of the active tab's browsing state (and the video it shows). The embedded
 /// player is shared: the video snapshot is reloaded in place when a different tab is selected.
 #[derive(Clone)]
@@ -27,16 +31,17 @@ pub(crate) struct TabState {
     pub(crate) vim_cursor: usize,
     pub(crate) vim_list: String,
     pub(crate) vim_positions: HashMap<String, usize>,
-    pub(crate) vim_top: usize,
+    pub(crate) vim_scroll_offset: f32,
     pub(crate) history_top: (usize, f32),
-    pub(crate) continue_top: usize,
+    pub(crate) continue_scroll_offset: f32,
     pub(crate) settings_section: SettingsSection,
     pub(crate) settings_filter: String,
     pub(crate) settings_highlight: Option<String>,
     pub(crate) settings_jump: Option<String>,
-    pub(crate) settings_top: usize,
+    pub(crate) settings_scroll_offset: f32,
     pub(crate) kb_focus: Option<GBounds<GPixels>>,
-    /// Whether this tab's video was paused when it was left.
+    /// Video playback position and paused state when this tab was left.
+    pub(crate) position: f64,
     pub(crate) paused: bool,
 }
 
@@ -50,9 +55,11 @@ pub(crate) struct ClosedTab {
     pub(crate) index: usize,
 }
 
+/// A snapshot cannot keep the original in-flight fetch alive: leaving a Loading slot as Ready
+/// would freeze partial items (or a stale refresh) forever. Mark it Idle so restoring the tab
+/// starts the load again.
 fn settled<T: Clone>(load: &Load<T>) -> Load<T> {
     match load {
-        Load::Loading(items) if !items.is_empty() => Load::Ready(items.clone()),
         Load::Loading(_) => Load::Idle,
         other => other.clone(),
     }
@@ -68,12 +75,20 @@ fn snapshot_browser(browser: &Browser) -> Browser {
 }
 
 impl GpuTube {
-    /// Capture the active fields as a tab snapshot. `paused` is derived from the live player.
+    /// Capture the active fields as a tab snapshot. Playback position and pause state come from
+    /// the live player when it is showing this tab's video.
     pub(crate) fn capture_tab_state(&self) -> TabState {
-        let row_h = video_row_h(self.settings.compact_rows);
-        let vim_top = scroll_window(&self.vim_scroll, row_h, 600.).0;
         let history_top = self.history_list.logical_scroll_top();
-        let continue_top = scroll_window(&self.continue_scroll, row_h, self.settings.continue_height).0;
+        let (position, paused) = match &self.current {
+            Some(video) => match self.state.as_ref().filter(|s| s.path == self.media_path(video)) {
+                Some(s) => {
+                    let finished = s.ended || (s.duration > 0. && s.position > s.duration - 15.);
+                    ((if finished { 0. } else { s.position.max(0.) }), s.paused)
+                }
+                None => (self.history.position(&video.id), false),
+            },
+            None => (0., false),
+        };
         TabState {
             tab: self.tab,
             searching: self.searching,
@@ -98,48 +113,57 @@ impl GpuTube {
             vim_cursor: self.vim_cursor,
             vim_list: self.vim_list.clone(),
             vim_positions: self.vim_positions.clone(),
-            vim_top,
+            vim_scroll_offset: uniform_scroll_offset(&self.vim_scroll),
             history_top: (history_top.item_ix, f32::from(history_top.offset_in_item)),
-            continue_top,
+            continue_scroll_offset: uniform_scroll_offset(&self.continue_scroll),
             settings_section: self.settings_section,
             settings_filter: self.settings_filter.clone(),
             settings_highlight: self.settings_highlight.clone(),
             settings_jump: self.settings_jump.clone(),
-            settings_top: self.settings_scroll.top_item(),
+            settings_scroll_offset: (-f32::from(self.settings_scroll.offset().y)).max(0.),
             kb_focus: self.kb_focus,
-            paused: self.current.is_some() && self.state.as_ref().is_some_and(|s| s.paused),
+            position,
+            paused,
         }
     }
 
-    fn apply_tab_state(&mut self, state: &TabState) {
-        self.tab = state.tab;
-        self.searching = state.searching;
-        self.prev_tab = state.prev_tab;
-        self.query = state.query.clone();
-        self.search_filter = state.search_filter;
-        self.search = state.search.clone();
-        self.list_filter = state.list_filter.clone();
-        self.subs = state.subs.clone();
-        self.playlists = state.playlists.clone();
-        self.active_group = state.active_group.clone();
-        self.playlist_owner = state.playlist_owner;
-        self.subs_live = state.subs_live;
-        self.history_view = state.history_view;
-        self.lower = state.lower;
-        self.cycle_lower = state.cycle_lower;
-        self.current = state.current.clone();
-        self.queue = state.queue.clone();
-        self.queue_leads_next = state.queue_leads_next;
-        self.nav = state.nav.clone();
-        self.nav_pos = state.nav_pos;
-        self.vim_cursor = state.vim_cursor;
-        self.vim_list = state.vim_list.clone();
-        self.vim_positions = state.vim_positions.clone();
-        self.settings_section = state.settings_section;
-        self.settings_filter = state.settings_filter.clone();
-        self.settings_highlight = state.settings_highlight.clone();
-        self.settings_jump = state.settings_jump.clone();
-        self.kb_focus = state.kb_focus;
+    fn apply_tab_state(&mut self, state: TabState) {
+        let TabState {
+            tab, searching, prev_tab, query, search_filter, search, list_filter, subs, playlists,
+            active_group, playlist_owner, subs_live, history_view, lower, cycle_lower, current,
+            queue, queue_leads_next, nav, nav_pos, vim_cursor, vim_list, vim_positions,
+            vim_scroll_offset, history_top, continue_scroll_offset, settings_section,
+            settings_filter, settings_highlight, settings_jump, settings_scroll_offset, kb_focus,
+            position: _, paused: _,
+        } = state;
+        self.tab = tab;
+        self.searching = searching;
+        self.prev_tab = prev_tab;
+        self.query = query;
+        self.search_filter = search_filter;
+        self.search = search;
+        self.list_filter = list_filter;
+        self.subs = subs;
+        self.playlists = playlists;
+        self.active_group = active_group;
+        self.playlist_owner = playlist_owner;
+        self.subs_live = subs_live;
+        self.history_view = history_view;
+        self.lower = lower;
+        self.cycle_lower = cycle_lower;
+        self.current = current;
+        self.queue = queue;
+        self.queue_leads_next = queue_leads_next;
+        self.nav = nav;
+        self.nav_pos = nav_pos;
+        self.vim_cursor = vim_cursor;
+        self.vim_list = vim_list;
+        self.vim_positions = vim_positions;
+        self.settings_section = settings_section;
+        self.settings_filter = settings_filter;
+        self.settings_highlight = settings_highlight;
+        self.settings_jump = settings_jump;
+        self.kb_focus = kb_focus;
         self.kb_hold = false;
         self.search_filters_open = false;
         self.tab_overflow = false;
@@ -147,13 +171,13 @@ impl GpuTube {
         self.vim_g = false;
         self.vim_y = false;
         self.vim_w = false;
-        self.vim_scroll.scroll_to_item(state.vim_top, ScrollStrategy::Top);
+        set_uniform_scroll_offset(&self.vim_scroll, vim_scroll_offset);
         self.history_list.scroll_to(gpui::ListOffset {
-            item_ix: state.history_top.0,
-            offset_in_item: px(state.history_top.1),
+            item_ix: history_top.0,
+            offset_in_item: px(history_top.1),
         });
-        self.continue_scroll.scroll_to_item(state.continue_top, ScrollStrategy::Top);
-        self.settings_scroll.scroll_to_item(state.settings_top);
+        set_uniform_scroll_offset(&self.continue_scroll, continue_scroll_offset);
+        self.settings_scroll.set_offset(gpui::point(px(0.), px(-settings_scroll_offset.max(0.))));
     }
 
     /// Called once after construction so the active fields become the initial tab.
@@ -208,15 +232,16 @@ impl GpuTube {
             vim_cursor: 0,
             vim_list: String::new(),
             vim_positions: HashMap::new(),
-            vim_top: 0,
+            vim_scroll_offset: 0.,
             history_top: (0, 0.),
-            continue_top: 0,
+            continue_scroll_offset: 0.,
             settings_section: SettingsSection::General,
             settings_filter: String::new(),
             settings_highlight: None,
             settings_jump: None,
-            settings_top: 0,
+            settings_scroll_offset: 0.,
             kb_focus: None,
+            position: 0.,
             paused: false,
         }
     }
@@ -301,7 +326,6 @@ impl GpuTube {
             Tab::History => {
                 !matches!(self.yt_history, Load::Loading(_)) && self.yt_history_asked.is_none_or(|t| t.elapsed() > Duration::from_secs(60))
             }
-            _ => matches!(self.browser_ref(self.tab).groups, Load::Idle | Load::Failed(_)),
         }
     }
 
@@ -323,11 +347,39 @@ impl GpuTube {
     }
 
     /// Bring the shared embedded player in line with a restored tab. Switching to the same
-    /// video leaves playback alone; a different video starts at its saved position.
-    fn restore_tab_player(&mut self, old_id: Option<String>, old_channel: Option<String>, paused: bool, cx: &mut Context<Self>) {
+    /// video syncs pause/position without reloading; a different video starts at its saved
+    /// position instead of the app-wide history position.
+    fn restore_tab_player(
+        &mut self,
+        old_id: Option<String>,
+        old_channel: Option<String>,
+        paused: bool,
+        position: f64,
+        cx: &mut Context<Self>,
+    ) {
         let new_id = self.current.as_ref().map(|v| v.id.clone());
         if old_id.is_some() && old_id == new_id {
+            if let Some(video) = self.current.clone() {
+                let current = self
+                    .state
+                    .as_ref()
+                    .filter(|s| s.path == self.media_path(&video))
+                    .map(|s| (s.position, s.paused));
+                match current {
+                    Some((current_pos, current_paused)) => {
+                        if current_paused != paused {
+                            self.set_playback_paused(paused);
+                        }
+                        if !video.live && (position - current_pos).abs() > 0.5 {
+                            self.seek_to(position, cx);
+                        }
+                    }
+                    // Still loading: apply the pause flag now; the load keeps going in place.
+                    None => self.set_playback_paused(paused),
+                }
+            }
             self.sync_embed();
+            cx.notify();
             return;
         }
         self.playback_error = None;
@@ -342,6 +394,9 @@ impl GpuTube {
         self.link_start = None;
         match self.current.clone() {
             Some(video) => {
+                if !video.live {
+                    self.link_start = Some(position.max(0.));
+                }
                 self.start(video.clone(), paused);
                 if !self.cfg.has_auth()
                     && video.channel_url != old_channel
@@ -370,12 +425,13 @@ impl GpuTube {
         self.save_active_tab_state();
         let old_id = self.current.as_ref().map(|v| v.id.clone());
         let old_channel = self.current.as_ref().and_then(|v| v.channel_url.clone());
+        let placeholder = self.new_tab_state();
+        let state = std::mem::replace(&mut self.tabs[index].state, placeholder);
+        let (paused, position) = (state.paused, state.position);
         self.active_tab = index;
-        let state = self.tabs[index].state.clone();
-        let paused = state.paused;
         self.close_tab_switch_overlays();
-        self.apply_tab_state(&state);
-        self.restore_tab_player(old_id, old_channel, paused, cx);
+        self.apply_tab_state(state);
+        self.restore_tab_player(old_id, old_channel, paused, position, cx);
         self.finish_tab_activation(window, cx);
     }
 
@@ -400,16 +456,22 @@ impl GpuTube {
             cx.notify();
             return;
         }
+        if self.tabs.len() >= MAX_OPEN_TABS {
+            self.notice = Some(format!("Tab limit reached ({MAX_OPEN_TABS})"));
+            cx.notify();
+            return;
+        }
         self.save_active_tab_state();
         let old_id = self.current.as_ref().map(|v| v.id.clone());
         let old_channel = self.current.as_ref().and_then(|v| v.channel_url.clone());
         let state = self.new_tab_state();
-        let at = self.push_new_tab(state.clone(), Some(self.active_tab + 1));
+        let placeholder = self.new_tab_state();
+        let at = self.push_new_tab(placeholder, Some(self.active_tab + 1));
         self.active_tab = at;
         self.current = None;
         self.close_tab_switch_overlays();
-        self.apply_tab_state(&state);
-        self.restore_tab_player(old_id, old_channel, false, cx);
+        self.apply_tab_state(state);
+        self.restore_tab_player(old_id, old_channel, false, 0., cx);
         self.finish_tab_activation(window, cx);
     }
 
@@ -427,6 +489,11 @@ impl GpuTube {
             cx.notify();
             return;
         }
+        if self.tabs.len() >= MAX_OPEN_TABS {
+            self.notice = Some(format!("Tab limit reached ({MAX_OPEN_TABS})"));
+            cx.notify();
+            return;
+        }
         self.save_active_tab_state();
         let mut state = self.tabs[self.active_tab].state.clone();
         state.current = None;
@@ -434,11 +501,13 @@ impl GpuTube {
         state.queue_leads_next = false;
         state.nav.clear();
         state.nav_pos = None;
+        state.position = 0.;
         state.paused = false;
-        let at = self.push_new_tab(state.clone(), Some(self.active_tab + 1));
+        let placeholder = self.new_tab_state();
+        let at = self.push_new_tab(placeholder, Some(self.active_tab + 1));
         self.active_tab = at;
         self.close_tab_switch_overlays();
-        self.apply_tab_state(&state);
+        self.apply_tab_state(state);
         // `play` records history, updates the shared Up next and starts the shared player.
         self.playback_error = None;
         self.stall = None;
@@ -469,15 +538,16 @@ impl GpuTube {
                 self.push_closed_tab(tab.state, 0);
             }
             let state = self.new_tab_state();
-            self.tabs.push(WorkspaceTab { id: self.next_tab_id, state: state.clone() });
+            let placeholder = self.new_tab_state();
+            self.tabs.push(WorkspaceTab { id: self.next_tab_id, state: placeholder });
             self.next_tab_id += 1;
             self.active_tab = 0;
             let old_id = self.current.as_ref().map(|v| v.id.clone());
             let old_channel = self.current.as_ref().and_then(|v| v.channel_url.clone());
             self.close_tab_switch_overlays();
             self.current = None;
-            self.apply_tab_state(&state);
-            self.restore_tab_player(old_id, old_channel, false, cx);
+            self.apply_tab_state(state);
+            self.restore_tab_player(old_id, old_channel, false, 0., cx);
             self.finish_tab_activation(window, cx);
             return;
         }
@@ -488,11 +558,12 @@ impl GpuTube {
             let removed = self.tabs.remove(index);
             self.push_closed_tab(removed.state, index);
             self.active_tab = index.min(self.tabs.len() - 1);
-            let state = self.tabs[self.active_tab].state.clone();
-            let paused = state.paused;
+            let placeholder = self.new_tab_state();
+            let state = std::mem::replace(&mut self.tabs[self.active_tab].state, placeholder);
+            let (paused, position) = (state.paused, state.position);
             self.close_tab_switch_overlays();
-            self.apply_tab_state(&state);
-            self.restore_tab_player(old_id, old_channel, paused, cx);
+            self.apply_tab_state(state);
+            self.restore_tab_player(old_id, old_channel, paused, position, cx);
             self.finish_tab_activation(window, cx);
         } else {
             let removed = self.tabs.remove(index);
@@ -500,6 +571,7 @@ impl GpuTube {
             if index < self.active_tab {
                 self.active_tab -= 1;
             }
+            self.sync_embed();
             cx.notify();
         }
     }
@@ -510,7 +582,7 @@ impl GpuTube {
 
     fn push_closed_tab(&mut self, state: TabState, index: usize) {
         self.closed_tabs.push(ClosedTab { state, index });
-        if self.closed_tabs.len() > 12 {
+        if self.closed_tabs.len() > MAX_CLOSED_TABS {
             self.closed_tabs.remove(0);
         }
     }
@@ -527,15 +599,23 @@ impl GpuTube {
             cx.notify();
             return;
         }
+        if self.tabs.len() >= MAX_OPEN_TABS {
+            self.closed_tabs.push(closed);
+            self.notice = Some(format!("Tab limit reached ({MAX_OPEN_TABS})"));
+            cx.notify();
+            return;
+        }
         self.save_active_tab_state();
         let old_id = self.current.as_ref().map(|v| v.id.clone());
         let old_channel = self.current.as_ref().and_then(|v| v.channel_url.clone());
-        let paused = closed.state.paused;
-        let at = self.push_new_tab(closed.state.clone(), Some(closed.index));
+        let ClosedTab { state, index } = closed;
+        let (paused, position) = (state.paused, state.position);
+        let placeholder = self.new_tab_state();
+        let at = self.push_new_tab(placeholder, Some(index));
         self.active_tab = at;
         self.close_tab_switch_overlays();
-        self.apply_tab_state(&closed.state);
-        self.restore_tab_player(old_id, old_channel, paused, cx);
+        self.apply_tab_state(state);
+        self.restore_tab_player(old_id, old_channel, paused, position, cx);
         self.finish_tab_activation(window, cx);
     }
 
@@ -608,5 +688,13 @@ mod tests {
         assert_eq!(GpuTube::workspace_tab_initial("  Rust 101"), "R");
         assert_eq!(GpuTube::workspace_tab_initial("— video"), "V");
         assert_eq!(GpuTube::workspace_tab_initial(""), "•");
+    }
+
+    #[test]
+    fn loading_snapshot_reloads_instead_of_freezing_partial_items() {
+        let partial: Load<u8> = Load::Loading(vec![1, 2]);
+        assert!(matches!(settled(&partial), Load::Idle));
+        let ready: Load<u8> = Load::Ready(vec![1, 2]);
+        assert!(matches!(settled(&ready), Load::Ready(items) if items == vec![1, 2]));
     }
 }

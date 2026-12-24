@@ -489,6 +489,22 @@ impl GpuTube {
             && self.queue_prompt.is_none()
             && !self.quit_prompt
             && !self.welcome_visible()
+            && self.hints.is_none()
+            && self.video_menu.is_none()
+            && self.channel_menu.is_none()
+            && self.playlist_menu.is_none()
+            && !self.tab_overflow
+            && !self.search_filters_open
+            && self.confirm_unsub.is_none()
+            && self.confirm_delete_playlist.is_none()
+            && self.confirm_delete_group.is_none()
+            && !self.confirm_clear_watched
+            && !self.editing_groups
+            && self.new_group.is_none()
+            && self.playlist_edit.is_none()
+            && !(self.device_login.starting || self.device_login.code.is_some())
+            && !matches!(self.connect, Connect::Running(_))
+            && !matches!(self.data_import, DataImportState::Preview { .. })
             && (k.modifiers.control || k.modifiers.platform)
             && !k.modifiers.alt
         {

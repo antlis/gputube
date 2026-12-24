@@ -144,8 +144,9 @@ stay saved on this device whichever mode you choose.
 - **Add a whole playlist to Up next** with one button in the playlist header.
 - **Right-click any video or use its ⋯ More button** (Recommended, History, a channel's videos,
   New uploads, up next, Watch later, search results): **Cast** targets (when configured), **Open
-  in browser**, **Download** (or **Delete downloaded file** once saved), **Copy link** and **Copy
-  link at current time** together, **Play in separate window**, **Add to Up next** (or remove it),
+  in new tab** and **Play in separate window**, **Open in browser**, **Download** (or **Delete
+  downloaded file** once saved), **Copy link** and **Copy link at current time** together, **Add
+  to Up next** (or remove it),
   **Save to Watch later**, and below a divider your own playlists in a scrolling list (the ones
   YouTube's Save menu offers), ticked where the video already is; a filter field narrows the
   playlists, and clicking one adds the video or a ticked one removes it. History rows also offer
@@ -156,8 +157,9 @@ stay saved on this device whichever mode you choose.
 - **Player menus**: the hover-bar gear (also in fullscreen) opens the settings panel anchored to
   the video's bottom-right: quality, playback speed, audio track (when there are several), Audio
   only, loop and sleep timer. Right-clicking the playing video opens the same video context menu
-  at the pointer with Loop and **Stats** first, then Cast, Open in browser, Download, Copy link,
-  Copy link at current time, Play in separate window, Up next, history and Watch later actions. On
+  at the pointer with Loop and **Stats** first, then Cast, Open in new tab, Play in separate
+  window, Open in browser, Download, Copy link, Copy link at current time, Up next, history and
+  Watch later actions. On
   X11 the menus open over the still-playing video; they stay open until an outside click or Escape
   (which closes the menu first, then leaves fullscreen on mpv). Right-clicking the player
   surface also opens the menu before playback starts (thumbnail, loading or idle), so Copy link
