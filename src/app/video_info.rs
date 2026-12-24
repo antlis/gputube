@@ -77,6 +77,7 @@ impl GpuTube {
         self.comments_replies_open.clear();
         self.comments_replies_loading.clear();
         self.comments_replies_error.clear();
+        self.comments_reply_trees.clear();
         self.comments_reacting.clear();
         self.comments_create_params = None;
         self.comments_draft.clear();
@@ -105,6 +106,7 @@ impl GpuTube {
         self.comments_replies_open.clear();
         self.comments_replies_loading.clear();
         self.comments_replies_error.clear();
+        self.comments_reply_trees.clear();
         self.comments_reacting.clear();
         self.comments_reply = None;
         self.comments_sending = false;
@@ -142,6 +144,7 @@ impl GpuTube {
                     }
                     Err(e) => this.comments = Load::Failed(e),
                 }
+                this.prefetch_comment_avatars(cx);
                 cx.notify();
             }).ok();
         }).detach();
@@ -180,6 +183,7 @@ impl GpuTube {
                     }
                     Err(e) => this.comments_more_error = Some(e),
                 }
+                this.prefetch_comment_avatars(cx);
                 cx.notify();
             }).ok();
         }).detach();
@@ -244,19 +248,23 @@ impl GpuTube {
     }
 
     /// Open the inline reply box for a comment; clicking Reply on the same comment keeps the draft.
-    pub(crate) fn compose_comment_reply(&mut self, id: &str, author: &str, params: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn compose_comment_reply(&mut self, id: &str, author: &str, params: &str, reply_uses_create_comment: bool, window: &mut Window, cx: &mut Context<Self>) {
         if params.trim().is_empty() {
             return;
         }
-        if self.comments_reply.as_ref().is_some_and(|draft| draft.parent == id) {
-            window.focus(&self.comments_reply_focus);
-            cx.notify();
-            return;
+        if let Some(draft) = self.comments_reply.as_ref() {
+            if draft.parent == id {
+                window.focus(&self.comments_reply_focus);
+                cx.notify();
+            }
+            // An in-flight reply owns the draft until it completes; don't replace its target.
+            if draft.sending { return; }
         }
         self.comments_reply = Some(CommentReplyDraft {
             parent: id.to_string(),
             author: author.to_string(),
             params: params.to_string(),
+            reply_uses_create_comment,
             text: String::new(),
             sending: false,
         });
@@ -267,8 +275,14 @@ impl GpuTube {
 
     pub(crate) fn cancel_comment_composer(&mut self, reply: bool, window: &mut Window, cx: &mut Context<Self>) {
         if reply {
+            if self.comments_reply.as_ref().is_some_and(|draft| draft.sending) {
+                return;
+            }
             self.comments_reply = None;
         } else {
+            if self.comments_sending {
+                return;
+            }
             self.comments_draft.clear();
         }
         self.caret = Caret::default();
@@ -279,7 +293,7 @@ impl GpuTube {
     /// Submit the top-level comment box or the reply currently open.
     pub(crate) fn submit_comment(&mut self, reply: bool, cx: &mut Context<Self>) {
         let Some(video_id) = self.current.as_ref().map(|v| v.id.clone()) else { return };
-        let (params, text, parent) = if reply {
+        let (params, text, parent, reply_uses_create_comment) = if reply {
             let Some(draft) = self.comments_reply.as_mut() else { return };
             if draft.sending {
                 return;
@@ -291,7 +305,7 @@ impl GpuTube {
                 return;
             }
             draft.sending = true;
-            (draft.params.clone(), text, Some(draft.parent.clone()))
+            (draft.params.clone(), text, Some(draft.parent.clone()), draft.reply_uses_create_comment)
         } else {
             if self.comments_sending {
                 return;
@@ -304,22 +318,24 @@ impl GpuTube {
                 return;
             }
             self.comments_sending = true;
-            (params, text, None)
+            (params, text, None, false)
         };
         let request = self.comments_request;
         let cfg = self.cfg.clone();
         let is_reply = parent.is_some();
+        let reply_parent = parent.clone().unwrap_or_default();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = blocking::unblock(move || yt::create_comment(&cfg, &params, is_reply, &text)).await;
+            let result = blocking::unblock(move || yt::create_comment(&cfg, &params, is_reply, reply_uses_create_comment, &text)).await;
             this.update(cx, |this, cx| {
                 if this.comments_for.as_deref() != Some(video_id.as_str()) || this.comments_request != request {
                     return;
                 }
                 if reply {
-                    if let Some(draft) = this.comments_reply.as_mut() {
-                        draft.sending = false;
-                    }
+                    let Some(draft) = this.comments_reply.as_mut().filter(|draft| draft.parent == reply_parent) else {
+                        return;
+                    };
+                    draft.sending = false;
                 } else {
                     this.comments_sending = false;
                 }
@@ -365,7 +381,7 @@ impl GpuTube {
         } else {
             comment.actions.likes_if_unliked.or_else(|| comment.likes.map(|n| n.saturating_sub(comment.liked as u64)))
         };
-        let before = comment;
+        let (liked_before, disliked_before, likes_before) = (comment.liked, comment.disliked, comment.likes);
         if let Some(items) = self.comments.items_mut() {
             if let Some(comment) = find_comment_mut(items, id) {
                 comment.liked = new_liked;
@@ -390,7 +406,9 @@ impl GpuTube {
                 if let Err(e) = result {
                     if let Some(items) = this.comments.items_mut() {
                         if let Some(comment) = find_comment_mut(items, &id) {
-                            *comment = before;
+                            comment.liked = liked_before;
+                            comment.disliked = disliked_before;
+                            comment.likes = likes_before;
                         }
                     }
                     this.notice = Some(e);
@@ -456,6 +474,7 @@ impl GpuTube {
                         this.comments_replies_error.insert(id, e);
                     }
                 }
+                this.prefetch_comment_avatars(cx);
                 cx.notify();
             }).ok();
         }).detach();

@@ -227,6 +227,9 @@ pub struct CommentActions {
     pub undislike: Vec<String>,
     /// `createReplyParams` / `createCommentParams` for a reply to this comment.
     pub reply: Option<String>,
+    /// True when `reply` came from `createCommentParams` (the top-level create endpoint).
+    #[serde(default)]
+    pub reply_uses_create_comment: bool,
     /// Like counts YouTube sent for the liked and not-liked toolbar states.
     pub likes_if_liked: Option<u64>,
     pub likes_if_unliked: Option<u64>,
@@ -423,10 +426,15 @@ pub fn comments(cfg: &Config, video_id: &str, continuation: Option<&str>, limit:
     if let Some(page) = debug_comment_page(continuation) {
         return page;
     }
+    let mut empty_page = None;
     match any_account(cfg, |a| a.comments(video_id, continuation)) {
-        Ok(page) => {
+        Ok(page) if continuation.is_some() || !page.comments.is_empty() => {
             yt_timing_comments(&format!("innertube comments ({})", page.comments.len()), start);
             return Ok(page);
+        }
+        Ok(page) => {
+            yt_timing_comments("innertube comments empty, trying yt-dlp", start);
+            empty_page = Some(page);
         }
         Err(e) if continuation.is_none() => yt_timing_comments(&format!("innertube comments failed ({e})"), start),
         Err(e) => return Err(e),
@@ -482,6 +490,11 @@ pub fn comments(cfg: &Config, video_id: &str, continuation: Option<&str>, limit:
         ..Default::default()
     }).collect::<Vec<_>>();
     yt_timing_comments(&format!("yt-dlp comments ({})", comments.len()), start);
+    if comments.is_empty() {
+        if let Some(page) = empty_page {
+            return Ok(page);
+        }
+    }
     Ok(CommentPage { comments, ..Default::default() })
 }
 
@@ -499,19 +512,20 @@ pub fn comment_replies(cfg: &Config, continuation: &str) -> Result<CommentReplie
 
 /// Post a top-level comment (`reply == false`) or a reply. Comment writes use the
 /// WEB InnerTube session, which needs browser/cookies-file auth (not TV OAuth).
-pub fn create_comment(cfg: &Config, params: &str, reply: bool, text: &str) -> Result<(), String> {
+pub fn create_comment(cfg: &Config, params: &str, reply: bool, reply_uses_create_comment: bool, text: &str) -> Result<(), String> {
     let text = text.trim();
     if text.is_empty() {
         return Err("Enter a comment first".into());
     }
-    if let Some(result) = debug_comment_write(if reply { "create_comment_reply" } else { "create_comment" }, params, text, &[]) {
+    let reply_via_reply_endpoint = reply && !reply_uses_create_comment;
+    if let Some(result) = debug_comment_write(if reply_via_reply_endpoint { "create_comment_reply" } else { "create_comment" }, params, text, &[]) {
         return result;
     }
     if !cfg.has_cookie_auth() {
         return Err("Sign in with browser cookies to post comments on YouTube".into());
     }
     crate::backend::account::with_shared(cfg, |a| {
-        if reply { a.post_comment_reply(params, text) } else { a.post_comment(params, text) }
+        if reply_via_reply_endpoint { a.post_comment_reply(params, text) } else { a.post_comment(params, text) }
     })
 }
 

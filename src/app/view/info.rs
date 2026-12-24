@@ -493,10 +493,11 @@ impl GpuTube {
         if let Some(params) = c.actions.reply.clone().filter(|_| can_write) {
             let id = c.id.clone();
             let author = c.author.clone();
+            let reply_uses_create_comment = c.actions.reply_uses_create_comment;
             details = details.child(
                 self.chip((SharedString::from(format!("{key}-reply")), 0usize), "Reply", false)
                     .on_click_hinted(&self.hint_reg(), cx, move |this, _, window, cx| {
-                        this.compose_comment_reply(&id, &author, &params, window, cx)
+                        this.compose_comment_reply(&id, &author, &params, reply_uses_create_comment, window, cx)
                     }),
             );
         }
@@ -544,17 +545,55 @@ impl GpuTube {
         div().flex().items_start().gap_2().child(avatar).child(content).into_any_element()
     }
 
+    /// Prefetch author avatars once for newly loaded comments and replies, not every render.
+    pub(crate) fn prefetch_comment_avatars(&mut self, cx: &mut Context<Self>) {
+        let jobs: Vec<(String, String)> = self.comments.items().iter()
+            .flat_map(|c| std::iter::once(c).chain(c.replies.iter()))
+            .filter_map(|c| {
+                let url = c.author_avatar.clone()?;
+                let key = Self::comment_avatar_key(c);
+                (!self.thumbs_requested.contains(&key)
+                    && !self.thumbs_ready.contains(&key)
+                    && !self.thumbs_failed.contains(&key))
+                    .then_some((key, url))
+            })
+            .collect();
+        for (key, url) in jobs {
+            let _ = self.thumb(&key, Some(url), cx);
+        }
+    }
+
+    /// Refresh the cached layout of each open reply thread whose loaded replies changed.
+    fn sync_reply_trees(&mut self) {
+        let open: Vec<(String, usize)> = self.comments.items().iter()
+            .filter(|c| self.comments_replies_open.contains(&c.id))
+            .map(|c| (c.id.clone(), c.replies.len()))
+            .collect();
+        let mut fresh = Vec::new();
+        for (id, len) in open {
+            if self.comments_reply_trees.get(&id).is_some_and(|tree| tree.len == len) {
+                continue;
+            }
+            if let Some(c) = self.comments.items().iter().find(|c| c.id == id) {
+                fresh.push((id, ReplyTree::new(&c.replies)));
+            }
+        }
+        for (id, tree) in fresh {
+            self.comments_reply_trees.insert(id, tree);
+        }
+    }
+
     /// A reply and, hanging under it, the replies that answer it (see `reply_parents`).
-    fn reply_subtree(&self, list: &[Comment], parents: &[Option<usize>], i: usize, base: &str, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn reply_subtree(&self, list: &[Comment], children: &[Vec<usize>], i: usize, base: &str, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let me = self.comment_row(&list[i], &format!("{base}-r{i}"), true, window, cx);
-        let kids: Vec<usize> = (i + 1..list.len()).filter(|&j| parents[j] == Some(i)).collect();
+        let kids = &children[i];
         if kids.is_empty() {
             return me;
         }
         let mut col = div().flex().flex_col().child(me);
         for (k, &j) in kids.iter().enumerate() {
             col = col.child(thread_branch(
-                self.reply_subtree(list, parents, j, base, window, cx),
+                self.reply_subtree(list, children, j, base, window, cx),
                 k + 1 == kids.len(),
                 24.,
                 themed(BORDER),
@@ -580,13 +619,19 @@ impl GpuTube {
         let error = self.comments_replies_error.get(&c.id).cloned();
         if open {
             let line = themed(BORDER);
-            let parents = reply_parents(&c.replies);
-            let roots: Vec<usize> = (0..c.replies.len()).filter(|&i| parents[i].is_none()).collect();
+            let fallback;
+            let tree = match self.comments_reply_trees.get(&c.id) {
+                Some(tree) => tree,
+                None => {
+                    fallback = ReplyTree::new(&c.replies);
+                    &fallback
+                }
+            };
             let mut replies = div().flex().flex_col();
-            for (k, &ri) in roots.iter().enumerate() {
-                let last = k + 1 == roots.len() && c.reply_token.is_none() && !loading;
+            for (k, &ri) in tree.roots.iter().enumerate() {
+                let last = k + 1 == tree.roots.len() && c.reply_token.is_none() && !loading;
                 replies = replies.child(thread_branch(
-                    self.reply_subtree(&c.replies, &parents, ri, &key, window, cx),
+                    self.reply_subtree(&c.replies, &tree.children, ri, &key, window, cx),
                     last,
                     32.,
                     line,
@@ -683,15 +728,7 @@ impl GpuTube {
         if let Some(p) = self.placeholder(&self.comments, "No comments.", Rows::Comments) {
             return p;
         }
-        // Kick off visible author avatars before borrowing the list; rendering then stays
-        // read-only and does not clone threads every frame.
-        let avatar_jobs: Vec<(String, String)> = self.comments.items().iter()
-            .flat_map(|c| std::iter::once(c).chain(c.replies.iter()))
-            .filter_map(|c| c.author_avatar.clone().map(|url| (Self::comment_avatar_key(c), url)))
-            .collect();
-        for (key, url) in avatar_jobs {
-            let _ = self.thumb(&key, Some(url), cx);
-        }
+        self.sync_reply_trees();
         let selected_sort = self.comments_sort.as_deref();
         let mut header = div().flex().items_center().flex_wrap().gap_2().px_3().py_2().border_b_1().border_color(themed(BORDER))
             .child(div().flex_1().min_w_0().text_xs().text_color(themed(MUTED)).child(self.comments_total.clone().unwrap_or_else(|| "Comments".to_string())));
@@ -706,8 +743,13 @@ impl GpuTube {
         }
         let composer = self.comment_composer(window, cx);
         let cookie_note = (!self.cfg.has_cookie_auth()).then(|| {
+            let text = if matches!(self.cfg.auth, crate::backend::auth::Auth::Device) {
+                "Signed in with the Google TV code flow, which can only read YouTube. To post comments or react, log out, then connect browser cookies or import cookies.txt."
+            } else {
+                "Sign in with browser cookies to post comments or react to comments on YouTube."
+            };
             div().px_3().py_2().border_b_1().border_color(themed(BORDER)).text_xs().text_color(themed(MUTED))
-                .child("Sign in with browser cookies to post comments or react to comments on YouTube.")
+                .child(text)
                 .into_any_element()
         });
         let mut list = div()

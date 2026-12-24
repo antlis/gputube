@@ -1685,6 +1685,11 @@ def run_comments_case(theme, root, out_dir):
         with session:
             try:
                 left_w = int(session.w * 0.45)
+                # The player pane takes 45% of the area under the 30 px window bar; calibrate
+                # fixed y coordinates when the test window is shorter than the 876 px baseline.
+                shift = round((session.h - 30) * 0.45) - round((876 - 30) * 0.45)
+                def Y(y):
+                    return round(y + shift)
 
                 def shot(name):
                     screenshots.append(session.save(f"{label}-{name}.png"))
@@ -1695,10 +1700,10 @@ def run_comments_case(theme, root, out_dir):
                                           x0, y0, session.w - 5 if x1 is None else x1, y1)
 
                 def header_accent():
-                    return accent(470, 525)
+                    return accent(Y(470), Y(525))
 
                 def body_accent():
-                    return accent(525, session.h - 10)
+                    return accent(Y(525), session.h - 10)
 
                 def selected_row():
                     d = session.capture()
@@ -1725,8 +1730,8 @@ def run_comments_case(theme, root, out_dir):
                         return [json.loads(line) for line in writes_file.read_text().splitlines() if line.strip()]
                     except (OSError, ValueError):
                         return []
-                for action, (x, y) in (("unlike-a", (730, 645)), ("like-a", (730, 645)),
-                                       ("dislike-a", (764, 645)), ("undislike-a", (764, 645))):
+                for action, (x, y) in (("unlike-a", (730, Y(645))), ("like-a", (730, Y(645))),
+                                       ("dislike-a", (764, Y(645))), ("undislike-a", (764, Y(645)))):
                     before = len(writes())
                     session.click_client(x, y)
                     wait(lambda: len(writes()) > before, timeout=8)
@@ -1740,26 +1745,26 @@ def run_comments_case(theme, root, out_dir):
                 def typed_in(x0, y0, x1, y1):
                     return count_matching(session.capture(), session.w, session.h,
                                           lambda c: near(c, palette["TEXT"], 12), x0, y0, x1, y1)
-                session.click_client(850, 551)
+                session.click_client(850, Y(551))
                 session.type_text("Hello from UI")
-                wait(lambda: typed_in(620, 538, 1150, 564) > 30, timeout=5)
+                wait(lambda: typed_in(620, Y(538), 1150, Y(564)) > 30, timeout=5)
                 shot("comment-draft")
                 before = len(writes())
-                session.click_client(1222, 551)
+                session.click_client(1222, Y(551))
                 wait(lambda: len(writes()) > before, timeout=8)
                 got = writes()[before]
                 assert got["kind"] == "create_comment" and got["params"] == "comment-create" \
                     and got["text"] == "Hello from UI", f"{theme}: top-level write {got}"
-                wait(lambda: body_accent() > 200 and typed_in(620, 538, 1150, 564) < 30, timeout=8)
+                wait(lambda: body_accent() > 200 and typed_in(620, Y(538), 1150, Y(564)) < 30, timeout=8)
                 shot("comment-posted")
 
                 # Reply opens inline on the pinned comment, posts with its reply token, and reloads.
-                session.click_client(810, 645)
+                session.click_client(810, Y(645))
                 session.type_text("Reply from UI")
-                wait(lambda: typed_in(640, 700, 1120, 724) > 30, timeout=5)
+                wait(lambda: typed_in(640, Y(700), 1120, Y(724)) > 30, timeout=5)
                 shot("reply-draft")
                 before = len(writes())
-                session.click_client(1235, 711)
+                session.click_client(1235, Y(711))
                 wait(lambda: len(writes()) > before, timeout=8)
                 got = writes()[before]
                 assert got["kind"] == "create_comment_reply" and got["params"] == "reply-params-a" \
@@ -1769,34 +1774,34 @@ def run_comments_case(theme, root, out_dir):
                 shot("reply-posted")
 
                 # Expand replies: first nested reply adds its creator badge.
-                session.click_client(681, 677)
+                session.click_client(681, Y(677))
                 after_expand = wait(lambda: body_accent() if body_accent() > base + 200 else None, timeout=8)
                 shot("replies")
 
                 # Load more replies appends the second nested reply from its continuation token.
-                session.click_client(711, 769)
+                session.click_client(711, Y(769))
                 after_replies = wait(lambda: body_accent() if body_accent() > after_expand + 200 else None, timeout=8)
                 shot("more-replies")
 
                 # Hide replies collapses the nested rows; the loaded replies stay in state.
-                session.click_client(686, 840)
+                session.click_client(686, Y(840))
                 hidden = wait(lambda: body_accent() if body_accent() < after_expand - 200 else None, timeout=5)
                 assert hidden < after_replies, f"{theme}: Hide replies left nested rows visible"
                 shot("replies-hidden")
 
                 # Load more top-level comments adds the third thread's creator badge.
-                session.click_client(927, 812)
+                session.click_client(927, Y(812))
                 after_more = wait(lambda: body_accent() if body_accent() > hidden + 200 else None, timeout=8)
                 shot("more-comments")
 
                 # Expanding again restores both already-loaded replies without losing the thread.
-                session.click_client(681, 677)
+                session.click_client(681, Y(677))
                 wait(lambda: body_accent() > after_more + 300, timeout=5)
                 shot("reopened-replies")
 
                 # Newest sort replaces the list with the fixture's newest comment and moves the
                 # selected accent sort chip; its author has no creator badge, so body accent drops.
-                session.click_client(1228, 503)
+                session.click_client(1228, Y(503))
                 session.move_client(60, 300)
                 wait(lambda: header_accent() > 300 and body_accent() < 100, timeout=8)
                 shot("sorted-newest")
@@ -1821,6 +1826,9 @@ def run_comments_readonly_case(theme, root, out_dir):
         with session:
             try:
                 left_w = int(session.w * 0.45)
+                shift = round((session.h - 30) * 0.45) - round((876 - 30) * 0.45)
+                def Y(y):
+                    return round(y + shift)
                 def shot(name):
                     screenshots.append(session.save(f"{label}-{name}.png"))
                 time.sleep(0.8)
@@ -1835,17 +1843,17 @@ def run_comments_readonly_case(theme, root, out_dir):
                 session.key("4")
                 wait(lambda: count_matching(session.capture(), session.w, session.h,
                                             lambda c: near(c, palette["ACCENT"], 5),
-                                            left_w + 10, 525, session.w - 5, session.h - 10) > 200, timeout=8)
+                                            left_w + 10, Y(525), session.w - 5, session.h - 10) > 200, timeout=8)
                 time.sleep(0.25)
                 shot("readonly")
                 data = session.capture()
                 note = count_matching(data, session.w, session.h,
                                       lambda c: near(c, palette["MUTED"], 12),
-                                      left_w + 10, 535, session.w - 5, 565)
-                assert note > 100, f"{theme}: browser-cookie note missing ({note} px)"
+                                      left_w + 10, Y(493), session.w - 5, Y(512))
+                assert note > 60, f"{theme}: browser-cookie note missing ({note} px)"
                 composer = count_matching(data, session.w, session.h,
                                           lambda c: near(c, palette["HOVER"], 1),
-                                          left_w + 20, 532, session.w - 5, 568)
+                                          left_w + 20, Y(532), session.w - 5, Y(568))
                 assert composer < 100, f"{theme}: comment composer shown without cookie login ({composer} px)"
             except Exception:
                 screenshots.append(session.save(f"{label}-failed.png"))

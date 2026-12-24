@@ -32,6 +32,7 @@ pub(crate) struct CommentReplyDraft {
     pub(crate) parent: String,
     pub(crate) author: String,
     pub(crate) params: String,
+    pub(crate) reply_uses_create_comment: bool,
     pub(crate) text: String,
     pub(crate) sending: bool,
 }
@@ -82,6 +83,30 @@ pub(crate) fn reply_parents(list: &[Comment]) -> Vec<Option<usize>> {
         parents.push(parent);
     }
     parents
+}
+
+/// Cached layout for one loaded reply list: which replies answer each reply, and the
+/// nested children of each reply, so large expanded threads don't rescan on every render.
+#[derive(Clone, Default)]
+pub(crate) struct ReplyTree {
+    pub(crate) len: usize,
+    pub(crate) children: Vec<Vec<usize>>,
+    pub(crate) roots: Vec<usize>,
+}
+
+impl ReplyTree {
+    pub(crate) fn new(list: &[Comment]) -> Self {
+        let parents = reply_parents(list);
+        let mut children = vec![Vec::new(); list.len()];
+        let mut roots = Vec::new();
+        for (i, parent) in parents.into_iter().enumerate() {
+            match parent {
+                Some(parent) => children[parent].push(i),
+                None => roots.push(i),
+            }
+        }
+        Self { len: list.len(), children, roots }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -481,6 +506,11 @@ mod tests {
             c("@ann", "@bob ok"),
         ];
         assert_eq!(reply_parents(&list), vec![None, Some(0), None, Some(1), None, Some(1), Some(1)]);
+        let tree = ReplyTree::new(&list);
+        assert_eq!(tree.len, list.len());
+        assert_eq!(tree.roots, vec![0, 2, 4]);
+        assert_eq!(tree.children[0], vec![1]);
+        assert_eq!(tree.children[1], vec![3, 5, 6]);
     }
 
     #[test]

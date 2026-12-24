@@ -214,7 +214,9 @@ pub(crate) struct GpuTube {
     pub(crate) comments_replies_error: HashMap<String, String>,
     /// Bumped whenever the comment list resets, so stale async results are dropped and
     /// the scroll list starts fresh.
-    pub(crate) comments_request: u64,
+    pub(crate) comments_request: usize,
+    /// Cached reply-thread layout for each top-level comment (keyed by comment id).
+    pub(crate) comments_reply_trees: HashMap<String, ReplyTree>,
     /// `createCommentParams` for the top-level composer.
     pub(crate) comments_create_params: Option<String>,
     pub(crate) comments_draft: String,
@@ -714,6 +716,7 @@ impl GpuTube {
             comments_reacting: HashSet::new(),
             comments_focus: cx.focus_handle(),
             comments_reply_focus: cx.focus_handle(),
+            comments_reply_trees: HashMap::new(),
             feed: Load::Idle,
             live: Load::Idle,
             live_at: None,
