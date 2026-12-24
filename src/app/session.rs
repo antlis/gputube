@@ -478,7 +478,7 @@ impl GpuTube {
             Auth::Device.save();
             self.account = None;
             account::forget();
-            self.forget_account_lists();
+            self.forget_account_lists(cx);
             self.reload_auth(cx);
             // The switcher is in Settings, so `reload_auth`'s load_tab does nothing: load the
             // account's lists now instead of waiting for the next tab visit.
@@ -512,7 +512,7 @@ impl GpuTube {
 
     /// Drop the previous account's cached subscriptions, playlists and history (memory,
     /// in-flight fetches and disk) so the new account loads its own lists.
-    fn forget_account_lists(&mut self) {
+    fn forget_account_lists(&mut self, cx: &mut Context<Self>) {
         for key in ["subs", "subs.videos", "subs.live", "feed", "history", "playlists", "playlists.videos", "recs", "watch-later"] {
             *self.generations.entry(key).or_insert(0) += 1;
         }
@@ -530,7 +530,10 @@ impl GpuTube {
         self.recs_more_requested = false;
         self.status = None;
         self.status_requested = None;
+        self.reset_workspace_tabs();
         if self.local_data() {
+            self.load_local_subs(cx);
+            self.refresh_local_playlists();
             return;
         }
         self.subs.groups = Load::Idle;
@@ -554,7 +557,6 @@ impl GpuTube {
         self.confirm_unsub = None;
         self.confirm_delete_playlist = None;
         self.confirm_clear_watched = false;
-        self.reset_workspace_tabs();
     }
 
     /// Pick up the login from disk again (config.toml + auth.json) after it changed, and let
@@ -785,6 +787,7 @@ impl GpuTube {
         // No open channels behind the tabs that just disappeared.
         self.subs.open = None;
         self.playlists.open = None;
+        self.reset_workspace_tabs();
         if self.local_data() {
             self.load_local_subs(cx);
             self.refresh_local_playlists();
@@ -803,7 +806,6 @@ impl GpuTube {
         self.data_import = DataImportState::Idle;
         self.connect = Connect::Idle;
         self.import_msg = Some((true, word.to_string()));
-        self.reset_workspace_tabs();
         self.sync_embed();
         cx.notify();
     }

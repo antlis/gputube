@@ -730,7 +730,7 @@ impl GpuTube {
         }
     }
 
-    fn cancel_jump_live(&mut self) {
+    pub(crate) fn cancel_jump_live(&mut self) {
         self.jump_live_generation = self.jump_live_generation.wrapping_add(1);
         self.jump_live_query.clear();
         self.jump_live_loading = false;

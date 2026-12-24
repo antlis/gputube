@@ -223,13 +223,15 @@ impl GpuTube {
         let (w, h) = (f32::from(win.width), f32::from(win.height));
         let entries = self.tab_strip_entries();
         let row_h = 36.;
-        let panel_h = (row_h * entries.len() as f32 + 70.).min((h - 80.).max(row_h + 70.));
-        let left = (w - 352.).max(8.);
+        let panel_w = 344f32.min((w - 16.).max(1.));
+        let panel_h = (row_h * entries.len() as f32 + 70.).min((h - 16.).max(1.));
+        let left = (w - panel_w - 8.).max(8.).min((w - panel_w).max(0.));
         let top = if self.settings.tab_position == store::TabPosition::Bottom {
             (h - panel_h - 46.).max(8.)
         } else {
-            (self.workspace_content_bounds(window).1 + 6.).max(6.)
+            (self.workspace_content_bounds(window).1 + 6.).max(8.)
         };
+        let top = top.min((h - panel_h - 8.).max(8.));
         let reg = self.hint_reg();
         let rows: Vec<_> = entries.into_iter().enumerate().map(|(index, (id, title, active))| {
             let initial = Self::workspace_tab_initial(&title);
@@ -291,7 +293,7 @@ impl GpuTube {
                         .absolute()
                         .left(px(left))
                         .top(px(top))
-                        .w(px(344.))
+                        .w(px(panel_w))
                         .h(px(panel_h))
                         .rounded_md()
                         .bg(themed(PANEL))

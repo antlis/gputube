@@ -19,11 +19,13 @@ pub(crate) struct TabState {
     pub(crate) playlists: Browser,
     pub(crate) active_group: Option<String>,
     pub(crate) playlist_owner: Option<Owner>,
+    /// Subscriptions' Channels/Live selector, like `history_view` a per-tab view choice.
     pub(crate) subs_live: bool,
     pub(crate) history_view: ChannelView,
     pub(crate) lower: Lower,
     pub(crate) cycle_lower: bool,
     pub(crate) current: Option<Video>,
+    /// The list this tab's video was picked from (Next/Prev); Up next is app-wide.
     pub(crate) queue: Arc<[Video]>,
     pub(crate) queue_leads_next: bool,
     pub(crate) nav: Vec<Video>,
@@ -43,6 +45,8 @@ pub(crate) struct TabState {
     /// Video playback position and paused state when this tab was left.
     pub(crate) position: f64,
     pub(crate) paused: bool,
+    /// A tab-scoped browser load was in flight when this tab was left; restore reloads it.
+    pub(crate) pending_reload: bool,
 }
 
 pub(crate) struct WorkspaceTab {
@@ -55,23 +59,24 @@ pub(crate) struct ClosedTab {
     pub(crate) index: usize,
 }
 
-/// A snapshot cannot keep the original in-flight fetch alive: leaving a Loading slot as Ready
-/// would freeze partial items (or a stale refresh) forever. Mark it Idle so restoring the tab
-/// starts the load again.
-fn settled<T: Clone>(load: &Load<T>) -> Load<T> {
+/// A snapshot cannot keep the original in-flight fetch alive. Keep already-visible items so the
+/// restored tab does not flash empty, but report that a reload is still needed instead of
+/// freezing partial or stale results as complete.
+fn settled<T: Clone>(load: &Load<T>) -> (Load<T>, bool) {
     match load {
-        Load::Loading(_) => Load::Idle,
-        other => other.clone(),
+        Load::Loading(items) if !items.is_empty() => (Load::Ready(items.clone()), true),
+        Load::Loading(_) => (Load::Idle, true),
+        other => (other.clone(), false),
     }
 }
 
-fn snapshot_browser(browser: &Browser) -> Browser {
-    Browser {
-        groups: settled(&browser.groups),
-        open: browser.open.clone(),
-        videos: settled(&browser.videos),
-        view: browser.view,
-    }
+fn snapshot_browser(browser: &Browser) -> (Browser, bool) {
+    let (groups, groups_pending) = settled(&browser.groups);
+    let (videos, videos_pending) = settled(&browser.videos);
+    (
+        Browser { groups, open: browser.open.clone(), videos, view: browser.view },
+        groups_pending || videos_pending,
+    )
 }
 
 impl GpuTube {
@@ -81,24 +86,30 @@ impl GpuTube {
         let history_top = self.history_list.logical_scroll_top();
         let (position, paused) = match &self.current {
             Some(video) => match self.state.as_ref().filter(|s| s.path == self.media_path(video)) {
-                Some(s) => {
-                    let finished = s.ended || (s.duration > 0. && s.position > s.duration - 15.);
-                    ((if finished { 0. } else { s.position.max(0.) }), s.paused)
-                }
+                Some(s) => ((if s.ended { 0. } else { s.position.max(0.) }), s.paused),
                 None => (self.history.position(&video.id), false),
             },
             None => (0., false),
         };
+        let (search, search_pending) = settled(&self.search);
+        let (subs, subs_pending) = snapshot_browser(&self.subs);
+        let (playlists, playlists_pending) = snapshot_browser(&self.playlists);
+        let pending_reload = match self.tab {
+            Tab::Search => search_pending,
+            Tab::Subscriptions => subs_pending,
+            Tab::Playlists => playlists_pending,
+            _ => false,
+        } || (self.searching && search_pending);
         TabState {
             tab: self.tab,
             searching: self.searching,
             prev_tab: self.prev_tab,
             query: self.query.clone(),
             search_filter: self.search_filter,
-            search: settled(&self.search),
+            search,
             list_filter: self.list_filter.clone(),
-            subs: snapshot_browser(&self.subs),
-            playlists: snapshot_browser(&self.playlists),
+            subs,
+            playlists,
             active_group: self.active_group.clone(),
             playlist_owner: self.playlist_owner,
             subs_live: self.subs_live,
@@ -124,6 +135,7 @@ impl GpuTube {
             kb_focus: self.kb_focus,
             position,
             paused,
+            pending_reload,
         }
     }
 
@@ -134,7 +146,7 @@ impl GpuTube {
             queue, queue_leads_next, nav, nav_pos, vim_cursor, vim_list, vim_positions,
             vim_scroll_offset, history_top, continue_scroll_offset, settings_section,
             settings_filter, settings_highlight, settings_jump, settings_scroll_offset, kb_focus,
-            position: _, paused: _,
+            position: _, paused: _, pending_reload,
         } = state;
         self.tab = tab;
         self.searching = searching;
@@ -165,6 +177,7 @@ impl GpuTube {
         self.settings_jump = settings_jump;
         self.kb_focus = kb_focus;
         self.kb_hold = false;
+        self.pending_tab_reload = pending_reload;
         self.search_filters_open = false;
         self.tab_overflow = false;
         self.tab_overflow_return = None;
@@ -190,16 +203,54 @@ impl GpuTube {
         self.closed_tabs.clear();
     }
 
-    /// Reset the tab workspace to one tab matching the current live fields. Used when the
-    /// account/session changes, so private lists from one session cannot survive in another tab.
+    /// Reset the workspace to one empty fresh tab when the account/session changes. Also drops
+    /// playback and tab-scoped browsing data so nothing from the previous account can be saved
+    /// back into the new tab later.
     pub(crate) fn reset_workspace_tabs(&mut self) {
+        self.workspace_tabs_menu = false;
+        self.tabs_menu_return = None;
+        self.tabs_hovered = false;
+        self.close_tab_switch_overlays();
+        self.player.stop();
+        self.load_attempt += 1;
+        self.current = None;
+        self.state = None;
+        self.playback_error = None;
+        self.loading = false;
+        self.hide_while_loading = false;
+        self.stall = None;
+        self.stall_retried = None;
+        self.end_retried = None;
+        self.ended = None;
+        self.seek_target = None;
+        self.link_start = None;
+        self.queue = Arc::new([]);
+        self.queue_leads_next = false;
+        self.nav.clear();
+        self.nav_pos = None;
+        self.search = Load::Idle;
+        self.searching = false;
+        self.query.clear();
+        self.search_filter = yt::SearchFilter::default();
+        self.list_filter.clear();
+        self.subs = Browser::new();
+        self.playlists = Browser::new();
+        self.active_group = None;
+        self.playlist_owner = None;
+        self.subs_live = false;
+        self.lower = Lower::Recommended;
+        self.pending_tab_reload = false;
+        self.vim_cursor = 0;
+        self.vim_list.clear();
+        self.vim_positions.clear();
         self.tabs.clear();
         self.closed_tabs.clear();
-        let state = self.capture_tab_state();
+        let state = self.new_tab_state();
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         self.tabs.push(WorkspaceTab { id, state });
         self.active_tab = 0;
+        self.sync_embed();
     }
 
     pub(crate) fn active_workspace_tab_id(&self) -> u64 {
@@ -243,6 +294,7 @@ impl GpuTube {
             kb_focus: None,
             position: 0.,
             paused: false,
+            pending_reload: false,
         }
     }
 
@@ -263,28 +315,55 @@ impl GpuTube {
         }
     }
 
-    /// Clear overlays that belong to the previous tab's browsing context.
+    /// Clear overlays, menus and pending edits that belong to the previous tab's context.
     fn close_tab_switch_overlays(&mut self) {
         self.picker = None;
         self.picker_video = None;
         self.video_menu = None;
         self.channel_menu = None;
         self.playlist_menu = None;
+        self.gear_menu = false;
+        self.player_menu = false;
+        self.quality_menu = false;
+        self.speed_menu = false;
+        self.audio_menu = false;
+        self.sleep_menu = false;
+        self.menu_hovered = false;
         self.menu_queue = None;
         self.menu_history = false;
         self.menu_playlist = None;
+        self.menu_lists = None;
+        self.menu_filter.clear();
         self.confirm_unsub = None;
         self.confirm_delete_playlist = None;
+        self.confirm_delete_group = None;
         self.confirm_clear_watched = false;
+        self.playlist_edit = None;
+        self.new_group = None;
+        self.editing_groups = false;
+        self.device_login.attempt = self.device_login.attempt.wrapping_add(1);
+        self.device_login = DeviceLogin { attempt: self.device_login.attempt, ..Default::default() };
+        self.data_import_attempt = self.data_import_attempt.wrapping_add(1);
+        self.data_import = DataImportState::Idle;
+        self.import_msg = None;
         self.focus_return = None;
         self.text_sel = None;
         self.text_press = false;
         self.hints = None;
+        self.show_keys = false;
+        self.quick_jump = false;
+        self.jump_query.clear();
+        self.jump_candidates.clear();
+        self.jump_results = Arc::from(Vec::<JumpItem>::new());
+        self.jump_pick = 0;
+        self.cancel_jump_live();
+        self.jump_return_focus = None;
         self.tab_overflow = false;
         self.tab_overflow_return = None;
         self.workspace_tabs_menu = false;
         self.tabs_menu_return = None;
         self.search_filters_open = false;
+        self.dragging = None;
     }
 
     pub(crate) fn open_workspace_tabs_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -308,6 +387,9 @@ impl GpuTube {
 
     /// Whether the restored tab has no list yet and should start its usual load.
     fn tab_wants_load(&self) -> bool {
+        if self.pending_tab_reload {
+            return true;
+        }
         match self.tab {
             Tab::Search => !self.query.trim().is_empty() && matches!(self.search, Load::Idle | Load::Failed(_)),
             Tab::Settings | Tab::Downloads => false,
@@ -330,7 +412,9 @@ impl GpuTube {
     }
 
     fn finish_tab_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tab_wants_load() {
+        let wants_load = self.tab_wants_load();
+        self.pending_tab_reload = false;
+        if wants_load {
             self.load_tab(cx);
         }
         if self.tab == Tab::Subscriptions && self.subs_live && self.subs.open.is_none() {
@@ -359,6 +443,14 @@ impl GpuTube {
     ) {
         let new_id = self.current.as_ref().map(|v| v.id.clone());
         if old_id.is_some() && old_id == new_id {
+            // The old tab's end/stall state belongs to that tab, not the shared video.
+            self.ended = None;
+            self.end_retried = None;
+            self.stall = None;
+            self.stall_retried = None;
+            if let Some(state) = self.state.as_mut() {
+                state.ended = false;
+            }
             if let Some(video) = self.current.clone() {
                 let current = self
                     .state
@@ -406,6 +498,8 @@ impl GpuTube {
                 }
             }
             None => {
+                // Invalidate any poll reply from the old tab before stopping its player.
+                self.load_attempt = self.load_attempt.wrapping_add(1);
                 self.player.stop();
             }
         }
@@ -495,14 +589,17 @@ impl GpuTube {
             return;
         }
         self.save_active_tab_state();
-        let mut state = self.tabs[self.active_tab].state.clone();
+        let Some(mut state) = self.tabs.get(self.active_tab).map(|tab| tab.state.clone()) else { return };
         state.current = None;
-        state.queue = queue.unwrap_or_else(|| Arc::new([]));
+        if let Some(queue) = queue {
+            state.queue = queue;
+        }
         state.queue_leads_next = false;
         state.nav.clear();
         state.nav_pos = None;
         state.position = 0.;
         state.paused = false;
+        state.pending_reload = false;
         let placeholder = self.new_tab_state();
         let at = self.push_new_tab(placeholder, Some(self.active_tab + 1));
         self.active_tab = at;
@@ -517,6 +614,8 @@ impl GpuTube {
         self.loading = false;
         self.hide_while_loading = false;
         self.state = None;
+        self.seek_target = None;
+        self.link_start = None;
         self.play(video, Some(self.queue.clone()), cx);
         self.finish_tab_activation(window, cx);
     }
@@ -619,20 +718,27 @@ impl GpuTube {
         self.finish_tab_activation(window, cx);
     }
 
-    /// Title for an inactive tab's stored snapshot.
-    pub(crate) fn state_tab_title(&self, state: &TabState) -> String {
-        if let Some(video) = &state.current {
+    fn tab_title(
+        &self,
+        tab: Tab,
+        searching: bool,
+        query: &str,
+        current: Option<&Video>,
+        subs_open: Option<&Group>,
+        playlists_open: Option<&Group>,
+    ) -> String {
+        if let Some(video) = current {
             return video.title.clone();
         }
-        if state.searching || state.tab == Tab::Search {
-            let q = state.query.trim();
+        if searching || tab == Tab::Search {
+            let q = query.trim();
             return if q.is_empty() { "Search".into() } else { format!("Search: {q}") };
         }
-        match state.tab {
-            Tab::Subscriptions => state.subs.open.as_ref().map(|g| g.title.clone()).unwrap_or_else(|| {
+        match tab {
+            Tab::Subscriptions => subs_open.map(|g| g.title.clone()).unwrap_or_else(|| {
                 if self.cfg.has_auth() || self.local_data() { "Subscriptions".into() } else { "Home".into() }
             }),
-            Tab::Playlists => state.playlists.open.as_ref().map(|g| g.title.clone()).unwrap_or_else(|| "Playlists".into()),
+            Tab::Playlists => playlists_open.map(|g| g.title.clone()).unwrap_or_else(|| "Playlists".into()),
             Tab::History => "History".into(),
             Tab::Downloads => "Downloads".into(),
             Tab::Search => "Search".into(),
@@ -640,25 +746,28 @@ impl GpuTube {
         }
     }
 
+    /// Title for an inactive tab's stored snapshot.
+    pub(crate) fn state_tab_title(&self, state: &TabState) -> String {
+        self.tab_title(
+            state.tab,
+            state.searching,
+            &state.query,
+            state.current.as_ref(),
+            state.subs.open.as_ref(),
+            state.playlists.open.as_ref(),
+        )
+    }
+
     /// Title for the live active tab.
     pub(crate) fn active_tab_title(&self) -> String {
-        if let Some(video) = &self.current {
-            return video.title.clone();
-        }
-        if self.searching || self.tab == Tab::Search {
-            let q = self.query.trim();
-            return if q.is_empty() { "Search".into() } else { format!("Search: {q}") };
-        }
-        match self.tab {
-            Tab::Subscriptions => self.subs.open.as_ref().map(|g| g.title.clone()).unwrap_or_else(|| {
-                if self.cfg.has_auth() || self.local_data() { "Subscriptions".into() } else { "Home".into() }
-            }),
-            Tab::Playlists => self.playlists.open.as_ref().map(|g| g.title.clone()).unwrap_or_else(|| "Playlists".into()),
-            Tab::History => "History".into(),
-            Tab::Downloads => "Downloads".into(),
-            Tab::Search => "Search".into(),
-            Tab::Settings => "Settings".into(),
-        }
+        self.tab_title(
+            self.tab,
+            self.searching,
+            &self.query,
+            self.current.as_ref(),
+            self.subs.open.as_ref(),
+            self.playlists.open.as_ref(),
+        )
     }
 
     pub(crate) fn workspace_tab_title(&self, index: usize) -> String {
@@ -674,7 +783,8 @@ impl GpuTube {
         title
             .chars()
             .find(|c| c.is_alphanumeric())
-            .map(|c| c.to_uppercase().collect())
+            .and_then(|c| c.to_uppercase().next())
+            .map(String::from)
             .unwrap_or_else(|| "•".into())
     }
 }
@@ -687,14 +797,22 @@ mod tests {
     fn tab_initial_uses_first_alphanumeric() {
         assert_eq!(GpuTube::workspace_tab_initial("  Rust 101"), "R");
         assert_eq!(GpuTube::workspace_tab_initial("— video"), "V");
+        assert_eq!(GpuTube::workspace_tab_initial("straß"), "S");
         assert_eq!(GpuTube::workspace_tab_initial(""), "•");
     }
 
     #[test]
     fn loading_snapshot_reloads_instead_of_freezing_partial_items() {
+        let empty: Load<u8> = Load::Loading(Vec::new());
+        let (empty_snapshot, pending) = settled(&empty);
+        assert!(pending && matches!(empty_snapshot, Load::Idle));
+
         let partial: Load<u8> = Load::Loading(vec![1, 2]);
-        assert!(matches!(settled(&partial), Load::Idle));
+        let (kept, pending) = settled(&partial);
+        assert!(pending && matches!(kept, Load::Ready(items) if items == vec![1, 2]));
+
         let ready: Load<u8> = Load::Ready(vec![1, 2]);
-        assert!(matches!(settled(&ready), Load::Ready(items) if items == vec![1, 2]));
+        let (snapshot, pending) = settled(&ready);
+        assert!(!pending && matches!(snapshot, Load::Ready(items) if items == vec![1, 2]));
     }
 }

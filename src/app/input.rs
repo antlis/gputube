@@ -481,7 +481,7 @@ impl GpuTube {
         let size = window.viewport_size();
         let (content_x, _, content_w, _) = self.workspace_content_bounds(window);
         let divider_x = if self.left_collapsed {
-            px(content_x + 24.)
+            px(content_x)
         } else if self.right_collapsed {
             px(content_x + content_w)
         } else {

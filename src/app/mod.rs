@@ -145,6 +145,8 @@ pub(crate) struct GpuTube {
     pub(crate) active_tab: usize,
     pub(crate) next_tab_id: u64,
     pub(crate) closed_tabs: Vec<ClosedTab>,
+    /// The restored tab had an in-flight browser load that must be restarted.
+    pub(crate) pending_tab_reload: bool,
     /// Pointer over an auto-hiding vertical tab rail.
     pub(crate) tabs_hovered: bool,
     /// Horizontal tab strip's "All tabs" popover and the focus ring to restore.
@@ -638,6 +640,7 @@ impl GpuTube {
             active_tab: 0,
             next_tab_id: 1,
             closed_tabs: Vec::new(),
+            pending_tab_reload: false,
             tabs_hovered: false,
             workspace_tabs_menu: false,
             tabs_menu_return: None,
