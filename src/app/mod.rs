@@ -55,6 +55,7 @@ pub(crate) use playlist_edit::{Owner, PlaylistEdit};
 pub(crate) use subscriptions::*;
 pub(crate) use settings::*;
 pub(crate) use hints::*;
+pub(crate) use playback::playback_error_report;
 
 /// A Play-all request waiting for the user to decide what happens to Up next.
 pub(crate) struct QueuePrompt {

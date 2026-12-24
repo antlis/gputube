@@ -8,6 +8,8 @@ may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
 - **Live streams with browser/cookie login**: when a cookie-authenticated yt-dlp lookup returns `No video formats found!` (or another live-format failure), mpv's yt-dlp helper now retries the public live stream anonymously (Android client first, then default) before reporting the playback error. Members-only streams still try the signed-in cookie session first, and the original error is kept if every fallback fails.
 
+- **Copy playback errors**: the video-square error overlay now has **Copy error**, which copies the title, explanation, underlying player/yt-dlp detail and video URL to the clipboard for bug reports.
+
 ## 0.62.0 - 2026-12-24
 
 - **Comments closer to YouTube parity**: **Top** / **Newest** sort controls when YouTube offers them, the total count and **Load more comments** / **Load more replies** now follow InnerTube continuation tokens instead of refetching the whole list. Top-level comments and replies show circular author avatars (monogram fallback), **CREATOR** and verified markers, pinned labels, liked/disliked state, creator hearts and like counts; **View N replies** opens nested replies indented under their parent, with Stream Tube-style avatar thread branches and answers that start with an `@handle` nested under the reply they answer (up to three levels), **Hide replies** keeps loaded replies for reopening, long comments clamp with **Read more** / **Show less**, and failures offer per-page or per-thread **Retry**. Links, timestamps and @handles stay clickable/selectable in comments and replies.
