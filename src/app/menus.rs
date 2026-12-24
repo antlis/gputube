@@ -30,9 +30,10 @@ impl GpuTube {
         self.menu_history = false;
         self.menu_playlist = None;
         // The left column's menu stays inside it; anywhere else it may cover the video.
+        let (content_x, _, content_w, _) = self.workspace_content_bounds(window);
         let left_only = !self.left_collapsed
             && !self.right_collapsed
-            && f32::from(pos.x) < self.column_fraction() * f32::from(window.viewport_size().width);
+            && f32::from(pos.x) < content_x + self.column_fraction() * content_w;
         self.video_menu = Some((video, pos, !left_only, Instant::now()));
         self.player_menu = player;
         self.gear_menu = false;

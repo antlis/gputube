@@ -217,6 +217,18 @@ pub(crate) fn scroll_window(handle: &UniformListScrollHandle, row_h: f32, fallba
     let visible = (if h > 0. { h } else { fallback_h } / row_h).floor().max(1.) as usize;
     (top, visible)
 }
+/// Exact scroll distance in pixels, including the offset inside the first visible row.
+pub(crate) fn uniform_scroll_offset(handle: &UniformListScrollHandle) -> f32 {
+    let state = handle.0.borrow();
+    (-f32::from(state.base_handle.offset().y)).max(0.)
+}
+
+/// Restore an exact scroll distance saved by `uniform_scroll_offset`.
+pub(crate) fn set_uniform_scroll_offset(handle: &UniformListScrollHandle, offset: f32) {
+    let mut state = handle.0.borrow_mut();
+    state.deferred_scroll_to_item = None;
+    state.base_handle.set_offset(gpui::point(px(0.), px(-offset.max(0.))));
+}
 
 pub(crate) fn tab_button(label: impl Into<SharedString>, active: bool) -> Stateful<gpui::Div> {
     let label: SharedString = label.into();

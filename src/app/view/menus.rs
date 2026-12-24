@@ -7,11 +7,11 @@ impl GpuTube {
         let targets = self.cast_targets();
         let many = targets.len() > 1;
         const MENU_W: f32 = 220.;
-        let win = window.viewport_size();
-        let win_w = f32::from(win.width);
-        let column_right = if self.left_collapsed || self.right_collapsed { win_w } else { self.column_fraction() * win_w };
-        let left = f32::from(pos.x).min(column_right - MENU_W - 8.).max(8.);
-        let top = f32::from(pos.y).min(f32::from(win.height) - 48. - 28. - 36. * (targets.len() + 9) as f32).max(8.);
+        let (content_x, content_y, content_w, content_h) = self.workspace_content_bounds(window);
+        let column_right = if self.left_collapsed || self.right_collapsed { content_x + content_w } else { content_x + self.column_fraction() * content_w };
+        let left = f32::from(pos.x).min(column_right - MENU_W - 8.).max(content_x + 8.);
+        let content_bottom = content_y + content_h;
+        let top = f32::from(pos.y).min(content_bottom - 48. - 28. - 36. * (targets.len() + 9) as f32).max(content_y + 8.);
         let play_group = group.clone();
         let (rename, describe, delete) = (group.clone(), group.clone(), group.clone());
         let local = self.local_data();
@@ -441,7 +441,7 @@ impl GpuTube {
         let context_rows = 2;
         let flag = |on: bool| if on { 1. } else { 0. };
         let share_rows = flag(self.settings.share_button) + flag(self.settings.share_time_button);
-        let action_rows = 2.
+        let action_rows = 3.
             + flag(self.settings.browser_button)
             + flag(show_download)
             + flag(downloaded)
@@ -459,12 +459,14 @@ impl GpuTube {
             title_h + player_h + cast_h + actions_h + save_h
         };
         let win = window.viewport_size();
-        let (win_w, mut win_h) = (f32::from(win.width), f32::from(win.height));
+        let (content_x, content_y, content_w, content_h) = self.workspace_content_bounds(window);
+        let (_, mut win_h) = (f32::from(win.width), f32::from(win.height));
         if let Some(display) = window.display(cx) {
             let top_on_screen = f32::from(window.window_bounds().get_bounds().origin.y);
             win_h = win_h.min(f32::from(display.bounds().size.height) - top_on_screen);
         }
-        let avail = (win_h - EDGE - 8.).max(ROW_H * 4.);
+        let content_bottom = (content_y + content_h).min(win_h);
+        let avail = (content_bottom - content_y - EDGE - 8.).max(ROW_H * 4.);
         let list_max = (ROW_H * 5.5).min((avail - fixed_h - PAD).max(ROW_H));
         // Anchor the menu using the full main-menu height (including the playlist area and
         // subpage rows) so rows that arrive asynchronously do not move or shake the open menu.
@@ -478,10 +480,11 @@ impl GpuTube {
         };
         let anchor_list_max = (ROW_H * 5.5).min((avail - anchor_fixed - PAD).max(ROW_H));
         let anchor_h = (PAD + anchor_fixed + if show_save { anchor_list_max } else { 0. }).min(avail);
-        let column_right = if over_player { win_w } else { self.column_fraction() * win_w };
-        let left = f32::from(pos.x).min(column_right - MENU_W - 8.).max(8.);
-        let top = f32::from(pos.y).min(win_h - anchor_h - EDGE).max(8.);
+        let column_right = if over_player { content_x + content_w } else { content_x + self.column_fraction() * content_w };
+        let left = f32::from(pos.x).min(column_right - MENU_W - 8.).max(content_x + 8.);
+        let top = f32::from(pos.y).min(content_bottom - anchor_h - EDGE).max(content_y + 8.);
         let (v_copy, v_queue, v_later, v_separate) = (video.clone(), video.clone(), video.clone(), video.clone());
+        let (v_new_tab, v_new_tab_queue) = (video.clone(), self.menu_queue.clone());
         let menu_playlist = self.menu_playlist.clone();
         let menu_history = self.menu_history;
         let filter_focused = self.menu_filter_focus.is_focused(window);
@@ -692,6 +695,18 @@ impl GpuTube {
                 }
                 body = body
                 .children(cast_rows)
+                .child(
+                    row("video-menu-new-tab", Some("add"), "Open in new tab".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, window, cx| {
+                        this.close_video_menu(cx);
+                        this.open_video_in_new_tab(v_new_tab.clone(), v_new_tab_queue.clone(), window, cx);
+                    }),
+                )
+                .child(
+                    row("video-menu-separate", Some("pip"), "Play in separate window".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
+                        this.close_video_menu(cx);
+                        this.play_separate(&v_separate, cx);
+                    }),
+                )
                 .when(self.settings.browser_button, |d| {
                     let v_browser = video.clone();
                     d.child(
@@ -752,12 +767,6 @@ impl GpuTube {
                         }),
                     )
                 })
-                .child(
-                    row("video-menu-separate", Some("pip"), "Play in separate window".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
-                        this.close_video_menu(cx);
-                        this.play_separate(&v_separate, cx);
-                    }),
-                )
                 .child(
                     row("video-menu-queue", Some("queue"), if queued { "Remove from Up next" } else { "Add to Up next" }.into())
                         .on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
@@ -965,21 +974,23 @@ impl GpuTube {
         const ROW_H: f32 = 36.;
         const EDGE: f32 = 48.;
         let win = window.viewport_size();
-        let (win_w, mut win_h) = (f32::from(win.width), f32::from(win.height));
+        let (content_x, content_y, content_w, content_h) = self.workspace_content_bounds(window);
+        let (_, mut win_h) = (f32::from(win.width), f32::from(win.height));
         // The window can be taller than the screen (minimum size, display scaling): use the part
         // of it that is visible. The bounds' origin is the window's position on the screen.
         if let Some(display) = window.display(cx) {
             let top_on_screen = f32::from(window.window_bounds().get_bounds().origin.y);
             win_h = win_h.min(f32::from(display.bounds().size.height) - top_on_screen);
         }
-        let list_max = (ROW_H * 5.5).min(win_h - FIXED_H - EDGE).max(ROW_H);
+        let content_bottom = (content_y + content_h).min(win_h);
+        let list_max = (ROW_H * 5.5).min(content_bottom - content_y - FIXED_H - EDGE).max(ROW_H);
         let list_h = (group_rows.len() as f32 * ROW_H).max(ROW_H).min(list_max);
         // Stay inside the left column: the video is a native window drawn over everything on its side.
-        let column_right = if self.left_collapsed || self.right_collapsed { win_w } else { self.column_fraction() * win_w };
-        let left = f32::from(pos.x).min(column_right - MENU_W - 8.).max(8.);
+        let column_right = if self.left_collapsed || self.right_collapsed { content_x + content_w } else { content_x + self.column_fraction() * content_w };
+        let left = f32::from(pos.x).min(column_right - MENU_W - 8.).max(content_x + 8.);
         // Too short a window for every row: the menu itself scrolls too.
-        let avail = (win_h - EDGE - 8.).max(ROW_H * 4.);
-        let top = f32::from(pos.y).min(win_h - (FIXED_H + list_h).min(avail) - EDGE).max(8.);
+        let avail = (content_bottom - content_y - EDGE - 8.).max(ROW_H * 4.);
+        let top = f32::from(pos.y).min(content_bottom - (FIXED_H + list_h).min(avail) - EDGE).max(content_y + 8.);
         fn close(this: &mut GpuTube, cx: &mut Context<GpuTube>) {
             this.close_channel_menu();
             cx.notify();

@@ -25,6 +25,10 @@ stay saved on this device whichever mode you choose.
 
 ## Browsing
 
+- **Workspace tabs**: open a second tab with **Ctrl+T** (opens a fresh Home / Subscriptions page) or **Open in new tab** in any video's right-click/More menu, or hold Ctrl/Cmd and click a video row. The tab strip appears as soon as a second default-top tab exists, and is always visible when placed on another side. **Ctrl+W** closes the active tab (in Vim mode use **Ctrl+Shift+W** to keep Ctrl+W for resizing), **Ctrl+Shift+T** reopens recently closed tabs, and **Ctrl+Tab / Ctrl+Shift+Tab** or **Ctrl+1–9** switch. Each tab remembers its left page, channel/playlist, search, filter, scroll position, lower-pane tab and open video; the shared embedded player resumes that tab's video at its saved position, while account, Up next, downloads and caches stay app-wide. Settings → Appearance → **Tab position** places the strip at **Top**, **Bottom**, **Left** or **Right**; **Vertical tabs** switches between **Icons** (narrow initials rail), **Expanded** (wide names) and **Reveal on hover** (a slim edge that opens on hover). Truncated tab titles show the full video/page name on hover, close with the × in
+  horizontal/expanded strips or middle-click in compact mode, horizontal strips add an **All tabs** popover for many tabs, and
+  Ctrl+K includes open workspace tabs and New/Close/Reopen/Next/Previous tab commands.
+
 - **Quick jump (Ctrl+K)**: a fuzzy command palette for moving around without hunting through tabs. Start typing a channel, playlist, recent or queued video, tab, player panel, Settings page or command (Search, Filter, Cinematic, Autoplay, Keyboard shortcuts, Refresh, Hide/Show columns); arrow keys or Tab (also Ctrl+N/P or PgUp/PgDn) choose a row, Enter opens it, and Esc closes the palette back to where focus was. Results rank title matches above details, titles can match out of order (for example `hme` for Home), and multiple words all have to match. Prefix a query with `@` for channels, `#` for playlists, `:` for Settings, `>` for commands/actions, or `/` to search YouTube; typed aliases such as `wtl` (Watch later), `cy` (Cinematic) and `app` (Appearance) rank first, and an empty palette puts recent and frequent jumps first. When local matches are thin (or after `/`), quick jump searches YouTube in the background for matching channels, videos and playlists, grouped under Channels / Videos / Playlists with loading and error feedback; answers are cached briefly and selection stays put while results arrive. When a video is open, its actions are included: **Copy link**, **Copy link at current time**, **Open in browser**, **Save to Watch later**, **Save to playlist**, **Add/Remove from Up next**, **Download**, **Play in separate window**, and **Like/Dislike** (when account status is available). Paste a YouTube video, playlist or channel link (or `yt:<id>` / `id:<id>`) to show it at the top; video links also offer **Add to Up next**, **Save to Watch later**, **Save to a playlist…** and **Open in browser**. Settings → **Quick jump** controls which categories (tabs, channels, playlists, videos, player panels, Settings pages, current-video actions, commands, pasted links, live YouTube search) are included. Individual Settings toggles, choices, text fields and actions are also results: picking one opens its page, scrolls to the row and highlights it.
 
 - **Scrollbars** under Settings → Appearance controls visibility across lists, panels, and menus.
@@ -142,8 +146,9 @@ stay saved on this device whichever mode you choose.
 - **Add a whole playlist to Up next** with one button in the playlist header.
 - **Right-click any video or use its ⋯ More button** (Recommended, History, a channel's videos,
   New uploads, up next, Watch later, search results): **Cast** targets (when configured), **Open
-  in browser**, **Download** (or **Delete downloaded file** once saved), **Copy link** and **Copy
-  link at current time** together, **Play in separate window**, **Add to Up next** (or remove it),
+  in new tab** and **Play in separate window**, **Open in browser**, **Download** (or **Delete
+  downloaded file** once saved), **Copy link** and **Copy link at current time** together, **Add
+  to Up next** (or remove it),
   **Save to Watch later**, and below a divider your own playlists in a scrolling list (the ones
   YouTube's Save menu offers), ticked where the video already is; a filter field narrows the
   playlists, and clicking one adds the video or a ticked one removes it. History rows also offer
@@ -154,8 +159,9 @@ stay saved on this device whichever mode you choose.
 - **Player menus**: the hover-bar gear (also in fullscreen) opens the settings panel anchored to
   the video's bottom-right: quality, playback speed, audio track (when there are several), Audio
   only, loop and sleep timer. Right-clicking the playing video opens the same video context menu
-  at the pointer with Loop and **Stats** first, then Cast, Open in browser, Download, Copy link,
-  Copy link at current time, Play in separate window, Up next, history and Watch later actions. On
+  at the pointer with Loop and **Stats** first, then Cast, Open in new tab, Play in separate
+  window, Open in browser, Download, Copy link, Copy link at current time, Up next, history and
+  Watch later actions. On
   X11 the menus open over the still-playing video; they stay open until an outside click or Escape
   (which closes the menu first, then leaves fullscreen on mpv). Right-clicking the player
   surface also opens the menu before playback starts (thumbnail, loading or idle), so Copy link

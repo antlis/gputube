@@ -5,6 +5,7 @@ mod info;
 mod menus;
 mod overlays;
 mod settings;
+mod tabs;
 mod video;
 mod widgets;
 
@@ -64,8 +65,8 @@ impl Render for GpuTube {
                 .children(self.render_quick_jump(window, cx));
         }
         let auth = self.cfg.has_auth();
-        let win_w = f32::from(window.viewport_size().width);
-        let left_px = if self.right_collapsed { win_w } else { win_w * self.column_fraction() };
+        let (_, _, content_w, _) = self.workspace_content_bounds(window);
+        let left_px = if self.right_collapsed { content_w } else { content_w * self.column_fraction() };
         // The row is tab_list() in order, the same order the number keys use. Signed in, Settings
         // is the gear on the right instead of a tab.
         let (tabs, hidden_tabs, narrow_header) = self.header_tabs_layout(left_px);
@@ -427,7 +428,7 @@ impl Render for GpuTube {
             .child(div().flex().flex_col().flex_1().min_h_0().child(self.render_list(window, cx)))
 ;
 
-        let player_w = if self.left_collapsed { win_w } else { win_w * (1. - self.column_fraction()) };
+        let player_w = if self.left_collapsed { content_w } else { content_w * (1. - self.column_fraction()) };
         let player = div().flex().flex_col().min_h_0().child(self.render_player(player_w, cx));
         let right = div().relative().flex().flex_col().flex_1().min_w_0().bg(themed(PANEL));
         // Windows already has a title bar; a second row of window buttons just duplicates it.
@@ -621,31 +622,13 @@ impl Render for GpuTube {
         let hint_overlay = self.hints.as_ref().map(|(targets, typed)| hint_labels(targets, typed));
         let sheet = self.show_keys.then(|| self.render_cheatsheet(cx));
         let welcome = self.welcome_visible().then(|| self.render_welcome(window, cx));
-        div()
-            .size_full()
-            .relative()
+        let show_tabs = self.workspace_tabs_visible();
+        let tabs = show_tabs.then(|| self.workspace_tab_strip(cx));
+        let main = div()
             .flex()
-            .font_family(FONT_UI)
-            .track_focus(&self.root_focus)
-            .capture_key_down(cx.listener(Self::capture_shortcut))
-            .on_key_down(cx.listener(Self::shortcut))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if this.kb_focus.take().is_some() {
-                        cx.notify();
-                    }
-                    // Pressed off any text: the selection goes (a press on text sets its own
-                    // first — that block is deeper in the tree, and presses bubble outwards).
-                    // Read text_press without consuming it; the root's mouse-up will clear it.
-                    let on_text = this.text_press;
-                    if !on_text && this.text_sel.take().is_some() {
-                        cx.notify();
-                    }
-                }),
-            )
-            .bg(themed(BG))
-            .text_color(themed(TEXT))
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
             .children((!self.left_collapsed).then_some(left))
             .when(self.left_collapsed, |d| {
                 d.child(
@@ -688,7 +671,48 @@ impl Render for GpuTube {
                         .tooltip(tip("Show right column (B)"))
                         .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_right_collapsed(cx)),
                 )
-            })
+            });
+        let vertical = self.settings.tab_position.vertical();
+        let after = matches!(self.settings.tab_position, store::TabPosition::Bottom | store::TabPosition::Right);
+        let shell = if show_tabs && vertical {
+            div().flex().flex_row()
+        } else if show_tabs {
+            div().flex().flex_col()
+        } else {
+            div().flex()
+        };
+        let shell = match (show_tabs, tabs) {
+            (true, Some(tabs)) if after => shell.child(main).child(tabs),
+            (true, Some(tabs)) => shell.child(tabs).child(main),
+            _ => shell.child(main),
+        };
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .font_family(FONT_UI)
+            .track_focus(&self.root_focus)
+            .capture_key_down(cx.listener(Self::capture_shortcut))
+            .on_key_down(cx.listener(Self::shortcut))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.kb_focus.take().is_some() {
+                        cx.notify();
+                    }
+                    // Pressed off any text: the selection goes (a press on text sets its own
+                    // first — that block is deeper in the tree, and presses bubble outwards).
+                    // Read text_press without consuming it; the root's mouse-up will clear it.
+                    let on_text = this.text_press;
+                    if !on_text && this.text_sel.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .bg(themed(BG))
+            .text_color(themed(TEXT))
+            .child(shell.size_full())
+            .children(self.render_workspace_tabs_menu(window, cx))
             .children(self.render_tab_overflow_menu(window, cx))
             .children(self.render_channel_menu(window, cx))
             .children(self.render_video_menu(window, cx))
@@ -712,11 +736,11 @@ impl Render for GpuTube {
                     this.dragging = None;
                     return;
                 }
-                let size = window.viewport_size();
+                let (content_x, content_y, content_w, content_h) = this.workspace_content_bounds(window);
                 match split {
                     Split::Columns => {
                         // Dragged to an edge: hide that column, keeping the width for later.
-                        let at = e.position.x / size.width;
+                        let at = (f32::from(e.position.x) - content_x) / content_w.max(1.);
                         this.left_collapsed = at < 0.08;
                         this.right_collapsed = at > 0.92;
                         if !this.left_collapsed && !this.right_collapsed {
@@ -725,14 +749,15 @@ impl Render for GpuTube {
                         this.sync_embed();
                     }
                     Split::Player => {
-                        this.settings.player = (e.position.y / size.height).clamp(0.02, 0.9);
+                        let at = (f32::from(e.position.y) - content_y) / content_h.max(1.);
+                        this.settings.player = at.clamp(0.02, 0.9);
                         this.lower_full = false;
                         this.player_full = false;
                     }
                     Split::Continue => {
                         let (y, h) = this.drag_from;
                         let row_h = video_row_h(this.settings.compact_rows);
-                        let max = (f32::from(size.height) - 250.).max(row_h);
+                        let max = (content_h - 250.).max(row_h);
                         this.settings.continue_height = (h + f32::from(e.position.y) - y).clamp(row_h, max);
                     }
                 }

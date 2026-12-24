@@ -53,7 +53,21 @@ impl GpuTube {
         cache: Option<String>,
         f: impl FnOnce(&Config, &mut dyn FnMut(T)) -> Result<(), String> + Send + 'static,
     ) {
-        self.fetch_done(cx, key, slot, cache, Refresh::Replace, f, |_, _| {});
+        self.fetch_done_impl(cx, None, key, slot, cache, Refresh::Replace, f, |_, _| {});
+    }
+
+    /// Like `fetch`, but the result belongs to the browser page of the active workspace tab.
+    /// Switching tabs discards the in-flight request instead of writing into another page.
+    pub(crate) fn fetch_tab<T: Clone + Send + Serialize + DeserializeOwned + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        key: &'static str,
+        slot: fn(&mut Self) -> &mut Load<T>,
+        cache: Option<String>,
+        f: impl FnOnce(&Config, &mut dyn FnMut(T)) -> Result<(), String> + Send + 'static,
+    ) {
+        let tab = self.active_workspace_tab_id();
+        self.fetch_done_impl(cx, Some(tab), key, slot, cache, Refresh::Replace, f, |_, _| {});
     }
 
     /// `fetch`, for a fetch that also returns something: `append` adds its items to the list on
@@ -62,6 +76,24 @@ impl GpuTube {
     fn fetch_done<T, R>(
         &mut self,
         cx: &mut Context<Self>,
+        key: &'static str,
+        slot: fn(&mut Self) -> &mut Load<T>,
+        cache: Option<String>,
+        refresh: Refresh<T>,
+        f: impl FnOnce(&Config, &mut dyn FnMut(T)) -> Result<R, String> + Send + 'static,
+        done: impl FnMut(&mut Self, R) + 'static,
+    ) where
+        T: Clone + Send + Serialize + DeserializeOwned + 'static,
+        R: Send + 'static,
+    {
+        self.fetch_done_impl(cx, None, key, slot, cache, refresh, f, done);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fetch_done_impl<T, R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        tab: Option<u64>,
         key: &'static str,
         slot: fn(&mut Self) -> &mut Load<T>,
         cache: Option<String>,
@@ -120,6 +152,9 @@ impl GpuTube {
                 next_batch = Instant::now() + Duration::from_millis(75);
                 let is_finished = finished.is_some();
                 let current = this.update(cx, |this, cx| {
+                    if tab.is_some_and(|id| this.active_workspace_tab_id() != id) {
+                        return false;
+                    }
                     if this.generations.get(key) != Some(&generation) {
                         return false;
                     }
@@ -331,7 +366,7 @@ impl GpuTube {
                 None if self.local_data() => self.load_local_subs(cx),
                 None if !self.cfg.has_auth() => self.load_anon(cx),
                 None => {
-                    self.fetch(cx, "subs", |s| &mut s.subs.groups, Some("subs".into()), |cfg, on| yt::subscriptions(cfg, on));
+                    self.fetch_tab(cx, "subs", |s| &mut s.subs.groups, Some("subs".into()), |cfg, on| yt::subscriptions(cfg, on));
                     if !matches!(self.feed, Load::Loading(_)) {
                         self.fetch(cx, "feed", |s| &mut s.feed, Some("feed".into()), |cfg, on| yt::feed(cfg, on));
                     }
@@ -344,7 +379,7 @@ impl GpuTube {
                 Some(_) => self.load_group_videos(Tab::Playlists, cx),
                 None if self.local_data() => self.load_local_playlists(cx),
                 None => {
-                    self.fetch(cx, "playlists", |s| &mut s.playlists.groups, Some("playlists".into()), |cfg, on| yt::playlists(cfg, on));
+                    self.fetch_tab(cx, "playlists", |s| &mut s.playlists.groups, Some("playlists".into()), |cfg, on| yt::playlists(cfg, on));
                 }
             },
         }
@@ -449,7 +484,7 @@ impl GpuTube {
         // A new query replaces the old results right away instead of after it finishes.
         self.search = Load::Idle;
         let filter = self.search_filter;
-        self.fetch(cx, "search", |s| &mut s.search, None, move |cfg, on| yt::search(cfg, &query, filter, on));
+        self.fetch_tab(cx, "search", |s| &mut s.search, None, move |cfg, on| yt::search(cfg, &query, filter, on));
     }
 
     /// Search a suggestion. Guarded so a mouse-down and the following click don't both run it.
@@ -734,9 +769,9 @@ impl GpuTube {
         let cache = Some(format!("group-{}{suffix}", group.id));
         self.browser(tab).videos = Load::Idle;
         if tab == Tab::Subscriptions {
-            self.fetch(cx, "subs.videos", |s| &mut s.subs.videos, cache, move |cfg, on| yt::group_videos(cfg, &url, on));
+            self.fetch_tab(cx, "subs.videos", |s| &mut s.subs.videos, cache, move |cfg, on| yt::group_videos(cfg, &url, on));
         } else {
-            self.fetch(cx, "playlists.videos", |s| &mut s.playlists.videos, cache, move |cfg, on| {
+            self.fetch_tab(cx, "playlists.videos", |s| &mut s.playlists.videos, cache, move |cfg, on| {
                 yt::playlist_videos(cfg, &url, on)
             });
         }

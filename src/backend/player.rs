@@ -233,6 +233,12 @@ impl Player {
         }
     }
 
+    pub fn set_paused(&self, paused: bool) {
+        if let Some(m) = &self.active {
+            m.set_paused(paused);
+        }
+    }
+
     pub fn seek_relative(&self, secs: f64) {
         if let Some(m) = &self.active {
             m.seek_relative(secs);

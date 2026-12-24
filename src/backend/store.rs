@@ -496,6 +496,36 @@ pub enum ScrollbarMode {
     Always,
 }
 
+/// Where the workspace tab strip sits around the main panes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabPosition {
+    #[default]
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl TabPosition {
+    pub fn vertical(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+}
+
+/// How vertical tabs present themselves; horizontal tabs always show their names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerticalTabStyle {
+    /// Narrow rail with the tab's initial.
+    #[default]
+    Compact,
+    /// Wide sidebar with truncated tab names.
+    Expanded,
+    /// A thin edge until hovered, then the wide sidebar.
+    Hover,
+}
+
 /// In-app preferences, written by gputube itself (~/.config/gputube/settings.json).
 /// Kept apart from config.toml so saving never rewrites the user's hand-edited file.
 #[derive(Clone, Serialize, Deserialize)]
@@ -542,6 +572,10 @@ pub struct Settings {
     pub light_theme: bool,
     /// Skip optional menu, panel and toast fades; playback controls stay immediate.
     pub reduce_motion: bool,
+    /// Workspace tab strip placement around the main panes.
+    pub tab_position: TabPosition,
+    /// Vertical tab strip presentation (when `tab_position` is left or right).
+    pub vertical_tabs: VerticalTabStyle,
     /// Ctrl+K quick jump categories.
     pub quick_jump_tabs: bool,
     pub quick_jump_channels: bool,
@@ -667,6 +701,8 @@ impl Default for Settings {
             window_buttons: !cfg!(windows),
             light_theme: true,
             reduce_motion: false,
+            tab_position: TabPosition::default(),
+            vertical_tabs: VerticalTabStyle::default(),
             quick_jump_tabs: true,
             quick_jump_channels: true,
             quick_jump_playlists: true,
@@ -923,6 +959,22 @@ mod tests {
     #[test]
     fn local_only_is_off_by_default() {
         assert!(!Settings::default().local_only);
+    }
+
+    #[test]
+    fn workspace_tab_settings_default_to_top_and_compact() {
+        let s = Settings::default();
+        assert_eq!(s.tab_position, TabPosition::Top);
+        assert_eq!(s.vertical_tabs, VerticalTabStyle::Compact);
+        // Older settings.json files take the defaults, while saved positions round-trip.
+        let legacy: Settings = serde_json::from_value(serde_json::json!({"light_theme": true})).unwrap();
+        assert_eq!(legacy.tab_position, TabPosition::Top);
+        assert_eq!(legacy.vertical_tabs, VerticalTabStyle::Compact);
+        let saved: Settings = serde_json::from_value(serde_json::json!({
+            "tab_position": "left", "vertical_tabs": "hover"
+        })).unwrap();
+        assert_eq!(saved.tab_position, TabPosition::Left);
+        assert_eq!(saved.vertical_tabs, VerticalTabStyle::Hover);
     }
 
     #[test]

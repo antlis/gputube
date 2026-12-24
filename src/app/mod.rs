@@ -43,12 +43,14 @@ mod session;
 mod settings;
 mod state;
 mod subscriptions;
+mod tabs;
 mod subtitles;
 mod video_info;
 mod view;
 
 pub(crate) use state::*;
 pub(crate) use palette::*;
+pub(crate) use tabs::{ClosedTab, WorkspaceTab};
 pub(crate) use playlist_edit::{Owner, PlaylistEdit};
 pub(crate) use subscriptions::*;
 pub(crate) use settings::*;
@@ -138,6 +140,18 @@ pub(crate) struct GpuTube {
     pub(crate) drag_from: (f32, f32),
     pub(crate) continue_scroll: UniformListScrollHandle,
     pub(crate) tab: Tab,
+    /// Workspace tabs: one active browsing page, the rest their saved snapshots.
+    pub(crate) tabs: Vec<WorkspaceTab>,
+    pub(crate) active_tab: usize,
+    pub(crate) next_tab_id: u64,
+    pub(crate) closed_tabs: Vec<ClosedTab>,
+    /// The restored tab had an in-flight browser load that must be restarted.
+    pub(crate) pending_tab_reload: bool,
+    /// Pointer over an auto-hiding vertical tab rail.
+    pub(crate) tabs_hovered: bool,
+    /// Horizontal tab strip's "All tabs" popover and the focus ring to restore.
+    pub(crate) workspace_tabs_menu: bool,
+    pub(crate) tabs_menu_return: Option<GBounds<GPixels>>,
     pub(crate) subs: Browser,
     pub(crate) yt_history: Load<Video>,
     /// YouTube's token for the history page after the one on screen; None when there is none.
@@ -622,6 +636,14 @@ impl GpuTube {
             drag_from: (0., 0.),
             continue_scroll: UniformListScrollHandle::new(),
             tab,
+            tabs: Vec::new(),
+            active_tab: 0,
+            next_tab_id: 1,
+            closed_tabs: Vec::new(),
+            pending_tab_reload: false,
+            tabs_hovered: false,
+            workspace_tabs_menu: false,
+            tabs_menu_return: None,
             subs: Browser::new(),
             yt_history: Load::Idle,
             yt_history_next: None,
@@ -840,6 +862,7 @@ impl GpuTube {
             _poll: poll,
             wake_poll,
         };
+        app.init_workspace_tabs();
         if deduped_local_subs {
             let rx = store::save_data_queued("local_subscriptions", app.local_subs.clone());
             blocking::unblock(move || {

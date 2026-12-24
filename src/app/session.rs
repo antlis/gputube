@@ -71,7 +71,7 @@ impl GpuTube {
                 self.save_editable = Some(None);
             }
             if matches!(self.playlists.groups, Load::Idle) {
-                self.fetch(cx, "playlists", |s| &mut s.playlists.groups, Some("playlists".into()), |cfg, on| yt::playlists(cfg, on));
+                self.fetch_tab(cx, "playlists", |s| &mut s.playlists.groups, Some("playlists".into()), |cfg, on| yt::playlists(cfg, on));
             }
         }
     }
@@ -478,7 +478,7 @@ impl GpuTube {
             Auth::Device.save();
             self.account = None;
             account::forget();
-            self.forget_account_lists();
+            self.forget_account_lists(cx);
             self.reload_auth(cx);
             // The switcher is in Settings, so `reload_auth`'s load_tab does nothing: load the
             // account's lists now instead of waiting for the next tab visit.
@@ -499,20 +499,20 @@ impl GpuTube {
 
     /// Start the subscriptions, feed, playlists and history loads for the active account.
     fn load_account_lists(&mut self, cx: &mut Context<Self>) {
-        self.fetch(cx, "subs", |s| &mut s.subs.groups, Some("subs".into()), |cfg, on| yt::subscriptions(cfg, on));
+        self.fetch_tab(cx, "subs", |s| &mut s.subs.groups, Some("subs".into()), |cfg, on| yt::subscriptions(cfg, on));
         if !matches!(self.feed, Load::Loading(_)) {
             self.fetch(cx, "feed", |s| &mut s.feed, Some("feed".into()), |cfg, on| yt::feed(cfg, on));
         }
         if self.subs_live {
             self.load_live(cx);
         }
-        self.fetch(cx, "playlists", |s| &mut s.playlists.groups, Some("playlists".into()), |cfg, on| yt::playlists(cfg, on));
+        self.fetch_tab(cx, "playlists", |s| &mut s.playlists.groups, Some("playlists".into()), |cfg, on| yt::playlists(cfg, on));
         self.load_yt_history(cx);
     }
 
     /// Drop the previous account's cached subscriptions, playlists and history (memory,
     /// in-flight fetches and disk) so the new account loads its own lists.
-    fn forget_account_lists(&mut self) {
+    fn forget_account_lists(&mut self, cx: &mut Context<Self>) {
         for key in ["subs", "subs.videos", "subs.live", "feed", "history", "playlists", "playlists.videos", "recs", "watch-later"] {
             *self.generations.entry(key).or_insert(0) += 1;
         }
@@ -530,7 +530,10 @@ impl GpuTube {
         self.recs_more_requested = false;
         self.status = None;
         self.status_requested = None;
+        self.reset_workspace_tabs();
         if self.local_data() {
+            self.load_local_subs(cx);
+            self.refresh_local_playlists();
             return;
         }
         self.subs.groups = Load::Idle;
@@ -784,6 +787,7 @@ impl GpuTube {
         // No open channels behind the tabs that just disappeared.
         self.subs.open = None;
         self.playlists.open = None;
+        self.reset_workspace_tabs();
         if self.local_data() {
             self.load_local_subs(cx);
             self.refresh_local_playlists();
