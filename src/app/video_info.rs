@@ -256,6 +256,7 @@ impl GpuTube {
             if draft.parent == id {
                 window.focus(&self.comments_reply_focus);
                 cx.notify();
+                return;
             }
             // An in-flight reply owns the draft until it completes; don't replace its target.
             if draft.sending { return; }
@@ -432,9 +433,8 @@ impl GpuTube {
             .is_some_and(|c| c.replies.is_empty() && c.reply_token.is_some());
         if needs_load {
             self.load_comment_replies(comment_id, cx);
-        } else {
-            cx.notify();
         }
+        cx.notify();
     }
 
     /// Continue loading replies for an already-expanded thread.

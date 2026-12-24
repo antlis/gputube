@@ -725,8 +725,12 @@ impl GpuTube {
         if let Some(e) = comments_failed {
             return self.failed_with(&e, cx, Self::retry_comments);
         }
-        if let Some(p) = self.placeholder(&self.comments, "No comments.", Rows::Comments) {
-            return p;
+        let empty_with_composer = matches!(&self.comments, Load::Ready(v) if v.is_empty())
+            && self.comments_create_params.is_some() && self.cfg.has_cookie_auth();
+        if !empty_with_composer {
+            if let Some(p) = self.placeholder(&self.comments, "No comments.", Rows::Comments) {
+                return p;
+            }
         }
         self.sync_reply_trees();
         let selected_sort = self.comments_sort.as_deref();
@@ -768,7 +772,9 @@ impl GpuTube {
         let loading_more = self.comments_more_loading;
         let more_error = self.comments_more_error.clone();
         let more_available = self.comments_next.is_some();
-        if loading_more || more_error.is_some() || more_available {
+        if empty_with_composer {
+            list = list.child(div().p_3().flex().justify_center().text_xs().text_color(themed(MUTED)).child("No comments yet."));
+        } else if loading_more || more_error.is_some() || more_available {
             let mut footer = div().p_3().flex().flex_col().items_center().gap_2();
             if let Some(e) = more_error.as_ref() {
                 footer = footer.child(div().max_w(px(520.)).text_xs().text_color(themed(MUTED)).child(format!("Couldn't load more comments: {e}")));

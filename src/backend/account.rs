@@ -586,7 +586,7 @@ impl Account {
         };
         let page = self.post("next", json!({ "continuation": token }))?;
         let parsed = parse_comment_page(&page);
-        if continuation.is_none() && parsed.comments.is_empty() {
+        if continuation.is_none() && comment_page_is_unrecognized_empty(&parsed) {
             return Err("empty comments page".into());
         }
         Ok(parsed)
@@ -1765,16 +1765,26 @@ fn comment_from_thread(thread: &Value, payloads: &CommentPayloads) -> Option<Com
 
 fn comment_page_items(page: &Value) -> Vec<&Value> {
     let mut out = Vec::new();
-    if let Some(endpoints) = page["onResponseReceivedEndpoints"].as_array() {
-        for ep in endpoints {
-            for key in ["reloadContinuationItemsCommand", "appendContinuationItemsAction"] {
-                if let Some(items) = ep.get(key).and_then(|c| c.get("continuationItems")).and_then(Value::as_array) {
-                    out.extend(items.iter());
+    for list in ["onResponseReceivedEndpoints", "onResponseReceivedActions"] {
+        if let Some(endpoints) = page[list].as_array() {
+            for ep in endpoints {
+                for key in ["reloadContinuationItemsCommand", "appendContinuationItemsAction"] {
+                    if let Some(items) = ep.get(key).and_then(|c| c.get("continuationItems")).and_then(Value::as_array) {
+                        out.extend(items.iter());
+                    }
                 }
             }
         }
     }
     out
+}
+
+/// A first comments page with neither comments nor header/continuation data is a shape we
+/// didn't recognize, so `yt::comments` can still try the next account or yt-dlp. A real
+/// empty comments tab (header with create params, count or sorts) stays an empty page.
+fn comment_page_is_unrecognized_empty(page: &CommentPage) -> bool {
+    page.comments.is_empty() && page.next.is_none() && page.total.is_none()
+        && page.sorts.is_empty() && page.create_params.is_none()
 }
 
 fn comment_header(page: &Value) -> (Option<String>, Vec<CommentSort>, Option<String>) {
@@ -1824,7 +1834,7 @@ fn parse_comment_page(page: &Value) -> CommentPage {
             next = continuation_of_item(item);
         }
     }
-    if items.is_empty() {
+    if comments.is_empty() {
         walk(page, &mut |key, thread| {
             if key == "commentThreadRenderer" {
                 if let Some(comment) = comment_from_thread(thread, &payloads) {
@@ -2754,5 +2764,45 @@ mod tests {
         assert_eq!(parsed.replies[1].likes, Some(5));
         assert!(parsed.replies[1].creator);
         assert_eq!(parsed.next.as_deref(), Some("reply-next"));
+    }
+
+    #[test]
+    fn response_actions_pages_parse_items_and_replies() {
+        let page = json!({
+            "onResponseReceivedActions": [{"appendContinuationItemsAction": {"continuationItems": [
+                {"commentThreadRenderer": {"comment": {"commentRenderer": {
+                    "commentId": "a1", "contentText": {"simpleText": "Action comment"}
+                }}}},
+                {"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "more"}}}}
+            ]}}]
+        });
+        let parsed = parse_comment_page(&page);
+        assert_eq!(parsed.comments.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["a1"]);
+        assert_eq!(parsed.next.as_deref(), Some("more"));
+
+        let replies = parse_comment_replies_page(&json!({
+            "onResponseReceivedActions": [{"appendContinuationItemsAction": {"continuationItems": [
+                {"commentRenderer": {"commentId": "r1", "contentText": {"simpleText": "Action reply"}}}
+            ]}}]
+        }));
+        assert_eq!(replies.replies.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["r1"]);
+    }
+
+    #[test]
+    fn header_only_comment_page_is_a_valid_empty_page() {
+        let page = parse_comment_page(&json!({
+            "onResponseReceivedActions": [{"appendContinuationItemsAction": {"continuationItems": [
+                {"commentsHeaderRenderer": {
+                    "countText": {"simpleText": "0 Comments"},
+                    "createRenderer": {"commentSimpleboxRenderer": {"submitButton": {"buttonRenderer": {
+                        "serviceEndpoint": {"createCommentEndpoint": {"createCommentParams": "create-empty"}}
+                    }}}}
+                }}
+            ]}}]
+        }));
+        assert!(page.comments.is_empty());
+        assert_eq!(page.create_params.as_deref(), Some("create-empty"));
+        assert!(!comment_page_is_unrecognized_empty(&page));
+        assert!(comment_page_is_unrecognized_empty(&CommentPage::default()));
     }
 }

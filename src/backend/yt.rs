@@ -426,15 +426,10 @@ pub fn comments(cfg: &Config, video_id: &str, continuation: Option<&str>, limit:
     if let Some(page) = debug_comment_page(continuation) {
         return page;
     }
-    let mut empty_page = None;
     match any_account(cfg, |a| a.comments(video_id, continuation)) {
-        Ok(page) if continuation.is_some() || !page.comments.is_empty() => {
+        Ok(page) => {
             yt_timing_comments(&format!("innertube comments ({})", page.comments.len()), start);
             return Ok(page);
-        }
-        Ok(page) => {
-            yt_timing_comments("innertube comments empty, trying yt-dlp", start);
-            empty_page = Some(page);
         }
         Err(e) if continuation.is_none() => yt_timing_comments(&format!("innertube comments failed ({e})"), start),
         Err(e) => return Err(e),
@@ -490,11 +485,6 @@ pub fn comments(cfg: &Config, video_id: &str, continuation: Option<&str>, limit:
         ..Default::default()
     }).collect::<Vec<_>>();
     yt_timing_comments(&format!("yt-dlp comments ({})", comments.len()), start);
-    if comments.is_empty() {
-        if let Some(page) = empty_page {
-            return Ok(page);
-        }
-    }
     Ok(CommentPage { comments, ..Default::default() })
 }
 
