@@ -4,6 +4,10 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## Unreleased
+
+- **Workspace tabs**: open multiple browsing pages at once with **Ctrl+T** (new home tab), **Ctrl+W** (close; Ctrl+Shift+W in Vim mode because Ctrl+W is the resize prefix), **Ctrl+Shift+T** (reopen closed), **Ctrl+Tab / Ctrl+Shift+Tab** and **Ctrl+1–9** to switch. Each tab keeps its own left page, search, filters, scroll, selection, open video and lower-pane tab while the account, shared player, Up next, downloads and media caches stay app-wide; switching restores that tab's video at its saved position. **Open in new tab** in the video menu and **Ctrl/Cmd-click** on a list row open a video in a new tab while the old page stays put. Tabs appear when a second top tab opens, or always when placed elsewhere; Settings → Appearance adds **Tab position** (Top, Bottom, Left, Right) and **Vertical tabs** (Icons, Expanded, Reveal on hover). The horizontal strip has an **All tabs** popover, and Ctrl+K lists open workspace tabs plus new/close/reopen/next/previous commands.
+
 ## 0.60.0 - 2026-12-24
 
 - **Autoplay switch**: an **Autoplay** toggle now sits in the hover controls' top-right corner, like YouTube's, and the controls shown when hover controls are disabled have the same switch plus an elapsed / total time readout. Both update Settings → Playback → *Autoplay next* immediately without reloading playback; turned off, playback stops at the end of the video, and turning it back on after a video ended applies to the next one instead of starting one right away. **Turn autoplay off/on** is also a command under Ctrl+K.

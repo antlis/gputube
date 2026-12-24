@@ -130,15 +130,15 @@ impl GpuTube {
         if !self.tab_overflow {
             return None;
         }
-        let win_w = f32::from(window.viewport_size().width);
-        let left_px = if self.right_collapsed { win_w } else { win_w * self.column_fraction() };
+        let (content_x, content_y, content_w, _) = self.workspace_content_bounds(window);
+        let left_px = if self.right_collapsed { content_w } else { content_w * self.column_fraction() };
         let (_, hidden, _) = self.header_tabs_layout(left_px);
         if hidden.is_empty() {
             self.close_tab_overflow();
             cx.notify();
             return None;
         }
-        let left = (left_px - 212.).max(8.);
+        let left = (content_x + left_px - 212.).max(content_x + 8.);
         Some(
             div()
                 .absolute()
@@ -163,7 +163,7 @@ impl GpuTube {
                         .id("tab-overflow-menu")
                         .absolute()
                         .left(px(left))
-                        .top(px(HEADER_H))
+                        .top(px(content_y + HEADER_H))
                         .w(px(204.))
                         .py_1()
                         .rounded_md()

@@ -26,7 +26,10 @@ Comfortable densities, and verifies the design foundations in real pixels:
   hide quick-jump categories, and pasted YouTube links route from the top;
 - current-video actions include Copy link and Copy link at current time, copy
   their real URLs to the clipboard, and Up next toggles are reflected in its store;
-- notice toasts copy and dismiss, and right-clicking the player surface opens its menu before playback.
+- notice toasts copy and dismiss, and right-clicking the player surface opens its menu before playback;
+- workspace tabs: Ctrl-click opens a video in a new tab, the top strip appears with multiple tabs,
+  Ctrl+Tab restores pages/videos, the all-tabs popover and mouse close/reopen work, and an
+  auto-hiding left rail expands on hover.
 
 Run with the project's Nix environment (or an equivalent system setup):
 
@@ -114,7 +117,7 @@ def count_matching(pixels, w, h, pred, x0, y0, x1, y1):
     return found[4] if found else 0
 
 
-def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, extra_history=0, reduce_motion=True, with_channels=False, with_live=False):
+def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, extra_history=0, reduce_motion=True, with_channels=False, with_live=False, tab_position="top", vertical_tabs="compact"):
     cfg = root / "XDG_CONFIG_HOME/gputube"
     cfg.mkdir(parents=True)
     (cfg / "settings.json").write_text(json.dumps(dict(
@@ -124,6 +127,7 @@ def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, e
         light_theme=theme == "light", vim=True, shorts=True, continue_height=128.0 if compact else 168.0,
         player=0.45, split=split, mpv_args="--ao=null --vo=null", video_controls=False,
         notifications=False, reduce_motion=reduce_motion,
+        tab_position=tab_position, vertical_tabs=vertical_tabs,
     )))
     data = root / "XDG_DATA_HOME/gputube"
     data.mkdir(parents=True)
@@ -185,7 +189,8 @@ def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, e
 
 class Session:
     def __init__(self, root, theme, out_dir, compact=True, with_playlists=False, label=None,
-                 split=0.45, extra_history=0, reduce_motion=True, with_channels=False, with_live=False):
+                 split=0.45, extra_history=0, reduce_motion=True, with_channels=False, with_live=False,
+                 tab_position="top", vertical_tabs="compact"):
         self.root = root
         self.theme = theme
         self.compact = compact
@@ -195,6 +200,8 @@ class Session:
         self.reduce_motion = reduce_motion
         self.with_channels = with_channels
         self.with_live = with_live
+        self.tab_position = tab_position
+        self.vertical_tabs = vertical_tabs
         self.label = label or f"{theme}-{'compact' if compact else 'comfortable'}"
         self.out_dir = out_dir
         self.stack = ExitStack()
@@ -229,7 +236,8 @@ class Session:
             (root / name).mkdir(mode=0o700)
             env[name] = str(root / name)
         write_fixture(root, self.theme, self.compact, self.with_playlists, self.split, self.extra_history,
-                      self.reduce_motion, self.with_channels, self.with_live)
+                      self.reduce_motion, self.with_channels, self.with_live,
+                      self.tab_position, self.vertical_tabs)
         env.pop("WAYLAND_DISPLAY", None)
         env.update(LIBGL_ALWAYS_SOFTWARE="1", DBUS_SESSION_BUS_ADDRESS="disabled:",
                    I3SOCK=str(root / "i3.sock"), GPUTUBE_TIMING="1")
@@ -343,6 +351,13 @@ class Session:
     def click_client(self, x, y):
         sp.run(["xdotool", "mousemove", str(self.x + x), str(self.y + y), "click", "1"],
                env=self.env, check=True, timeout=5)
+
+    def ctrl_click_client(self, x, y):
+        sp.run(["xdotool", "keydown", "ctrl"], env=self.env, check=True, timeout=5)
+        try:
+            self.click_client(x, y)
+        finally:
+            sp.run(["xdotool", "keyup", "ctrl"], env=self.env, check=True, timeout=5)
 
     def right_click(self, x, y):
         sp.run(["xdotool", "mousemove", str(self.x + x), str(self.y + y), "click", "3"],
@@ -759,9 +774,9 @@ def exercise_theme(session, theme, palette, screenshots, compact):
     bounds = wait(lambda: find_menu_bounds(session.capture()), timeout=8)
     menu_top, menu_left = bounds
     shot("history-menu")
-    # Row-menu height: title, browser, download, both copy actions, separate-window and Up next
-    # rows precede Remove from history (36 px rows after the 32 px title and menu padding).
-    session.click_client(menu_left + 120, menu_top + 290)
+    # Row-menu height: title, browser, download, both copy actions, separate-window, open-in-new-tab
+    # and Up next rows precede Remove from history (36 px rows after the 32 px title and menu padding).
+    session.click_client(menu_left + 120, menu_top + 326)
     wait(lambda: row_has(session.capture(), palette["SELECTED"], 1), timeout=8)
     shot("history-removed")
     session.key("ctrl+z")
@@ -1199,7 +1214,7 @@ def run_settings_case(theme, root, out_dir):
                 time.sleep(0.25)
                 screenshots.append(session.save(f"{session.label}-appearance.png"))
                 assert not saved().get("reduce_motion"), f"{theme}-settings: reduce_motion started on"
-                session.click_client(544, 541)
+                session.click_client(544, 648)
                 wait(lambda: saved().get("reduce_motion") is True, timeout=3)
                 screenshots.append(session.save(f"{session.label}-motion-on.png"))
 
@@ -1483,6 +1498,158 @@ def run_quick_jump_case(theme, root, out_dir):
     return case
 
 
+def run_tabs_case(theme, root, out_dir):
+    """Workspace tabs: top strip appears with a second tab, restores page/video, closes and reopens."""
+    palette = THEMES[theme]
+    screenshots = []
+    label = f"{theme}-tabs"
+    case = dict(name=label, title=f"{theme.capitalize()} horizontal workspace tabs and open-in-new-tab", status="passed",
+                duration_ms=0, screenshots=screenshots, video=None, video_preview=None)
+    session = Session(root, theme, out_dir, True, with_playlists=True, label=label)
+    try:
+        with session:
+            try:
+                def shot(name):
+                    screenshots.append(session.save(f"{label}-{name}.png"))
+
+                def strip_shown():
+                    data = session.capture()
+                    return near(session.png(data, 4, 2), palette["PANEL"], 2)
+
+                def strip_hidden():
+                    data = session.capture()
+                    return near(session.png(data, 4, 2), palette["BG"], 2)
+
+                def accent_in(x0, x1):
+                    return count_matching(session.capture(), session.w, session.h,
+                                          lambda c: near(c, palette["ACCENT"], 6), x0, 0, x1, 39)
+
+                def is_green(c):
+                    return c[1] > 100 and c[1] > c[0] * 1.8 and c[1] > c[2] * 1.8
+
+                def right_green():
+                    return count_matching(session.capture(), session.w, session.h,
+                                          is_green, int(session.w * 0.48), 40, session.w, min(session.h, 460))
+
+                def first_green_row():
+                    data = session.capture()
+                    for y in range(80, min(session.h - 40, 520)):
+                        count = 0
+                        for x in range(8, min(130, int(session.w * 0.45))):
+                            if is_green(session.png(data, x, y)):
+                                count += 1
+                        if count > 45:
+                            return y
+                    return None
+
+                time.sleep(0.8)
+                wait(strip_hidden, timeout=4)
+                shot("start")
+                session.key("2")
+                row_y = wait(first_green_row, timeout=6) + 20
+                time.sleep(0.3)
+                session.ctrl_click_client(190, row_y)
+                wait(lambda: accent_in(190, min(session.w, 370)) > 80, timeout=8)
+                wait(lambda: right_green() > 20000, timeout=8)
+                shot("new-tab-playing")
+
+                session.key("ctrl+Tab")
+                wait(lambda: accent_in(0, 185) > 80, timeout=5)
+                wait(lambda: right_green() < 3000, timeout=5)
+                shot("history-tab-restored")
+
+                session.key("ctrl+Tab")
+                wait(lambda: accent_in(190, min(session.w, 370)) > 80, timeout=5)
+                wait(lambda: right_green() > 20000, timeout=8)
+                shot("video-tab-restored")
+
+                # All-tabs popover lists both tabs and switches to the first.
+                session.click_client(session.w - 58, 19)
+                time.sleep(0.35)
+                shot("all-tabs")
+                session.click_client(session.w - 300, 100)
+                wait(lambda: accent_in(0, 185) > 80, timeout=5)
+                wait(lambda: right_green() < 3000, timeout=5)
+                shot("all-tabs-switched")
+
+                # Mouse close on the inactive second tab leaves one tab and hides the top strip.
+                session.click_client(350, 19)
+                wait(strip_hidden, timeout=5)
+                shot("mouse-closed")
+
+                # Reopen the closed tab: the top strip is back and the video tab is active again.
+                session.key("ctrl+shift+t")
+                wait(strip_shown, timeout=5)
+                wait(lambda: accent_in(190, min(session.w, 370)) > 80, timeout=5)
+                wait(lambda: right_green() > 20000, timeout=8)
+                shot("reopened")
+
+                # Direct tab clicks switch both ways.
+                session.click_client(92, 19)
+                wait(lambda: accent_in(0, 185) > 80, timeout=5)
+                wait(lambda: right_green() < 3000, timeout=5)
+                session.click_client(272, 19)
+                wait(lambda: accent_in(190, min(session.w, 370)) > 80, timeout=5)
+                wait(lambda: right_green() > 20000, timeout=8)
+                shot("mouse-switched")
+
+                # Vim mode keeps C-w for resize; Ctrl+Shift+W closes the active tab.
+                session.key("ctrl+shift+w")
+                wait(strip_hidden, timeout=5)
+                wait(lambda: right_green() < 3000, timeout=5)
+                shot("closed")
+            except Exception:
+                screenshots.append(session.save(f"{label}-failed.png"))
+                raise
+    except Exception as e:
+        case["status"] = "failed"
+        case["error"] = f"{type(e).__name__}: {e}"
+    return case
+
+
+def run_vertical_tabs_case(theme, root, out_dir):
+    """Vertical auto-hiding rail expands on hover; Ctrl+T keeps tabs in the left sidebar."""
+    palette = THEMES[theme]
+    screenshots = []
+    label = f"{theme}-vertical-tabs"
+    case = dict(name=label, title=f"{theme.capitalize()} vertical workspace tabs", status="passed",
+                duration_ms=0, screenshots=screenshots, video=None, video_preview=None)
+    session = Session(root, theme, out_dir, True, with_playlists=True, label=label,
+                      tab_position="left", vertical_tabs="hover")
+    try:
+        with session:
+            try:
+                def shot(name):
+                    screenshots.append(session.save(f"{label}-{name}.png"))
+
+                def accent(x0, x1):
+                    return count_matching(session.capture(), session.w, session.h,
+                                          lambda c: near(c, palette["ACCENT"], 6), x0, 0, x1, session.h)
+
+                time.sleep(0.8)
+                assert accent(0, 12) < 5, f"{label}: collapsed rail should not show accent"
+                shot("collapsed")
+                session.move_client(5, session.h // 2)
+                wait(lambda: accent(0, 70) > 80, timeout=5)
+                time.sleep(0.25)
+                shot("expanded-hover")
+                session.key("ctrl+t")
+                time.sleep(0.8)
+                wait(lambda: accent(0, 70) > 80, timeout=5)
+                shot("two-tabs-expanded")
+                session.move_client(session.w // 2, session.h // 2)
+                wait(lambda: accent(0, 12) < 5, timeout=5)
+                time.sleep(0.2)
+                shot("collapsed-again")
+            except Exception:
+                screenshots.append(session.save(f"{label}-failed.png"))
+                raise
+    except Exception as e:
+        case["status"] = "failed"
+        case["error"] = f"{type(e).__name__}: {e}"
+    return case
+
+
 def main():
     if not APP.exists():
         raise SystemExit(f"app binary not found: {APP} (build first)")
@@ -1523,7 +1690,8 @@ def main():
             results["cases"].append(case)
         for theme in ("dark", "light"):
             for name, runner in (("adaptive", run_adaptive_case), ("cinematic", run_cinematic_case),
-                                 ("settings", run_settings_case), ("quick-jump", run_quick_jump_case)):
+                                 ("settings", run_settings_case), ("quick-jump", run_quick_jump_case),
+                                 ("tabs", run_tabs_case), ("vertical-tabs", run_vertical_tabs_case)):
                 started = time.monotonic()
                 root = Path(tmp) / f"{theme}-{name}"
                 root.mkdir()

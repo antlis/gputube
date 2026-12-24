@@ -32,6 +32,11 @@ pub(crate) enum JumpAction {
     PlaySeparate,
     Like,
     Dislike,
+    NewTab,
+    CloseTab,
+    ReopenTab,
+    NextTab,
+    PrevTab,
 }
 
 /// Quick-jump query scope, from a leading prefix: `>`, `@`, `#`, `:` or `/`.
@@ -79,6 +84,7 @@ pub(crate) enum JumpTarget {
     Action(JumpAction),
     Search(String),
     Link { link: yt::YtLink, action: LinkAction },
+    WorkspaceTab(usize),
     Header,
 }
 
@@ -473,6 +479,37 @@ impl GpuTube {
             } else {
                 self.open_quick_jump(window, cx);
             }
+            return;
+        }
+        // Workspace tab keys reach the app even from focused search/filter fields.
+        if !self.quick_jump
+            && self.picker.is_none()
+            && !self.workspace_tabs_menu
+            && !self.show_keys
+            && self.queue_prompt.is_none()
+            && !self.quit_prompt
+            && !self.welcome_visible()
+            && (k.modifiers.control || k.modifiers.platform)
+            && !k.modifiers.alt
+        {
+            let shift = k.modifiers.shift;
+            if k.key.eq_ignore_ascii_case("t") {
+                if shift {
+                    self.reopen_closed_workspace_tab(window, cx);
+                } else {
+                    self.new_workspace_tab(window, cx);
+                }
+                cx.stop_propagation();
+            } else if k.key.eq_ignore_ascii_case("w") && (shift || !self.settings.vim) {
+                self.close_active_workspace_tab(window, cx);
+                cx.stop_propagation();
+            } else if k.key == "tab" {
+                self.cycle_workspace_tab(if shift { -1 } else { 1 }, window, cx);
+                cx.stop_propagation();
+            } else if let Ok(n @ 1..=9) = k.key.parse::<usize>() {
+                self.switch_workspace_tab_number(n, window, cx);
+                cx.stop_propagation();
+            }
         }
     }
 
@@ -783,6 +820,15 @@ impl GpuTube {
             }
         }
 
+        if self.settings.quick_jump_tabs && self.tabs.len() > 1 {
+            for (index, tab) in self.tabs.iter().enumerate() {
+                let title = self.workspace_tab_title(index);
+                let detail = if index == self.active_tab { "Open tab · current" } else { "Open tab" };
+                let icon = if index == self.active_tab { "check" } else { "cinematic" };
+                push_jump(&mut items, &mut seen, JumpItem::new(format!("workspace-tab:{}", tab.id), icon, title, detail, JumpTarget::WorkspaceTab(index)));
+            }
+        }
+
         if self.settings.quick_jump_channels {
             let mut channels: Vec<Group> = if self.local_data() {
                 self.local_subs.clone()
@@ -948,6 +994,11 @@ impl GpuTube {
 
         if self.settings.quick_jump_commands {
             push_jump(&mut items, &mut seen, JumpItem::new("action:search", "search", "Search YouTube", "Action", JumpTarget::Action(JumpAction::Search)));
+            push_jump(&mut items, &mut seen, JumpItem::new("action:new-tab", "add", "New workspace tab", "Action", JumpTarget::Action(JumpAction::NewTab)).with_aliases("nt"));
+            push_jump(&mut items, &mut seen, JumpItem::new("action:close-tab", "close", "Close workspace tab", "Action", JumpTarget::Action(JumpAction::CloseTab)).with_aliases("ct"));
+            push_jump(&mut items, &mut seen, JumpItem::new("action:reopen-tab", "recent", "Reopen closed workspace tab", "Action", JumpTarget::Action(JumpAction::ReopenTab)).with_aliases("rt"));
+            push_jump(&mut items, &mut seen, JumpItem::new("action:next-tab", "chevron-right", "Next workspace tab", "Action", JumpTarget::Action(JumpAction::NextTab)));
+            push_jump(&mut items, &mut seen, JumpItem::new("action:prev-tab", "chevron-left", "Previous workspace tab", "Action", JumpTarget::Action(JumpAction::PrevTab)));
             if matches!(self.tab, Tab::Subscriptions | Tab::Playlists | Tab::History | Tab::Downloads) {
                 push_jump(&mut items, &mut seen, JumpItem::new("action:filter", "sliders", "Filter this list", "Action", JumpTarget::Action(JumpAction::Filter)));
             }
@@ -1038,6 +1089,7 @@ impl GpuTube {
                 self.leave_search_for_jump();
                 self.play(video, queue, cx);
             }
+            JumpTarget::WorkspaceTab(index) => self.switch_workspace_tab(index, window, cx),
             JumpTarget::Lower(lower) => {
                 self.leave_search_for_jump();
                 self.show_lower(lower, cx);
@@ -1137,6 +1189,11 @@ impl GpuTube {
                 }
                 JumpAction::Like => self.toggle_like(cx),
                 JumpAction::Dislike => self.toggle_dislike(cx),
+                JumpAction::NewTab => self.new_workspace_tab(window, cx),
+                JumpAction::CloseTab => self.close_active_workspace_tab(window, cx),
+                JumpAction::ReopenTab => self.reopen_closed_workspace_tab(window, cx),
+                JumpAction::NextTab => self.cycle_workspace_tab(1, window, cx),
+                JumpAction::PrevTab => self.cycle_workspace_tab(-1, window, cx),
             },
         }
     }

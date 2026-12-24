@@ -32,7 +32,8 @@ pub(crate) fn option_page(table: &str, label: &str) -> Option<SettingsSection> {
             "Local only" | "Hide videos with words" => Some(Advanced),
             "Chapters" | "Description" | "Transcript" | "Comments" | "Watch later tab" => Some(Browsing),
             "Downloads tab" => Some(Downloads),
-            "Compact video rows" | "Window buttons" | "Light theme" | "Reduce motion" | "Scrollbars" => Some(Appearance),
+            "Compact video rows" | "Window buttons" | "Light theme" | "Reduce motion" | "Scrollbars"
+            | "Tab position" | "Vertical tabs" => Some(Appearance),
             "Vim mode" => Some(Shortcuts),
             _ => None,
         },
@@ -128,6 +129,8 @@ pub(crate) fn setting_jump_entries(settings: &Settings, has_account: bool, local
         }
     }
     for (label, hint, page, visible) in [
+        ("Tab position", "tabs strip horizontal vertical top bottom left right sidebar", Appearance, true),
+        ("Vertical tabs", "sidebar rail icons expanded reveal on hover", Appearance, true),
         ("Scrollbars", "hidden on hover always visible", Appearance, true),
         ("Source", "source youtube default home feed custom topics interests disabled", Recommendations, true),
         ("mpv source", "player direct native sabr streaming experimental", Playback, true),
@@ -402,6 +405,8 @@ mod tests {
         assert_eq!(keys.len(), entries.len());
         assert!(entries.iter().any(|entry| entry.key == toggle_setting_key("QUICK JUMP", "Quick jump: commands")));
         assert!(entries.iter().any(|entry| entry.key == choice_setting_key("Scrollbars")));
+        assert!(entries.iter().any(|entry| entry.key == choice_setting_key("Tab position")));
+        assert!(entries.iter().any(|entry| entry.key == choice_setting_key("Vertical tabs")));
         assert!(entries.iter().any(|entry| entry.key == text_setting_key("Hide videos with words")));
         assert!(entries.iter().any(|entry| entry.key == "action:connect-youtube"));
         assert!(entries.iter().any(|entry| entry.key == "action:import-data"));

@@ -30,7 +30,7 @@ impl GpuTube {
             cx.notify();
             return;
         }
-        self.fetch(cx, "playlists", |s| &mut s.playlists.groups, Some("playlists".into()), |cfg, on| yt::playlists(cfg, on));
+        self.fetch_tab(cx, "playlists", |s| &mut s.playlists.groups, Some("playlists".into()), |cfg, on| yt::playlists(cfg, on));
     }
 
     /// Start typing in the playlist field, with `text` already in it.

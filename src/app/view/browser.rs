@@ -658,7 +658,14 @@ impl GpuTube {
                         this.open_row_video_menu(more_video.clone(), more_queue.clone(), pos, in_history, more_playlist.clone(), window, cx);
                     }),
             )
-            .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.play(video.clone(), Some(queue.clone()), cx))
+            .on_click_hinted(&self.hint_reg(), cx, move |this, ev, window, cx| {
+                let mods = ev.modifiers();
+                if mods.control || mods.platform {
+                    this.open_video_in_new_tab(video.clone(), Some(queue.clone()), window, cx);
+                } else {
+                    this.play(video.clone(), Some(queue.clone()), cx);
+                }
+            })
     }
 
     /// Local watch state indexed by video id for the rows drawn this frame.

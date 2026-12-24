@@ -80,6 +80,11 @@ impl GpuTube {
             cx.notify();
             return;
         }
+        if k.key == "escape" && self.workspace_tabs_menu {
+            self.close_workspace_tabs_menu(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if k.key == "escape" && self.tab_overflow {
             self.close_tab_overflow();
             cx.stop_propagation();
@@ -192,7 +197,9 @@ impl GpuTube {
             return;
         }
         if k.key == "escape" {
-            if self.picker.is_some() {
+            if self.workspace_tabs_menu {
+                self.close_workspace_tabs_menu(window, cx);
+            } else if self.picker.is_some() {
                 self.close_picker(window, cx);
             } else if self.tab_overflow {
                 self.close_tab_overflow();
@@ -339,7 +346,9 @@ impl GpuTube {
                 return true;
             }
             if token == "escape" || token == "backspace" {
-                if self.picker.is_some() {
+                if self.workspace_tabs_menu {
+                    self.close_workspace_tabs_menu(window, cx);
+                } else if self.picker.is_some() {
                     self.close_picker(window, cx);
                 } else if self.tab_overflow {
                     self.close_tab_overflow();
@@ -470,12 +479,13 @@ impl GpuTube {
 
     pub(crate) fn kb_targets(&self, window: &Window) -> Vec<HintTarget> {
         let size = window.viewport_size();
+        let (content_x, _, content_w, _) = self.workspace_content_bounds(window);
         let divider_x = if self.left_collapsed {
-            px(0.)
+            px(content_x + 24.)
         } else if self.right_collapsed {
-            size.width
+            px(content_x + content_w)
         } else {
-            size.width * self.column_fraction()
+            px(content_x + content_w * self.column_fraction())
         };
         let registry = if self.video_menu.is_some() || self.tab_overflow { &self.menu_hint_targets } else { &self.hint_targets };
         let mut targets: Vec<HintTarget> = registry

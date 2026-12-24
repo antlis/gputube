@@ -84,6 +84,7 @@ pub(crate) const REPO_URL: &str = "https://github.com/antlis/gputube";
 
 /// A list being fetched. `Loading` already holds whatever has arrived (or the previous list
 /// during a refresh), so the UI can show it right away.
+#[derive(Clone)]
 pub(crate) enum Load<T> {
     Idle,
     Loading(Vec<T>),
@@ -157,6 +158,7 @@ pub(crate) enum ChannelView {
     Live,
 }
 
+#[derive(Clone)]
 pub(crate) struct Browser {
     pub(crate) groups: Load<Group>,
     pub(crate) open: Option<Group>,

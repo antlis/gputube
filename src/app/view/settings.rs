@@ -110,6 +110,7 @@ impl GpuTube {
                         let recs = (this.settings.recommendations, this.settings.custom_recs);
                         let previous = this.settings.native_sabr;
                         let scrollbars = this.settings.scrollbars;
+                        let tabs = (this.settings.tab_position, this.settings.vertical_tabs);
                         set(&mut this.settings, i);
                         this.settings.save();
                         if editing_topics || recs != (this.settings.recommendations, this.settings.custom_recs) {
@@ -118,6 +119,10 @@ impl GpuTube {
                                 window.blur();
                             }
                         } else if scrollbars != this.settings.scrollbars {
+                            cx.notify();
+                        } else if tabs != (this.settings.tab_position, this.settings.vertical_tabs) {
+                            this.tabs_hovered = false;
+                            this.sync_embed();
                             cx.notify();
                         } else {
                             this.apply_player_settings_with_source(previous != this.settings.native_sabr, cx);
@@ -1166,6 +1171,32 @@ impl GpuTube {
                 ),
             ));
         }
+        if show("Vertical tabs", "sidebar rail icons expanded reveal on hover", Appearance) {
+            use store::VerticalTabStyle::*;
+            const STYLES: [(&str, store::VerticalTabStyle); 3] = [("Icons", Compact), ("Expanded", Expanded), ("Reveal on hover", Hover)];
+            sections[0].1.insert(0, keyed_setting_row(
+                choice_setting_key("Vertical tabs"),
+                self.choice_row(
+                    "Vertical tabs",
+                    STYLES.iter().map(|(label, style)| (label.to_string(), self.settings.vertical_tabs == *style)).collect(),
+                    |s, i| s.vertical_tabs = STYLES[i].1,
+                    cx,
+                ),
+            ));
+        }
+        if show("Tab position", "tabs strip horizontal vertical top bottom left right sidebar", Appearance) {
+            use store::TabPosition::*;
+            const POSITIONS: [(&str, store::TabPosition); 4] = [("Top", Top), ("Bottom", Bottom), ("Left", Left), ("Right", Right)];
+            sections[0].1.insert(0, keyed_setting_row(
+                choice_setting_key("Tab position"),
+                self.choice_row(
+                    "Tab position",
+                    POSITIONS.iter().map(|(label, position)| (label.to_string(), self.settings.tab_position == *position)).collect(),
+                    |s, i| s.tab_position = POSITIONS[i].1,
+                    cx,
+                ),
+            ));
+        }
         let mut source_rows: Vec<SettingsRow> = Vec::new();
         if show("mpv source", "player direct native sabr streaming experimental", Playback) {
             let hint = {
@@ -1594,6 +1625,8 @@ mod tests {
             assert_eq!(option_page("SHOW", label), Some(page), "{label}");
         }
         assert_eq!(option_page("SHOW", "Scrollbars"), Some(Appearance));
+        assert_eq!(option_page("SHOW", "Tab position"), Some(Appearance));
+        assert_eq!(option_page("SHOW", "Vertical tabs"), Some(Appearance));
         assert_eq!(option_page("SHOW", "Recommendations"), Some(Recommendations));
         for (label, _, _) in &QUICK_JUMP_TOGGLES {
             assert_eq!(option_page("QUICK JUMP", label), Some(QuickJump), "{label}");

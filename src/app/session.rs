@@ -71,7 +71,7 @@ impl GpuTube {
                 self.save_editable = Some(None);
             }
             if matches!(self.playlists.groups, Load::Idle) {
-                self.fetch(cx, "playlists", |s| &mut s.playlists.groups, Some("playlists".into()), |cfg, on| yt::playlists(cfg, on));
+                self.fetch_tab(cx, "playlists", |s| &mut s.playlists.groups, Some("playlists".into()), |cfg, on| yt::playlists(cfg, on));
             }
         }
     }
@@ -499,14 +499,14 @@ impl GpuTube {
 
     /// Start the subscriptions, feed, playlists and history loads for the active account.
     fn load_account_lists(&mut self, cx: &mut Context<Self>) {
-        self.fetch(cx, "subs", |s| &mut s.subs.groups, Some("subs".into()), |cfg, on| yt::subscriptions(cfg, on));
+        self.fetch_tab(cx, "subs", |s| &mut s.subs.groups, Some("subs".into()), |cfg, on| yt::subscriptions(cfg, on));
         if !matches!(self.feed, Load::Loading(_)) {
             self.fetch(cx, "feed", |s| &mut s.feed, Some("feed".into()), |cfg, on| yt::feed(cfg, on));
         }
         if self.subs_live {
             self.load_live(cx);
         }
-        self.fetch(cx, "playlists", |s| &mut s.playlists.groups, Some("playlists".into()), |cfg, on| yt::playlists(cfg, on));
+        self.fetch_tab(cx, "playlists", |s| &mut s.playlists.groups, Some("playlists".into()), |cfg, on| yt::playlists(cfg, on));
         self.load_yt_history(cx);
     }
 
@@ -554,6 +554,7 @@ impl GpuTube {
         self.confirm_unsub = None;
         self.confirm_delete_playlist = None;
         self.confirm_clear_watched = false;
+        self.reset_workspace_tabs();
     }
 
     /// Pick up the login from disk again (config.toml + auth.json) after it changed, and let
@@ -802,6 +803,7 @@ impl GpuTube {
         self.data_import = DataImportState::Idle;
         self.connect = Connect::Idle;
         self.import_msg = Some((true, word.to_string()));
+        self.reset_workspace_tabs();
         self.sync_embed();
         cx.notify();
     }
