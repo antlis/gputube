@@ -6,6 +6,8 @@ may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
 ## Unreleased
 
+- **Live streams with browser/cookie login**: when a cookie-authenticated yt-dlp lookup returns `No video formats found!` (or another live-format failure), mpv's yt-dlp helper now retries the public live stream anonymously (Android client first, then default) before reporting the playback error. Members-only streams still try the signed-in cookie session first, and the original error is kept if every fallback fails.
+
 - **Copy playback errors**: the video-square error overlay now has **Copy error**, which copies the title, explanation, underlying player/yt-dlp detail and video URL to the clipboard for bug reports.
 
 ## 0.62.0 - 2026-12-24
