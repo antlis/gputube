@@ -887,6 +887,15 @@ pub fn run_shim() -> ! {
         // Android client (single-video lookups such as opening a link and metadata requests).
         code = run(&with_android_client(&fast), &stdout, &stderr);
     }
+    if single_video && code != 0 && code != 127 {
+        let anonymous = without_cookies(&fast);
+        if anonymous.as_slice() != fast {
+            code = run(&with_android_client(&anonymous), &stdout, &stderr);
+            if code != 0 {
+                code = run(&anonymous, &stdout, &stderr);
+            }
+        }
+    }
     if code == 127 {
         eprintln!("gputube: cannot run yt-dlp");
     }
