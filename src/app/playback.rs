@@ -92,6 +92,18 @@ fn playback_failure(raw: Option<&str>, connected: bool, kind: FailureKind) -> Pl
     PlaybackError { title: title.to_string(), explanation: explanation.to_string(), detail }
 }
 
+/// Plain-text report copied from the playback error overlay.
+pub(crate) fn playback_error_report(video: &Video, error: &PlaybackError) -> String {
+    let mut out = format!("{}\n\n{}", error.title, error.explanation);
+    if let Some(detail) = &error.detail {
+        out.push_str("\n\nPlayer detail: ");
+        out.push_str(detail);
+    }
+    out.push_str("\n\nVideo: ");
+    out.push_str(&video.url());
+    out
+}
+
 /// Bound startup IPC only. Slow connections fall back to the normal cadence.
 pub(super) fn poll_delay(loading: bool, elapsed: Duration, until_tick: Duration) -> Duration {
     if !loading || elapsed >= Duration::from_secs(3) { return until_tick; }
@@ -1156,6 +1168,28 @@ mod tests {
         let connected = playback_failure(Some(raw), true, FailureKind::Load);
         assert_eq!(connected.title, "YouTube requested verification");
         assert!(connected.explanation.contains("Your account is connected"));
+    }
+
+    #[test]
+    fn playback_error_report_includes_detail_and_url() {
+        let video = Video {
+            id: "DF5NvZXFIQM".into(),
+            title: "Live stream".into(),
+            channel: None,
+            channel_url: None,
+            duration: None,
+            short: false,
+            views: None,
+            watched: None,
+            live: true,
+        };
+        let error = playback_failure(Some("No video formats found!"), true, FailureKind::Load);
+        let report = playback_error_report(&video, &error);
+        assert!(report.starts_with("This video isn't available\n\n"));
+        assert!(report.contains("\n\nPlayer detail: No video formats found!"));
+        assert!(report.ends_with("\n\nVideo: https://www.youtube.com/watch?v=DF5NvZXFIQM"));
+        let no_detail = PlaybackError { title: "Failed".into(), explanation: "Try again".into(), detail: None };
+        assert_eq!(playback_error_report(&video, &no_detail), "Failed\n\nTry again\n\nVideo: https://www.youtube.com/watch?v=DF5NvZXFIQM");
     }
 
     #[test]

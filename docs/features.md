@@ -191,8 +191,9 @@ stay saved on this device whichever mode you choose.
   failed and likely causes — anonymous-playback or verification blocks, repeated 403/429
   rejections, unavailable/private/removed videos, network failures, or a stuck/stalled player —
   plus the underlying player detail when available. **Retry** starts a fresh lookup at the saved
-  position, and **Open in browser** opens the video on YouTube. Long details scroll inside the
-  square while both actions stay pinned at the bottom.
+  position, **Open in browser** opens the video on YouTube, and **Copy error** copies a plain-text
+  report with the explanation, player detail and video URL for filing a bug. Long details scroll
+  inside the square while the actions stay pinned at the bottom.
 - **mpv source** appears under Settings → Playback.
   Direct is the default. Native SABR (experimental) uses a separate
   [helper](../tools/sabr-probe/README.md) with no WebView. It can add up to

@@ -1047,6 +1047,7 @@ impl GpuTube {
         }
         if let Some(error) = self.playback_error.clone() {
             let open_video = video.clone();
+            let report = playback_error_report(video, &error);
             screen = screen.child(
                 div()
                     .id("playback-error")
@@ -1153,6 +1154,27 @@ impl GpuTube {
                                     .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.open_video_in_browser(&open_video, cx);
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("playback-copy-error")
+                                    .px_4()
+                                    .py(px(6.))
+                                    .rounded_full()
+                                    .bg(gpui::white().opacity(0.16))
+                                    .text_color(gpui::white())
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .cursor_pointer()
+                                    .hover(|d| d.bg(gpui::white().opacity(0.24)))
+                                    .child("Copy error")
+                                    .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        cx.write_to_clipboard(ClipboardItem::new_string(report.clone()));
+                                        this.notice = Some("Error details copied".into());
+                                        this.notice_seen = None;
+                                        cx.notify();
                                     }),
                             ),
                     ),
