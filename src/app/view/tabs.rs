@@ -1,9 +1,12 @@
 use super::*;
 
 impl GpuTube {
-    /// A single default-top tab needs no chrome; open another tab or choose another side.
+    /// A single default-top tab needs no chrome; other placements opt in, Hidden opts out.
     pub(crate) fn workspace_tabs_visible(&self) -> bool {
-        self.tabs.len() > 1 || self.settings.tab_position != store::TabPosition::Top
+        if self.settings.tab_position == store::TabPosition::Hidden {
+            return false;
+        }
+        self.tabs_chrome || self.tabs.len() > 1 || self.settings.tab_position != store::TabPosition::Top
     }
 
     fn vertical_tab_width_target(&self) -> f32 {
@@ -45,6 +48,8 @@ impl GpuTube {
         if let Some(anim) = &self.tabs_anim {
             if anim.done(now) {
                 self.tabs_anim = None;
+                // One settled frame releases the transition clip on the native video window.
+                window.request_animation_frame();
             } else {
                 window.request_animation_frame();
             }
@@ -388,11 +393,16 @@ impl GpuTube {
         let position = self.settings.tab_position;
         let style = self.settings.vertical_tabs;
         let width = self.vertical_tab_strip_width();
-        let content_width = self.vertical_tab_width_target();
+        let full_width = match style {
+            Expanded | Hover => 228.,
+            Compact => 52.,
+        };
+        // Keep the full layout while collapsing so the strip clips smoothly instead of
+        // snapping to the collapsed chevron at the start of the transition.
         let expanded = match style {
             Expanded => true,
             Compact => false,
-            Hover => self.tabs_hovered,
+            Hover => self.tabs_hovered || self.tabs_anim.is_some(),
         };
         let entries = self.tab_strip_entries();
         let reg = self.hint_reg();
@@ -411,7 +421,8 @@ impl GpuTube {
                 .tooltip(tip_left("New tab (Ctrl+T)"))
                 .on_click_hinted(&reg, cx, |this, _, window, cx| this.new_workspace_tab(window, cx))
         };
-        let collapsed_hover = style == Hover && !self.tabs_hovered;
+        let collapsed_hover = style == Hover && !expanded;
+        let content_width = if collapsed_hover { width } else { full_width };
         let inner = if collapsed_hover {
             div()
                 .size_full()

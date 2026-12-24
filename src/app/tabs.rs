@@ -201,6 +201,7 @@ impl GpuTube {
         self.tabs = vec![WorkspaceTab { id, state }];
         self.active_tab = 0;
         self.closed_tabs.clear();
+        self.tabs_chrome = self.settings.tab_position != store::TabPosition::Top;
     }
 
     /// Reset the workspace to one empty fresh tab when the account/session changes. Also drops
@@ -232,6 +233,7 @@ impl GpuTube {
         // The snapshot and the live fields must describe the same fresh tab.
         self.tabs.push(WorkspaceTab { id, state: state.clone() });
         self.active_tab = 0;
+        self.tabs_chrome = self.settings.tab_position != store::TabPosition::Top;
         self.apply_tab_state(state);
         self.sync_embed();
     }

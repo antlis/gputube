@@ -94,6 +94,15 @@ impl GpuTube {
         cx.notify();
     }
 
+    /// The In this video button toggles its picker like the other player-panel buttons.
+    pub(crate) fn toggle_chapters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker == Some(Picker::Chapters) {
+            self.close_picker(window, cx);
+        } else {
+            self.open_picker(Picker::Chapters, window, cx);
+        }
+    }
+
     pub(crate) fn show_chapter_tab(&mut self, tab: ChapterTab, window: &mut Window, cx: &mut Context<Self>) {
         if self.chapter_tab == tab {
             return;

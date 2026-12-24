@@ -2000,6 +2000,30 @@ def run_vertical_tabs_case(theme, root, out_dir):
                 wait(lambda: accent(0, 12) < 5, timeout=5)
                 time.sleep(0.2)
                 shot("collapsed-again")
+
+                # Closing back to one tab keeps the vertical strip; switching that single
+                # tab's position to Top must keep the horizontal strip reachable too.
+                session.key("ctrl+shift+w")
+                time.sleep(0.4)
+                session.key("ctrl+k")
+                time.sleep(0.25)
+                for ch in "tab position":
+                    session.key("space" if ch == " " else ch)
+                time.sleep(0.3)
+                session.key("Return")
+                time.sleep(0.7)
+                session.click_client(322, 287)  # Appearance → Tab position → Top
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["ACCENT"], 6),
+                                            0, 0, 185, 39) > 80, timeout=5)
+                time.sleep(0.2)
+                shot("top-one-tab")
+
+                # Hidden removes the entire strip.
+                session.click_client(535, 287)  # Appearance → Tab position → Hidden
+                wait(lambda: near(session.png(session.capture(), 4, 2), palette["BG"], 2), timeout=5)
+                time.sleep(0.2)
+                shot("hidden-one-tab")
             except Exception:
                 screenshots.append(session.save(f"{label}-failed.png"))
                 raise

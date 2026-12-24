@@ -145,7 +145,9 @@ impl GpuTube {
         }
         let resized = self.last_layout.content_w > 0. && (self.last_layout.content_w - target.content_w).abs() > 0.5;
         if self.last_layout.content_w <= 0. || resized {
-            self.layout_anim = None;
+            if self.layout_anim.take().is_some() {
+                window.request_animation_frame();
+            }
             self.last_layout = target;
             return target;
         }
@@ -159,6 +161,8 @@ impl GpuTube {
         if now.saturating_duration_since(anim.start).as_secs_f32() >= LAYOUT_ANIM_MS as f32 / 1000. {
             self.layout_anim = None;
             self.closing_picker = None;
+            // One settled frame releases the transition clip on the native video window.
+            window.request_animation_frame();
             return target;
         }
         window.request_animation_frame();

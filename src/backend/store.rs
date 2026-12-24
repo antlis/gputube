@@ -512,6 +512,8 @@ pub enum TabPosition {
     Bottom,
     Left,
     Right,
+    /// No tab strip; switch tabs with keyboard shortcuts or Ctrl+K.
+    Hidden,
 }
 
 impl TabPosition {
@@ -996,6 +998,8 @@ mod tests {
         })).unwrap();
         assert_eq!(saved.tab_position, TabPosition::Left);
         assert_eq!(saved.vertical_tabs, VerticalTabStyle::Hover);
+        let hidden: Settings = serde_json::from_value(serde_json::json!({ "tab_position": "hidden" })).unwrap();
+        assert_eq!(hidden.tab_position, TabPosition::Hidden);
     }
 
     #[test]

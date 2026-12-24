@@ -152,6 +152,10 @@ pub(crate) struct GpuTube {
     pub(crate) tabs_hovered: bool,
     /// Smooth width expansion/collapse of the vertical tab strip.
     pub(crate) tabs_anim: Option<TabStripAnim>,
+    /// Clip the native video to consecutive frames while panes are moving.
+    pub(crate) embed_clip: bool,
+    /// Once tab placement has been configured, keep the strip visible even with one tab.
+    pub(crate) tabs_chrome: bool,
     /// Horizontal tab strip's "All tabs" popover and the focus ring to restore.
     pub(crate) workspace_tabs_menu: bool,
     pub(crate) tabs_menu_return: Option<GBounds<GPixels>>,
@@ -916,6 +920,8 @@ impl GpuTube {
             closing_picker: None,
             picker_side: false,
             tabs_anim: None,
+            embed_clip: false,
+            tabs_chrome: false,
             picker: None,
             notice: None,
             notice_seen: None,
@@ -1083,7 +1089,7 @@ impl GpuTube {
                 "pip" => self.toggle_pip(cx),
                 "autoplay" => self.toggle_autoplay(cx),
                 "subtitles" => self.toggle_subtitles(cx),
-                "chapters" => self.open_picker(Picker::Chapters, window, cx),
+                "chapters" => self.toggle_chapters(window, cx),
                 "fullscreen" => {
                     if self.casting.is_none() {
                         self.player.set_fullscreen(!self.fullscreen);

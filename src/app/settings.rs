@@ -129,7 +129,7 @@ pub(crate) fn setting_jump_entries(settings: &Settings, has_account: bool, local
         }
     }
     for (label, hint, page, visible) in [
-        ("Tab position", "tabs strip horizontal vertical top bottom left right sidebar", Appearance, true),
+        ("Tab position", "tabs strip horizontal vertical top bottom left right sidebar hidden hide off", Appearance, true),
         ("Vertical tabs", "sidebar rail icons expanded reveal on hover", Appearance, true),
         ("Scrollbars", "hidden on hover always visible", Appearance, true),
         ("Source", "source youtube default home feed custom topics interests disabled", Recommendations, true),

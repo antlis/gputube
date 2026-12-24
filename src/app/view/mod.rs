@@ -50,6 +50,7 @@ impl Render for GpuTube {
         }
         if let (true, Some(video)) = (self.fullscreen, self.current.clone()) {
             // Only the video; f / Esc (here, or in mpv with its hotkeys on) and a double click leave fullscreen.
+            self.embed_clip = false;
             if window.focused(cx).is_none() {
                 window.focus(&self.root_focus);
             }
@@ -64,6 +65,7 @@ impl Render for GpuTube {
                 .children(self.render_video_menu(window, cx))
                 .children(self.render_quick_jump(window, cx));
         }
+        let tabs_anim_before = self.tabs_anim.is_some();
         self.step_vertical_tabs_anim(window);
         let auth = self.cfg.has_auth();
         let (_, _, content_w, _) = self.workspace_content_bounds(window);
@@ -73,7 +75,12 @@ impl Render for GpuTube {
             self.sync_embed();
         }
         let layout_target = self.target_layout_metrics(content_w, side_picker);
+        let layout_anim_before = self.layout_anim.is_some();
         let layout = self.animate_layout_metrics(window, layout_target);
+        self.embed_clip = tabs_anim_before
+            || self.tabs_anim.is_some()
+            || layout_anim_before
+            || self.layout_anim.is_some();
         let left_px = layout_target.left_w;
         // The row is tab_list() in order, the same order the number keys use. Signed in, Settings
         // is the gear on the right instead of a tab.
@@ -1015,15 +1022,22 @@ impl GpuTube {
             );
         }
         if let Some(embed) = self.embed.clone() {
+            let clip_to_previous = self.embed_clip;
             screen = screen.child(
-                canvas(|_, _, _| {}, move |b, _, window, _| {
+                canvas(|_, _, _| {}, move |b, _, window, cx| {
                     let s = window.scale_factor();
                     let px = |v: gpui::Pixels| (f32::from(v) * s).round();
                     let x = px(b.origin.x) as i32;
                     let y = px(b.origin.y) as i32;
                     let r = px(b.origin.x + b.size.width) as i32;
                     let bot = px(b.origin.y + b.size.height) as i32;
-                    embed.borrow_mut().place(x, y, (r - x).max(0) as u32, (bot - y).max(0) as u32, s);
+                    let (w, h) = ((r - x).max(0) as u32, (bot - y).max(0) as u32);
+                    let embed = embed.clone();
+                    // A native X11 child sits above the GPU surface. Move it only after
+                    // this frame is presented so it stays aligned with animated panels.
+                    window.defer(cx, move |_, _| {
+                        embed.borrow_mut().place(x, y, w, h, s, clip_to_previous);
+                    });
                 })
                 .absolute()
                 .top_0()

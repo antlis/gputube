@@ -194,7 +194,6 @@ impl GpuTube {
                         d.child(
                             div()
                                 .flex()
-                                .flex_wrap()
                                 .items_center()
                                 .flex_none()
                                 .gap_1()
@@ -468,7 +467,7 @@ impl GpuTube {
                     .mr_0()
                     .flex_none()
                     .when(ready, |d| d.on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
-                        this.open_picker(Picker::Chapters, window, cx);
+                        this.toggle_chapters(window, cx);
                     }))
                     .into_any_element(),
             );

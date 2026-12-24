@@ -122,6 +122,8 @@ impl GpuTube {
                             cx.notify();
                         } else if tabs != (this.settings.tab_position, this.settings.vertical_tabs) {
                             this.tabs_hovered = false;
+                            this.tabs_anim = None;
+                            this.tabs_chrome = true;
                             this.sync_embed();
                             cx.notify();
                         } else {
@@ -1192,9 +1194,9 @@ impl GpuTube {
                 ),
             ));
         }
-        if show("Tab position", "tabs strip horizontal vertical top bottom left right sidebar", Appearance) {
+        if show("Tab position", "tabs strip horizontal vertical top bottom left right sidebar hidden hide off", Appearance) {
             use store::TabPosition::*;
-            const POSITIONS: [(&str, store::TabPosition); 4] = [("Top", Top), ("Bottom", Bottom), ("Left", Left), ("Right", Right)];
+            const POSITIONS: [(&str, store::TabPosition); 5] = [("Top", Top), ("Bottom", Bottom), ("Left", Left), ("Right", Right), ("Hidden", Hidden)];
             sections[0].1.insert(0, keyed_setting_row(
                 choice_setting_key("Tab position"),
                 self.choice_row(

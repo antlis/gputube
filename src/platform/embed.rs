@@ -95,6 +95,9 @@ pub struct X11Video {
     /// A rectangle (child pixels) cut out of the video's bounding shape so the app's
     /// menu can be drawn over the playing video.
     hole: Option<(u32, u32, u32, u32)>,
+    /// Visible rectangle (child pixels) while a layout transition clips the video to the
+    /// intersection of consecutive frames, keeping it off panels the app is still presenting.
+    clip: Option<(u32, u32, u32, u32)>,
     /// Pointer and keys pass through to the app.
     input_transparent: bool,
 }
@@ -130,7 +133,7 @@ impl X11Video {
         Some(Self {
             conn, child, watch_parent: Some(parent), workspace: Workspace::Visible,
             mapped: false, wanted: false, collapsed: true, rect: (0, 0, 16, 9),
-            hole: None, input_transparent: false,
+            hole: None, clip: None, input_transparent: false,
         })
     }
 
@@ -138,10 +141,28 @@ impl X11Video {
         self.child
     }
 
-    /// Position in device pixels relative to gputube's window.
-    fn place(&mut self, x: i32, y: i32, w: u32, h: u32) {
+    /// Position in device pixels relative to gputube's window. While `clip_to_previous` is
+    /// set, restrict the visible shape to consecutive rects so an asynchronously presented
+    /// frame cannot let the child overlap a panel that is still on screen.
+    fn place(&mut self, x: i32, y: i32, w: u32, h: u32, clip_to_previous: bool) {
         let collapsed = w < 40 || h < 40;
+        let old = self.rect;
+        let old_valid = old.2 >= 40 && old.3 >= 40 && !self.collapsed;
         let mut changed = false;
+        let mut clip = None;
+        if clip_to_previous && old_valid && !collapsed && old != (x, y, w, h) {
+            let (x0, y0) = (x.max(old.0), y.max(old.1));
+            let (x1, y1) = (
+                (x + w as i32).min(old.0 + old.2 as i32),
+                (y + h as i32).min(old.1 + old.3 as i32),
+            );
+            let (cw, ch) = ((x1 - x0).max(0) as u32, (y1 - y0).max(0) as u32);
+            clip = Some(((x0 - x) as u32, (y0 - y) as u32, cw, ch));
+        }
+        if self.clip != clip {
+            self.clip = clip;
+            changed = true;
+        }
         // Size and position first, so the window is never shown at its 16x9 stub.
         if !collapsed && self.rect != (x, y, w, h) {
             self.rect = (x, y, w, h);
@@ -166,11 +187,12 @@ impl X11Video {
 
     fn input_rects(&self) -> Vec<Rectangle> {
         if !self.input_transparent && self.wanted && !self.collapsed {
+            let (x, y, w, h) = self.clip.unwrap_or((0, 0, self.rect.2, self.rect.3));
             vec![Rectangle {
-                x: 0,
-                y: 0,
-                width: self.rect.2.min(u16::MAX as u32) as u16,
-                height: self.rect.3.min(u16::MAX as u32) as u16,
+                x: x.min(u16::MAX as u32) as u16 as i16,
+                y: y.min(u16::MAX as u32) as u16 as i16,
+                width: w.min(u16::MAX as u32) as u16,
+                height: h.min(u16::MAX as u32) as u16,
             }]
         } else {
             Vec::new()
@@ -219,31 +241,42 @@ impl X11Video {
         let show = self.wanted && !self.collapsed && self.workspace == Workspace::Visible;
         // Hide by clipping the bounding shape to nothing instead of unmapping: mpv keeps drawing
         // into a mapped window, so the first frame is there when the window is shown again.
+        let (fx, fy, fw, fh) = self.clip.unwrap_or((0, 0, self.rect.2, self.rect.3));
         let full = Rectangle {
-            x: 0,
-            y: 0,
-            width: self.rect.2.min(u16::MAX as u32) as u16,
-            height: self.rect.3.min(u16::MAX as u32) as u16,
+            x: fx.min(u16::MAX as u32) as u16 as i16,
+            y: fy.min(u16::MAX as u32) as u16 as i16,
+            width: fw.min(u16::MAX as u32) as u16,
+            height: fh.min(u16::MAX as u32) as u16,
         };
-        let rects = if !show {
+        let rects = if !show || full.width == 0 || full.height == 0 {
             Vec::new()
-        } else if let Some((x, y, w, h)) = self.hole {
-            let (x1, y1) = (x.min(self.rect.2) as u16, y.min(self.rect.3) as u16);
-            let (x2, y2) = ((x + w).min(self.rect.2) as u16, (y + h).min(self.rect.3) as u16);
-            let mut out = Vec::new();
-            if y1 > 0 {
-                out.push(Rectangle { x: 0, y: 0, width: full.width, height: y1 });
+        } else if let Some((hx, hy, hw, hh)) = self.hole {
+            let fx0 = full.x as i32;
+            let fy0 = full.y as i32;
+            let fx1 = fx0 + full.width as i32;
+            let fy1 = fy0 + full.height as i32;
+            let x0 = (hx as i32).max(fx0);
+            let y0 = (hy as i32).max(fy0);
+            let x1 = (hx + hw).min(fx1 as u32) as i32;
+            let y1 = (hy + hh).min(fy1 as u32) as i32;
+            if x1 <= x0 || y1 <= y0 {
+                vec![full]
+            } else {
+                let mut out = Vec::new();
+                if y0 > fy0 {
+                    out.push(Rectangle { x: fx0 as i16, y: fy0 as i16, width: full.width, height: (y0 - fy0) as u16 });
+                }
+                if y1 < fy1 {
+                    out.push(Rectangle { x: fx0 as i16, y: y1 as i16, width: full.width, height: (fy1 - y1) as u16 });
+                }
+                if x0 > fx0 {
+                    out.push(Rectangle { x: fx0 as i16, y: y0 as i16, width: (x0 - fx0) as u16, height: (y1 - y0) as u16 });
+                }
+                if x1 < fx1 {
+                    out.push(Rectangle { x: x1 as i16, y: y0 as i16, width: (fx1 - x1) as u16, height: (y1 - y0) as u16 });
+                }
+                out
             }
-            if y2 < full.height {
-                out.push(Rectangle { x: 0, y: y2 as i16, width: full.width, height: full.height - y2 });
-            }
-            if x1 > 0 {
-                out.push(Rectangle { x: 0, y: y1 as i16, width: x1, height: y2 - y1 });
-            }
-            if x2 < full.width {
-                out.push(Rectangle { x: x2 as i16, y: y1 as i16, width: full.width - x2, height: y2 - y1 });
-            }
-            out
         } else {
             vec![full]
         };
@@ -770,16 +803,24 @@ impl Embed {
     }
 
     /// Position in device pixels relative to the app's window; `scale` is the window's scale factor.
-    pub fn place(&mut self, x: i32, y: i32, w: u32, h: u32, scale: f32) {
+    pub fn place(&mut self, x: i32, y: i32, w: u32, h: u32, scale: f32, clip_to_previous: bool) {
         match self {
             #[cfg(target_os = "linux")]
-            Self::X11(v) => v.place(x, y, w, h),
+            Self::X11(v) => v.place(x, y, w, h, clip_to_previous),
             #[cfg(target_os = "linux")]
-            Self::Wayland(v) => v.place(x, y, w, h, scale),
+            Self::Wayland(v) => {
+                let _ = clip_to_previous;
+                v.place(x, y, w, h, scale);
+            }
             #[cfg(windows)]
-            Self::Win32(v) => v.place(x, y, w, h),
+            Self::Win32(v) => {
+                let _ = clip_to_previous;
+                v.place(x, y, w, h);
+            }
             #[cfg(not(any(target_os = "linux", windows)))]
-            Self::OwnWindow => {}
+            Self::OwnWindow => {
+                let _ = (x, y, w, h, scale, clip_to_previous);
+            }
         }
     }
 
