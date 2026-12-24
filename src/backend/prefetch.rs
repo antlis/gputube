@@ -702,6 +702,55 @@ fn probe_hls(format: &serde_json::Value) -> Option<u64> {
     (total > 0 && secs > 0.02).then(|| (total as f64 * 8.0 / secs) as u64)
 }
 
+/// Remove the app/browser cookie flags before `--` for an anonymous retry.
+#[cfg(unix)]
+fn without_cookies(args: &[String]) -> Vec<String> {
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let mut out = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        if i < end && matches!(args[i].as_str(), "--cookies" | "--cookies-from-browser") {
+            i += if i + 1 < args.len() && args[i + 1] != "--" { 2 } else { 1 };
+            continue;
+        }
+        if i < end && (args[i].starts_with("--cookies=") || args[i].starts_with("--cookies-from-browser=")) {
+            i += 1;
+            continue;
+        }
+        out.push(args[i].clone());
+        i += 1;
+    }
+    out
+}
+
+/// A cookie-authenticated yt-dlp lookup can report no formats for a public live stream that
+/// anonymous yt-dlp still resolves; retry only for that failure shape.
+#[cfg(unix)]
+fn live_cookie_retry_needed(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("no video formats") || lower.contains("requested format is not available") || lower.contains("live")
+}
+
+#[cfg(unix)]
+fn retry_anonymous_capture(
+    fast: &[String],
+    answer: Option<(i32, Vec<u8>, String)>,
+    stderr: &File,
+) -> Option<(i32, Vec<u8>, String)> {
+    let failed_live = answer.as_ref().is_some_and(|(code, _, error)| *code != 0 && *code != 127 && live_cookie_retry_needed(error));
+    if !failed_live {
+        return answer;
+    }
+    let anonymous = without_cookies(fast);
+    if anonymous.as_slice() == fast {
+        return answer;
+    }
+    captured(&with_android_client(&anonymous), stderr)
+        .filter(|(code, _, _)| *code == 0)
+        .or_else(|| captured(&anonymous, stderr).filter(|(code, _, _)| *code == 0))
+        .or(answer)
+}
+
 /// Be mpv's yt-dlp (or the app's): see the module docs.
 #[cfg(unix)]
 pub fn run_shim() -> ! {
@@ -782,6 +831,9 @@ pub fn run_shim() -> ! {
         if ask.is_some() && answer.as_ref().is_none_or(|(code, _, _)| *code != 0) {
             answer = captured(&with_android_client(&fast), &stderr).filter(|(code, _, _)| *code == 0).or(answer);
         }
+        if ask.is_some() {
+            answer = retry_anonymous_capture(&fast, answer, &stderr);
+        }
         let (code, json, err_text) = answer.unwrap_or((1, Vec::new(), String::new()));
         log("full lookup");
         let json = if ask.is_some() { tune_live(json) } else { json };
@@ -800,6 +852,7 @@ pub fn run_shim() -> ! {
         if answer.as_ref().is_none_or(|(code, _, _)| *code != 0) {
             answer = captured(&with_android_client(&fast), &stderr).filter(|(code, _, _)| *code == 0).or(answer);
         }
+        answer = retry_anonymous_capture(&fast, answer, &stderr);
         let (code, json, err_text) = answer.unwrap_or((1, Vec::new(), String::new()));
         log("full lookup");
         if code == 127 {
@@ -972,6 +1025,27 @@ fn kept_cookies(args: &[String]) -> (Vec<String>, Option<PathBuf>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_cookie_error_retries_without_cookies() {
+        assert!(live_cookie_retry_needed("ERROR: [youtube] x: No video formats found!"));
+        assert!(live_cookie_retry_needed("Requested format is not available"));
+        assert!(live_cookie_retry_needed("This live event will begin in 5 minutes"));
+        assert!(!live_cookie_retry_needed("HTTP Error 403: Forbidden"));
+        let args: Vec<String> = ["--no-update", "--cookies-from-browser", "brave", "--cookies", "/tmp/c.txt", "--cookies=x", "--cookies-from-browser=firefox", "--format", "best", "--", "https://www.youtube.com/watch?v=live"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(
+            without_cookies(&args),
+            ["--no-update", "--format", "best", "--", "https://www.youtube.com/watch?v=live"]
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>()
+        );
+        let clean: Vec<String> = ["--format", "best", "--", "url"].into_iter().map(String::from).collect();
+        assert_eq!(without_cookies(&clean), clean);
+    }
 
     #[test]
     fn click_can_join_prefetch_or_proceed_after_timeout() {
