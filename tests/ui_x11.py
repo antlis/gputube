@@ -1929,14 +1929,34 @@ def run_side_picker_case(theme, root, out_dir):
                 assert borders > 300, f"{label}: docked picker border missing ({borders} px)"
                 assert green_in(border_x + 10, session.w) < 1500, \
                     f"{label}: picker should not cover the video"
+                rail = count_matching(session.capture(), session.w, session.h,
+                                      lambda c: near(c, palette["BORDER"], 5),
+                                      20, 80, 28, session.h - 30)
+                assert rail > 300, f"{label}: collapsed browsing-rail border missing ({rail} px)"
 
-                session.key("Escape")
+                # Clicking the collapsed rail brings the browsing tabs back and closes the picker.
+                session.click_client(12, session.h // 2)
                 time.sleep(0.5)
                 shot("closed")
                 left_w = int(session.w * 0.45)
-                assert tab_accent(left_w) > 80, f"{label}: browsing tabs should return after close"
+                assert tab_accent(left_w) > 80, f"{label}: browsing tabs should return after rail click"
                 assert green_in(left_w + 20, session.w) > 12000, \
                     f"{label}: video should remain visible after closing the picker"
+
+                # Reopen and close with Escape: no collapse rail click required.
+                session.key("ctrl+k")
+                time.sleep(0.25)
+                for ch in "save to playlist":
+                    session.key("space" if ch == " " else ch)
+                time.sleep(0.3)
+                session.key("Return")
+                time.sleep(0.5)
+                assert tab_accent(min(500, border_x - 20)) < 40, \
+                    f"{label}: reopened picker should hide browsing tabs"
+                session.key("Escape")
+                time.sleep(0.5)
+                shot("closed-escape")
+                assert tab_accent(left_w) > 80, f"{label}: Escape should restore browsing tabs"
             except Exception:
                 screenshots.append(session.save(f"{label}-failed.png"))
                 raise

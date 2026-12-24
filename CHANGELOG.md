@@ -6,7 +6,7 @@ may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
 ## Unreleased
 
-- **Docked pickers and layout animations**: **In this video** (Chapters / Transcript) and **Save to playlist** now open in their own right-hand column on wide windows instead of over the video; the video, title/actions, comments, recommendations and Up next stay visible in the left main column while the browsing column (History / Playlists / Settings tabs and list) collapses out of the way and returns when the picker closes. Narrow windows keep the overlay picker. Column collapse/expand, pane resize, picker open/close and Cinematic layout changes animate smoothly; Settings → Appearance adds **Animations** (on by default) and **Reduce motion** skips layout animations along with optional fades.
+- **Docked pickers and layout animations**: **In this video** (Chapters / Transcript) and **Save to playlist** now open in their own right-hand column on wide windows instead of over the video; the video, title/actions, comments, recommendations and Up next stay visible in the left main column while the browsing column (History / Playlists / Settings tabs and list) collapses to a narrow arrow rail. Clicking the rail expands the browsing column and closes the picker; closing with Escape or selection also restores the layout and returns focus. Narrow windows keep the overlay picker. Column collapse/expand, pane resize, picker open/close, vertical tab-strip hover reveal and Cinematic layout changes animate smoothly; Settings → Appearance adds **Animations** (on by default) and **Reduce motion** skips layout animations along with optional fades.
 
 ## 0.62.0 - 2026-12-24
 

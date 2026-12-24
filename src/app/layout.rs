@@ -55,6 +55,32 @@ impl LayoutAnim {
     }
 }
 
+/// Width transition for the vertical workspace tab strip expanding/collapsing on hover.
+pub(crate) struct TabStripAnim {
+    from: f32,
+    to: f32,
+    start: Instant,
+}
+
+impl TabStripAnim {
+    pub(crate) fn new(from: f32, to: f32) -> Self {
+        Self { from, to, start: Instant::now() }
+    }
+
+    fn t(&self, now: Instant) -> f32 {
+        (now.saturating_duration_since(self.start).as_secs_f32() / (LAYOUT_ANIM_MS as f32 / 1000.)).clamp(0., 1.)
+    }
+
+    pub(crate) fn value(&self, now: Instant) -> f32 {
+        let t = self.t(now);
+        self.from + (self.to - self.from) * (1. - (1. - t).powi(3))
+    }
+
+    pub(crate) fn done(&self, now: Instant) -> bool {
+        self.t(now) >= 1.
+    }
+}
+
 /// Rough header tab width: body text plus horizontal padding, rounded to leave breathing room.
 fn header_tab_width(label: &str) -> f32 {
     (label.chars().count() as f32 * 7.4 + 24.).max(42.)
@@ -82,11 +108,12 @@ impl GpuTube {
     pub(crate) fn target_layout_metrics(&self, content_w: f32, side_picker: bool) -> LayoutMetrics {
         if side_picker {
             let picker_w = Self::side_picker_width(content_w);
+            let left_w = COLLAPSED_RAIL_W.min(content_w);
             return LayoutMetrics {
                 content_w,
-                left_w: 0.,
+                left_w,
                 divider_w: 0.,
-                right_w: (content_w - picker_w).max(0.),
+                right_w: (content_w - left_w - picker_w).max(0.),
                 picker_w,
             };
         }
@@ -519,6 +546,18 @@ mod tests {
         assert!(shown_lower(Lower::Recommended, &[]) == Lower::UpNext);
         assert!(shown_lower(Lower::Description, &[Lower::UpNext]) == Lower::UpNext);
         assert!(shown_lower(Lower::UpNext, &[Lower::Comments, Lower::UpNext]) == Lower::UpNext);
+    }
+
+    #[test]
+    fn vertical_tab_strip_animation_eases_to_its_target() {
+        let anim = TabStripAnim::new(12., 228.);
+        let now = anim.start;
+        assert_eq!(anim.value(now), 12.);
+        assert!(!anim.done(now));
+        let mid = anim.value(now + Duration::from_millis(LAYOUT_ANIM_MS / 2));
+        assert!(mid > 12. && mid < 228.);
+        assert!(anim.done(now + Duration::from_millis(LAYOUT_ANIM_MS + 1)));
+        assert_eq!(anim.value(now + Duration::from_millis(LAYOUT_ANIM_MS + 1)), 228.);
     }
 
     #[test]

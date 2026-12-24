@@ -64,6 +64,7 @@ impl Render for GpuTube {
                 .children(self.render_video_menu(window, cx))
                 .children(self.render_quick_jump(window, cx));
         }
+        self.step_vertical_tabs_anim(window);
         let auth = self.cfg.has_auth();
         let (_, _, content_w, _) = self.workspace_content_bounds(window);
         let side_picker = self.picker.is_some() && Self::side_picker_fits(content_w);
@@ -423,7 +424,7 @@ impl Render for GpuTube {
                 .text_color(themed(TEXT))
                 .children(self.tools_missing.iter().map(|line| div().child(line.clone())))
         });
-        let show_left_rail = self.left_collapsed && layout.left_w <= 25.5;
+        let show_left_rail = (self.left_collapsed || side_picker) && layout.left_w <= 25.5;
         let show_right_rail = self.right_collapsed && !side_picker && layout.right_w <= 25.5;
         let left = div()
             .flex()
@@ -651,8 +652,15 @@ impl Render for GpuTube {
                     .cursor_pointer()
                     .hover(|d| d.bg(themed(HOVER)))
                     .child(svg().path(icons::path("chevron-right")).size(px(14.)).text_color(themed(MUTED)))
-                    .tooltip(tip("Show left column (b)"))
-                    .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_left_collapsed(cx))
+                    .tooltip(tip(if side_picker { "Show left column and close picker" } else { "Show left column (b)" }))
+                    .on_click_hinted(&self.hint_reg(), cx, move |this, _, window, cx| {
+                        if side_picker {
+                            this.left_collapsed = false;
+                            this.close_picker(window, cx);
+                        } else {
+                            this.toggle_left_collapsed(cx);
+                        }
+                    })
                     .into_any_element()
             } else {
                 left.into_any_element()

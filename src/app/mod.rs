@@ -55,7 +55,7 @@ pub(crate) use playlist_edit::{Owner, PlaylistEdit};
 pub(crate) use subscriptions::*;
 pub(crate) use settings::*;
 pub(crate) use hints::*;
-pub(crate) use layout::{LayoutAnim, LayoutMetrics};
+pub(crate) use layout::{LayoutAnim, LayoutMetrics, TabStripAnim};
 
 /// A Play-all request waiting for the user to decide what happens to Up next.
 pub(crate) struct QueuePrompt {
@@ -150,6 +150,8 @@ pub(crate) struct GpuTube {
     pub(crate) pending_tab_reload: bool,
     /// Pointer over an auto-hiding vertical tab rail.
     pub(crate) tabs_hovered: bool,
+    /// Smooth width expansion/collapse of the vertical tab strip.
+    pub(crate) tabs_anim: Option<TabStripAnim>,
     /// Horizontal tab strip's "All tabs" popover and the focus ring to restore.
     pub(crate) workspace_tabs_menu: bool,
     pub(crate) tabs_menu_return: Option<GBounds<GPixels>>,
@@ -913,6 +915,7 @@ impl GpuTube {
             last_layout: LayoutMetrics::default(),
             closing_picker: None,
             picker_side: false,
+            tabs_anim: None,
             picker: None,
             notice: None,
             notice_seen: None,
