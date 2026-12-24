@@ -159,6 +159,16 @@ impl Auth {
         matches!(self, Auth::None)
     }
 
+    /// Short label for the active login, shown in Settings → Account.
+    pub fn login_kind(&self) -> Option<String> {
+        match self {
+            Auth::Device => Some("Innertube · Google TV".into()),
+            Auth::Browser(_) => Some(format!("Browser cookies · {}", self.source_label().unwrap_or_default())),
+            Auth::CookiesFile(_) => Some("Cookies file".into()),
+            Auth::None => None,
+        }
+    }
+
     /// What to show after "Connected via …": the browser's display name, or the
     /// cookies file's path.
     pub fn source_label(&self) -> Option<String> {
@@ -322,6 +332,14 @@ mod tests {
         let brave = Auth::Browser("brave+gnomekeyring".into()).browser_executables();
         assert!(brave.iter().any(|p| p.to_string_lossy().contains("brave")));
         assert!(Auth::Browser("firefox:/tmp/profile".into()).browser_executables().is_empty());
+    }
+
+    #[test]
+    fn login_kind_names_cookie_and_innertube_logins() {
+        assert_eq!(Auth::None.login_kind(), None);
+        assert_eq!(Auth::Device.login_kind().as_deref(), Some("Innertube · Google TV"));
+        assert_eq!(Auth::Browser("brave".into()).login_kind().as_deref(), Some("Browser cookies · Brave"));
+        assert_eq!(Auth::CookiesFile("/tmp/c.txt".into()).login_kind().as_deref(), Some("Cookies file"));
     }
 
     #[test]

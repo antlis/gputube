@@ -15,6 +15,10 @@ tab when logged out):
 - **Import data** — bring subscriptions, playlists and history into the local stores without an
   account (FreeTube `.db`, YouTube Takeout `.csv`/`.json`/OPML, or NewPipe JSON).
 
+Settings → Account marks the active login method: **Innertube · Google TV** for the TV device
+sign-in, **Browser cookies · Brave** (or the chosen browser) for a browser session, or
+**Cookies file** for an imported `cookies.txt`.
+
  Subscriptions, playlists, history, recommendations and the account buttons need your YouTube
  login, unless **Local only** is turned on in Settings → Advanced for subscriptions, playlists and
  history. **Posting comments, replies, likes and dislikes needs a browser-cookie or `cookies.txt`
