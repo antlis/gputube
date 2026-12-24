@@ -201,6 +201,7 @@ impl GpuTube {
         self.tabs = vec![WorkspaceTab { id, state }];
         self.active_tab = 0;
         self.closed_tabs.clear();
+        self.tabs_chrome = self.settings.tab_position != store::TabPosition::Top;
     }
 
     /// Reset the workspace to one empty fresh tab when the account/session changes. Also drops
@@ -232,6 +233,11 @@ impl GpuTube {
         // The snapshot and the live fields must describe the same fresh tab.
         self.tabs.push(WorkspaceTab { id, state: state.clone() });
         self.active_tab = 0;
+        self.tabs_chrome = self.settings.tab_position != store::TabPosition::Top;
+        self.tabs_anim = None;
+        self.layout_anim = None;
+        self.closing_picker = None;
+        self.picker_side = false;
         self.apply_tab_state(state);
         self.sync_embed();
     }
@@ -301,6 +307,8 @@ impl GpuTube {
     /// Clear overlays, menus and pending edits that belong to the previous tab's context.
     fn close_tab_switch_overlays(&mut self) {
         self.picker = None;
+        self.closing_picker = None;
+        self.picker_side = false;
         self.picker_video = None;
         self.video_menu = None;
         self.channel_menu = None;

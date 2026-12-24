@@ -350,7 +350,7 @@ impl GpuTube {
     }
 
     /// The playlist and chapter pickers share focus, filtering controls and layout.
-    pub(crate) fn render_picker(&mut self, picker: Picker, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_picker(&mut self, picker: Picker, window: &mut Window, cx: &mut Context<Self>, side_panel: bool) -> AnyElement {
         let title = self.current.as_ref().map(|v| v.title.clone()).unwrap_or_default();
         let focused = self.picker_focus.is_focused(window);
         let (heading, body) = match picker {
@@ -380,9 +380,7 @@ impl GpuTube {
             }))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| this.text_drag(e.position, cx)))
             .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _: &gpui::MouseUpEvent, _, _| this.text_release()))
-            .absolute()
-            .top_0()
-            .left_0()
+            .when(!side_panel, |d| d.absolute().top_0().left_0())
             .size_full()
             .flex()
             .flex_col()

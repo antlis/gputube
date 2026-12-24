@@ -32,7 +32,7 @@ pub(crate) fn option_page(table: &str, label: &str) -> Option<SettingsSection> {
             "Local only" | "Hide videos with words" => Some(Advanced),
             "Chapters" | "Description" | "Transcript" | "Comments" | "Watch later tab" => Some(Browsing),
             "Downloads tab" => Some(Downloads),
-            "Compact video rows" | "Window buttons" | "Light theme" | "Reduce motion" | "Scrollbars"
+            "Compact video rows" | "Window buttons" | "Light theme" | "Reduce motion" | "Animations" | "Scrollbars"
             | "Tab position" | "Vertical tabs" => Some(Appearance),
             "Vim mode" => Some(Shortcuts),
             _ => None,
@@ -129,7 +129,7 @@ pub(crate) fn setting_jump_entries(settings: &Settings, has_account: bool, local
         }
     }
     for (label, hint, page, visible) in [
-        ("Tab position", "tabs strip horizontal vertical top bottom left right sidebar", Appearance, true),
+        ("Tab position", "tabs strip horizontal vertical top bottom left right sidebar hidden hide off", Appearance, true),
         ("Vertical tabs", "sidebar rail icons expanded reveal on hover", Appearance, true),
         ("Scrollbars", "hidden on hover always visible", Appearance, true),
         ("Source", "source youtube default home feed custom topics interests disabled", Recommendations, true),
@@ -267,6 +267,8 @@ impl GpuTube {
         self.status_requested = None;
         self.playlist_owner = None;
         self.picker = None;
+        self.closing_picker = None;
+        self.picker_side = false;
         self.focus_return = None;
         self.tab_overflow = false;
         self.tab_overflow_return = None;

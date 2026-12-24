@@ -1,18 +1,58 @@
 use super::*;
 
 impl GpuTube {
-    /// A single default-top tab needs no chrome; open another tab or choose another side.
+    /// A single default-top tab needs no chrome; other placements opt in, Hidden opts out.
     pub(crate) fn workspace_tabs_visible(&self) -> bool {
-        self.tabs.len() > 1 || self.settings.tab_position != store::TabPosition::Top
+        if self.settings.tab_position == store::TabPosition::Hidden {
+            return false;
+        }
+        self.tabs_chrome || self.tabs.len() > 1 || self.settings.tab_position != store::TabPosition::Top
     }
 
-    fn vertical_tab_strip_width(&self) -> f32 {
+    fn vertical_tab_width_target(&self) -> f32 {
         use store::VerticalTabStyle::*;
         match self.settings.vertical_tabs {
             Expanded => 228.,
             Compact => 52.,
             Hover if self.tabs_hovered => 228.,
             Hover => 12.,
+        }
+    }
+
+    fn vertical_tab_strip_width(&self) -> f32 {
+        self.tabs_anim
+            .as_ref()
+            .map_or_else(|| self.vertical_tab_width_target(), |a| a.value(Instant::now()))
+    }
+
+    fn set_vertical_tabs_hovered(&mut self, hovered: bool) {
+        if self.settings.vertical_tabs != store::VerticalTabStyle::Hover || self.tabs_hovered == hovered {
+            return;
+        }
+        let from = self.vertical_tab_strip_width();
+        self.tabs_hovered = hovered;
+        let to = self.vertical_tab_width_target();
+        self.tabs_anim = (self.settings.animations && !self.settings.reduce_motion && (from - to).abs() > 0.5)
+            .then(|| TabStripAnim::new(from, to));
+    }
+
+    pub(crate) fn step_vertical_tabs_anim(&mut self, window: &Window) {
+        if self.settings.vertical_tabs != store::VerticalTabStyle::Hover
+            || !self.settings.tab_position.vertical()
+            || !self.workspace_tabs_visible()
+        {
+            self.tabs_anim = None;
+            return;
+        }
+        let now = Instant::now();
+        if let Some(anim) = &self.tabs_anim {
+            if anim.done(now) {
+                self.tabs_anim = None;
+                // One settled frame releases the transition clip on the native video window.
+                window.request_animation_frame();
+            } else {
+                window.request_animation_frame();
+            }
         }
     }
 
@@ -353,10 +393,16 @@ impl GpuTube {
         let position = self.settings.tab_position;
         let style = self.settings.vertical_tabs;
         let width = self.vertical_tab_strip_width();
+        let full_width = match style {
+            Expanded | Hover => 228.,
+            Compact => 52.,
+        };
+        // Keep the full layout while collapsing so the strip clips smoothly instead of
+        // snapping to the collapsed chevron at the start of the transition.
         let expanded = match style {
             Expanded => true,
             Compact => false,
-            Hover => self.tabs_hovered,
+            Hover => self.tabs_hovered || self.tabs_anim.is_some(),
         };
         let entries = self.tab_strip_entries();
         let reg = self.hint_reg();
@@ -375,7 +421,8 @@ impl GpuTube {
                 .tooltip(tip_left("New tab (Ctrl+T)"))
                 .on_click_hinted(&reg, cx, |this, _, window, cx| this.new_workspace_tab(window, cx))
         };
-        let collapsed_hover = style == Hover && !self.tabs_hovered;
+        let collapsed_hover = style == Hover && !expanded;
+        let content_width = if collapsed_hover { width } else { full_width };
         let inner = if collapsed_hover {
             div()
                 .size_full()
@@ -453,18 +500,27 @@ impl GpuTube {
             .h_full()
             .flex()
             .flex_col()
+            .overflow_hidden()
             .bg(themed(PANEL))
             .border_color(themed(BORDER))
-            .when(position == Left, |d| d.border_r_1())
-            .when(position == Right, |d| d.border_l_1())
+            .when(position == Left, |d| d.border_r_1().items_start())
+            .when(position == Right, |d| d.border_l_1().items_end())
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if this.settings.vertical_tabs == store::VerticalTabStyle::Hover && this.tabs_hovered != *hovered {
-                    this.tabs_hovered = *hovered;
+                    this.set_vertical_tabs_hovered(*hovered);
                     this.sync_embed();
                     cx.notify();
                 }
             }))
-            .child(inner)
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(content_width))
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(inner),
+            )
             .into_any_element()
     }
 }

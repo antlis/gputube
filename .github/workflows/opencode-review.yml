@@ -74,7 +74,9 @@ jobs:
           if opencode run --standalone --model "${OPENCODE_MODEL:-opencode-go/deepseek-v4.1-flash}" \
             --agent reviewer --file pr.diff \
             "Review the attached pull request diff. Focus on correctness, regressions, concurrency and UI-thread blocking, and security. For every finding, cite the changed new-file line as a Markdown link [path:line](https://github.com/${REPOSITORY}/blob/${HEAD_SHA}/path#Lline) and include a short fenced code snippet of the cited lines. Only link files and lines present in the diff." > review.md; then
-            if [ ! -s review.md ] || grep -q $'<\uff5c' review.md; then
+            # Strip leaked model control tokens instead of discarding the review.
+            perl -CSD -i -pe 's/<\x{ff5c}[^>\n]*>//g' review.md
+            if [ ! -s review.md ] || ! grep -q '[^[:space:]]' review.md; then
               echo "::warning::OpenCode produced no usable review, so no comment will be posted."
               rm -f review.md
             fi

@@ -110,6 +110,7 @@ impl GpuTube {
                         let recs = (this.settings.recommendations, this.settings.custom_recs);
                         let previous = this.settings.native_sabr;
                         let scrollbars = this.settings.scrollbars;
+                        let tab_position = this.settings.tab_position;
                         let tabs = (this.settings.tab_position, this.settings.vertical_tabs);
                         set(&mut this.settings, i);
                         this.settings.save();
@@ -122,6 +123,10 @@ impl GpuTube {
                             cx.notify();
                         } else if tabs != (this.settings.tab_position, this.settings.vertical_tabs) {
                             this.tabs_hovered = false;
+                            this.tabs_anim = None;
+                            if tab_position != this.settings.tab_position {
+                                this.tabs_chrome = true;
+                            }
                             this.sync_embed();
                             cx.notify();
                         } else {
@@ -1192,9 +1197,9 @@ impl GpuTube {
                 ),
             ));
         }
-        if show("Tab position", "tabs strip horizontal vertical top bottom left right sidebar", Appearance) {
+        if show("Tab position", "tabs strip horizontal vertical top bottom left right sidebar hidden hide off", Appearance) {
             use store::TabPosition::*;
-            const POSITIONS: [(&str, store::TabPosition); 4] = [("Top", Top), ("Bottom", Bottom), ("Left", Left), ("Right", Right)];
+            const POSITIONS: [(&str, store::TabPosition); 5] = [("Top", Top), ("Bottom", Bottom), ("Left", Left), ("Right", Right), ("Hidden", Hidden)];
             sections[0].1.insert(0, keyed_setting_row(
                 choice_setting_key("Tab position"),
                 self.choice_row(
@@ -1625,7 +1630,7 @@ mod tests {
             ("Hide videos with words", Advanced), ("Chapters", Browsing), ("Description", Browsing),
             ("Transcript", Browsing), ("Comments", Browsing), ("Watch later tab", Browsing),
             ("Downloads tab", Downloads), ("Compact video rows", Appearance),
-            ("Light theme", Appearance), ("Reduce motion", Appearance), ("Vim mode", Shortcuts),
+            ("Light theme", Appearance), ("Animations", Appearance), ("Reduce motion", Appearance), ("Vim mode", Shortcuts),
         ];
         #[cfg(not(windows))]
         show.push(("Window buttons", Appearance));

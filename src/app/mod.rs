@@ -11,7 +11,7 @@ use gpui::{
 };
 use crate::backend::player::Player;
 use serde::{Serialize, de::DeserializeOwned};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -55,6 +55,7 @@ pub(crate) use playlist_edit::{Owner, PlaylistEdit};
 pub(crate) use subscriptions::*;
 pub(crate) use settings::*;
 pub(crate) use hints::*;
+pub(crate) use layout::{LayoutAnim, LayoutMetrics, TabStripAnim};
 pub(crate) use playback::playback_error_report;
 
 /// A Play-all request waiting for the user to decide what happens to Up next.
@@ -150,6 +151,14 @@ pub(crate) struct GpuTube {
     pub(crate) pending_tab_reload: bool,
     /// Pointer over an auto-hiding vertical tab rail.
     pub(crate) tabs_hovered: bool,
+    /// Smooth width expansion/collapse of the vertical tab strip.
+    pub(crate) tabs_anim: Option<TabStripAnim>,
+    /// Clip the native video to consecutive frames while panes are moving.
+    pub(crate) embed_clip: bool,
+    /// Generation of the latest deferred native-video placement.
+    pub(crate) embed_place_seq: Rc<Cell<u64>>,
+    /// Once tab placement has been configured, keep the strip visible even with one tab.
+    pub(crate) tabs_chrome: bool,
     /// Horizontal tab strip's "All tabs" popover and the focus ring to restore.
     pub(crate) workspace_tabs_menu: bool,
     pub(crate) tabs_menu_return: Option<GBounds<GPixels>>,
@@ -378,6 +387,14 @@ pub(crate) struct GpuTube {
     pub(crate) left_collapsed: bool,
     /// The right column (player and lower pane) is hidden; the left one takes the window.
     pub(crate) right_collapsed: bool,
+    /// Layout width transition currently being drawn (column collapse, split, side picker).
+    pub(crate) layout_anim: Option<LayoutAnim>,
+    /// Last settled pane widths, used as the start of the next layout transition.
+    pub(crate) last_layout: LayoutMetrics,
+    /// A picker panel still sliding closed after `picker` was cleared.
+    pub(crate) closing_picker: Option<Picker>,
+    /// The picker is currently docked as a right-hand panel (wide window only).
+    pub(crate) picker_side: bool,
     /// Right-click menu on a subscription: the channel, where it was opened and when (it closes by itself).
     pub(crate) channel_menu: Option<(Group, gpui::Point<Pixels>, Instant)>,
     /// Right-click menu of a video in any list: the video, where it opened, and whether mpv's
@@ -854,6 +871,7 @@ impl GpuTube {
             player: Player::new(volume),
             volume_set: Instant::now(),
             embed: None,
+            embed_place_seq: Rc::new(Cell::new(0)),
             preloaded: false,
             hover_video: None,
             subs_live: false,
@@ -901,6 +919,13 @@ impl GpuTube {
             status: None,
             status_requested: None,
             ended: None,
+            layout_anim: None,
+            last_layout: LayoutMetrics::default(),
+            closing_picker: None,
+            picker_side: false,
+            tabs_anim: None,
+            embed_clip: false,
+            tabs_chrome: false,
             picker: None,
             notice: None,
             notice_seen: None,
@@ -1068,7 +1093,7 @@ impl GpuTube {
                 "pip" => self.toggle_pip(cx),
                 "autoplay" => self.toggle_autoplay(cx),
                 "subtitles" => self.toggle_subtitles(cx),
-                "chapters" => self.open_picker(Picker::Chapters, window, cx),
+                "chapters" => self.toggle_chapters(window, cx),
                 "fullscreen" => {
                     if self.casting.is_none() {
                         self.player.set_fullscreen(!self.fullscreen);

@@ -25,9 +25,10 @@ stay saved on this device whichever mode you choose.
 
 ## Browsing
 
-- **Workspace tabs**: open a second tab with **Ctrl+T** (opens a fresh Home / Subscriptions page) or **Open in new tab** in any video's right-click/More menu, or hold Ctrl/Cmd and click a video row. The tab strip appears as soon as a second default-top tab exists, and is always visible when placed on another side. **Ctrl+W** closes the active tab (in Vim mode use **Ctrl+Shift+W** to keep Ctrl+W for resizing), **Ctrl+Shift+T** reopens recently closed tabs, and **Ctrl+Tab / Ctrl+Shift+Tab** or **Ctrl+1–9** switch. Each tab remembers its left page, channel/playlist, search, filter, scroll position, lower-pane tab and open video; the shared embedded player resumes that tab's video at its saved position, while account, Up next, downloads and caches stay app-wide. Settings → Appearance → **Tab position** places the strip at **Top**, **Bottom**, **Left** or **Right**; **Vertical tabs** switches between **Icons** (narrow initials rail), **Expanded** (wide names) and **Reveal on hover** (a slim edge that opens on hover). Truncated tab titles show the full video/page name on hover, close with the × in
+- **Workspace tabs**: open a second tab with **Ctrl+T** (opens a fresh Home / Subscriptions page) or **Open in new tab** in any video's right-click/More menu, or hold Ctrl/Cmd and click a video row. The tab strip appears as soon as a second default-top tab exists, is always visible when placed on another side, stays visible after changing tab placement even back to Top with one tab, and can be hidden entirely with **Tab position → Hidden** (shortcuts and Ctrl+K switching still work). **Ctrl+W** closes the active tab (in Vim mode use **Ctrl+Shift+W** to keep Ctrl+W for resizing), **Ctrl+Shift+T** reopens recently closed tabs, and **Ctrl+Tab / Ctrl+Shift+Tab** or **Ctrl+1–9** switch. Each tab remembers its left page, channel/playlist, search, filter, scroll position, lower-pane tab and open video; the shared embedded player resumes that tab's video at its saved position, while account, Up next, downloads and caches stay app-wide. Settings → Appearance → **Tab position** places the strip at **Top**, **Bottom**, **Left** or **Right**; **Vertical tabs** switches between **Icons** (narrow initials rail), **Expanded** (wide names) and **Reveal on hover** (a slim edge that opens on hover). Truncated tab titles show the full video/page name on hover, close with the × in
   horizontal/expanded strips or middle-click in compact mode, horizontal strips add an **All tabs** popover for many tabs, and
-  Ctrl+K includes open workspace tabs and New/Close/Reopen/Next/Previous tab commands.
+  Ctrl+K includes open workspace tabs and New/Close/Reopen/Next/Previous tab commands. The
+  **Reveal on hover** vertical rail expands and collapses smoothly when **Animations** is on.
 
 - **Quick jump (Ctrl+K)**: a fuzzy command palette for moving around without hunting through tabs. Start typing a channel, playlist, recent or queued video, tab, player panel, Settings page or command (Search, Filter, Cinematic, Autoplay, Keyboard shortcuts, Refresh, Hide/Show columns); arrow keys or Tab (also Ctrl+N/P or PgUp/PgDn) choose a row, Enter opens it, and Esc closes the palette back to where focus was. Results rank title matches above details, titles can match out of order (for example `hme` for Home), and multiple words all have to match. Prefix a query with `@` for channels, `#` for playlists, `:` for Settings, `>` for commands/actions, or `/` to search YouTube; typed aliases such as `wtl` (Watch later), `cy` (Cinematic) and `app` (Appearance) rank first, and an empty palette puts recent and frequent jumps first. When local matches are thin (or after `/`), quick jump searches YouTube in the background for matching channels, videos and playlists, grouped under Channels / Videos / Playlists with loading and error feedback; answers are cached briefly and selection stays put while results arrive. When a video is open, its actions are included: **Copy link**, **Copy link at current time**, **Open in browser**, **Save to Watch later**, **Save to playlist**, **Add/Remove from Up next**, **Download**, **Play in separate window**, and **Like/Dislike** (when account status is available). Paste a YouTube video, playlist or channel link (or `yt:<id>` / `id:<id>`) to show it at the top; video links also offer **Add to Up next**, **Save to Watch later**, **Save to a playlist…** and **Open in browser**. Settings → **Quick jump** controls which categories (tabs, channels, playlists, videos, player panels, Settings pages, current-video actions, commands, pasted links, live YouTube search) are included. Individual Settings toggles, choices, text fields and actions are also results: picking one opens its page, scrolls to the row and highlights it.
 
@@ -123,10 +124,13 @@ stay saved on this device whichever mode you choose.
 
 ## Playlists done right
 
-- **Save to playlist** opens a full-height picker **with search**: type a few letters, press
-  Enter. It lists the playlists you can add to (what YouTube's own Save menu offers) and Watch
-  later, not the ones you only saved from other people; those stay in the Playlists tab. In
-  Local only mode it lists your local playlists and Watch later instead.
+- **Save to playlist** opens a picker **with search**: type a few letters, press
+  Enter. On wide windows it docks in a right-hand column beside the video while the browsing
+  column collapses, so the video and its description/comments/recommendations stay visible; on
+  narrow windows it overlays the right column. It lists the playlists you can add to (what
+  YouTube's own Save menu offers) and Watch later, not the ones you only saved from other
+  people; those stay in the Playlists tab. In Local only mode it lists your local playlists and
+  Watch later instead.
 - **Remove from playlist**: right-click a video in an open playlist or use its **⋯ More**
   button, then **Remove from …** (in Liked videos this unlikes it). It removes that one entry;
   if the video is in the playlist several times, the first copy goes.
@@ -220,8 +224,9 @@ stay saved on this device whichever mode you choose.
   mode), also while the pointer is over the video. Remembered between runs.
 - **In this video** in the player controls is a picker with **Chapters** and **Transcript** tabs
   for videos that have chapters: click one to jump there; the current chapter is highlighted and
-  kept in view. Chapter rows show the title above its time. Chapter titles and times can be
-  selected and copied with Ctrl+C.
+  kept in view. On wide windows it docks in a right-hand column beside the video while the
+  browsing column collapses (narrow windows overlay the right column). Chapter rows show the
+  title above its time. Chapter titles and times can be selected and copied with Ctrl+C.
 - **Description tab** under the player (Settings → Browsing turns it off): the video's
   description, fetched when you open the tab. Timestamps in it (`12:34`, `1:02:03`) jump the
   video there, `#tags` are searched for, `@handles` and YouTube links open in the app, and other

@@ -14,6 +14,72 @@ pub(crate) fn startup_tab(st: &Settings, local_only: bool, has_auth: bool, downl
 
 const CINEMATIC_SPLIT: f32 = 0.28;
 const CINEMATIC_PLAYER: f32 = 0.58;
+const LAYOUT_ANIM_MS: u64 = 180;
+const COLLAPSED_RAIL_W: f32 = 24.;
+const SIDE_PICKER_MIN_W: f32 = 720.;
+
+/// Pane widths in logical pixels for one rendered frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct LayoutMetrics {
+    pub(crate) content_w: f32,
+    pub(crate) left_w: f32,
+    pub(crate) divider_w: f32,
+    pub(crate) right_w: f32,
+    pub(crate) picker_w: f32,
+}
+
+impl LayoutMetrics {
+    fn interpolate(self, other: Self, t: f32) -> Self {
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        Self {
+            content_w: other.content_w,
+            left_w: mix(self.left_w, other.left_w),
+            divider_w: mix(self.divider_w, other.divider_w),
+            right_w: mix(self.right_w, other.right_w),
+            picker_w: mix(self.picker_w, other.picker_w),
+        }
+    }
+}
+
+/// Width transition from the previous settled layout to a new one.
+pub(crate) struct LayoutAnim {
+    from: LayoutMetrics,
+    to: LayoutMetrics,
+    start: Instant,
+}
+
+impl LayoutAnim {
+    fn visual(&self, now: Instant) -> LayoutMetrics {
+        let t = (now.saturating_duration_since(self.start).as_secs_f32() / (LAYOUT_ANIM_MS as f32 / 1000.)).clamp(0., 1.);
+        self.from.interpolate(self.to, 1. - (1. - t).powi(3))
+    }
+}
+
+/// Width transition for the vertical workspace tab strip expanding/collapsing on hover.
+pub(crate) struct TabStripAnim {
+    from: f32,
+    to: f32,
+    start: Instant,
+}
+
+impl TabStripAnim {
+    pub(crate) fn new(from: f32, to: f32) -> Self {
+        Self { from, to, start: Instant::now() }
+    }
+
+    fn t(&self, now: Instant) -> f32 {
+        (now.saturating_duration_since(self.start).as_secs_f32() / (LAYOUT_ANIM_MS as f32 / 1000.)).clamp(0., 1.)
+    }
+
+    pub(crate) fn value(&self, now: Instant) -> f32 {
+        let t = self.t(now);
+        self.from + (self.to - self.from) * (1. - (1. - t).powi(3))
+    }
+
+    pub(crate) fn done(&self, now: Instant) -> bool {
+        self.t(now) >= 1.
+    }
+}
 
 /// Rough header tab width: body text plus horizontal padding, rounded to leave breathing room.
 fn header_tab_width(label: &str) -> f32 {
@@ -31,6 +97,88 @@ fn shown_lower(current: Lower, tabs: &[Lower]) -> Lower {
 }
 
 impl GpuTube {
+    pub(crate) fn side_picker_fits(content_w: f32) -> bool {
+        content_w >= SIDE_PICKER_MIN_W
+    }
+
+    pub(crate) fn side_picker_width(content_w: f32) -> f32 {
+        (content_w * 0.32).clamp(300., 400.).min(content_w)
+    }
+
+    pub(crate) fn target_layout_metrics(&self, content_w: f32, side_picker: bool) -> LayoutMetrics {
+        if side_picker {
+            let picker_w = Self::side_picker_width(content_w);
+            let left_w = COLLAPSED_RAIL_W.min(content_w);
+            return LayoutMetrics {
+                content_w,
+                left_w,
+                divider_w: 0.,
+                right_w: (content_w - left_w - picker_w).max(0.),
+                picker_w,
+            };
+        }
+        if self.left_collapsed && self.right_collapsed {
+            let left_w = COLLAPSED_RAIL_W.min(content_w);
+            let right_w = COLLAPSED_RAIL_W.min((content_w - left_w).max(0.));
+            return LayoutMetrics { content_w, left_w, divider_w: 0., right_w, picker_w: 0. };
+        }
+        if self.left_collapsed {
+            let left_w = COLLAPSED_RAIL_W.min(content_w);
+            return LayoutMetrics { content_w, left_w, divider_w: 0., right_w: (content_w - left_w).max(0.), picker_w: 0. };
+        }
+        if self.right_collapsed {
+            let right_w = COLLAPSED_RAIL_W.min(content_w);
+            return LayoutMetrics { content_w, left_w: (content_w - right_w).max(0.), divider_w: 0., right_w, picker_w: 0. };
+        }
+        let left_w = content_w * self.column_fraction();
+        let divider_w = 5_f32.min((content_w - left_w).max(0.));
+        LayoutMetrics {
+            content_w,
+            left_w,
+            divider_w,
+            right_w: (content_w - left_w - divider_w).max(0.),
+            picker_w: 0.,
+        }
+    }
+
+    pub(crate) fn animate_layout_metrics(&mut self, window: &Window, target: LayoutMetrics) -> LayoutMetrics {
+        if !self.settings.animations || self.settings.reduce_motion || self.dragging.is_some() {
+            let was_animating = self.layout_anim.take().is_some();
+            self.closing_picker = None;
+            self.last_layout = target;
+            if was_animating {
+                window.request_animation_frame();
+            }
+            return target;
+        }
+        let resized = self.last_layout.content_w > 0. && (self.last_layout.content_w - target.content_w).abs() > 0.5;
+        if self.last_layout.content_w <= 0. || resized {
+            let was_animating = self.layout_anim.take().is_some();
+            self.closing_picker = None;
+            self.last_layout = target;
+            if was_animating {
+                window.request_animation_frame();
+            }
+            return target;
+        }
+        let now = Instant::now();
+        if self.layout_anim.as_ref().is_none_or(|a| a.to != target) {
+            let from = self.layout_anim.as_ref().map_or(self.last_layout, |a| a.visual(now));
+            self.layout_anim = (from != target).then_some(LayoutAnim { from, to: target, start: now });
+        }
+        self.last_layout = target;
+        let Some(anim) = &self.layout_anim else { return target };
+        if now.saturating_duration_since(anim.start).as_secs_f32() >= LAYOUT_ANIM_MS as f32 / 1000. {
+            self.layout_anim = None;
+            self.closing_picker = None;
+            // One settled frame releases the transition clip on the native video window.
+            window.request_animation_frame();
+            return target;
+        }
+        window.request_animation_frame();
+        anim.visual(now)
+    }
+
     /// Column split currently in effect (Cinematic keeps the user's saved split untouched).
     pub(crate) fn column_fraction(&self) -> f32 {
         if self.cinematic { CINEMATIC_SPLIT } else { self.settings.split }
@@ -412,5 +560,32 @@ mod tests {
         assert!(shown_lower(Lower::Recommended, &[]) == Lower::UpNext);
         assert!(shown_lower(Lower::Description, &[Lower::UpNext]) == Lower::UpNext);
         assert!(shown_lower(Lower::UpNext, &[Lower::Comments, Lower::UpNext]) == Lower::UpNext);
+    }
+
+    #[test]
+    fn vertical_tab_strip_animation_eases_to_its_target() {
+        let anim = TabStripAnim::new(12., 228.);
+        let now = anim.start;
+        assert_eq!(anim.value(now), 12.);
+        assert!(!anim.done(now));
+        let mid = anim.value(now + Duration::from_millis(LAYOUT_ANIM_MS / 2));
+        assert!(mid > 12. && mid < 228.);
+        assert!(anim.done(now + Duration::from_millis(LAYOUT_ANIM_MS + 1)));
+        assert_eq!(anim.value(now + Duration::from_millis(LAYOUT_ANIM_MS + 1)), 228.);
+    }
+
+    #[test]
+    fn side_picker_width_is_bounded_and_interpolates_cleanly() {
+        assert!(!GpuTube::side_picker_fits(719.));
+        assert!(GpuTube::side_picker_fits(720.));
+        assert_eq!(GpuTube::side_picker_width(720.), 300.);
+        assert_eq!(GpuTube::side_picker_width(4000.), 400.);
+        let from = LayoutMetrics { content_w: 1000., left_w: 450., divider_w: 5., right_w: 545., picker_w: 0. };
+        let to = LayoutMetrics { content_w: 1000., left_w: 0., divider_w: 0., right_w: 600., picker_w: 400. };
+        assert_eq!(from.interpolate(to, 0.), from);
+        assert_eq!(from.interpolate(to, 1.), to);
+        let mid = from.interpolate(to, 0.5);
+        assert_eq!(mid.left_w + mid.divider_w + mid.right_w + mid.picker_w, 1000.);
+        assert_eq!(mid.picker_w, 200.);
     }
 }
