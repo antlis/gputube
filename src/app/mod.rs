@@ -215,6 +215,16 @@ pub(crate) struct GpuTube {
     /// Bumped whenever the comment list resets, so stale async results are dropped and
     /// the scroll list starts fresh.
     pub(crate) comments_request: u64,
+    /// `createCommentParams` for the top-level composer.
+    pub(crate) comments_create_params: Option<String>,
+    pub(crate) comments_draft: String,
+    pub(crate) comments_sending: bool,
+    /// Inline reply draft (one open composer at a time).
+    pub(crate) comments_reply: Option<CommentReplyDraft>,
+    /// Comment ids with a reaction request in flight.
+    pub(crate) comments_reacting: HashSet<String>,
+    pub(crate) comments_focus: FocusHandle,
+    pub(crate) comments_reply_focus: FocusHandle,
     /// Latest uploads across subscriptions, for the "New uploads" row and per-channel counts.
     pub(crate) feed: Load<Video>,
     /// Streams live now across all subscribed channels (Subscriptions → Live).
@@ -697,6 +707,13 @@ impl GpuTube {
             comments_replies_loading: HashSet::new(),
             comments_replies_error: HashMap::new(),
             comments_request: 0,
+            comments_create_params: None,
+            comments_draft: String::new(),
+            comments_sending: false,
+            comments_reply: None,
+            comments_reacting: HashSet::new(),
+            comments_focus: cx.focus_handle(),
+            comments_reply_focus: cx.focus_handle(),
             feed: Load::Idle,
             live: Load::Idle,
             live_at: None,

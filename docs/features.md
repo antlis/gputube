@@ -272,7 +272,11 @@ stay saved on this device whichever mode you choose.
   collapses the thread without losing loaded replies. **Load more comments** and **Load more
   replies** append pages through continuation tokens. Long comments clamp to five lines / 400
   characters with **Read more** and **Show less**. Links, timestamps and @handles in comment and
-  reply text stay clickable/selectable; the view is read-only (no posting or reacting).
+  reply text stay clickable/selectable. With a **browser-cookie** or `cookies.txt` sign-in, the
+  composer posts a top-level comment (or **Reply** opens an inline box and posts a reply), and
+  like/dislike toggle with optimistic updates and rollback on failure. Posting and reacting use
+  InnerTube's comment write endpoints; the TV **Sign in with Google** session cannot call them,
+  so without cookie login those controls are hidden and the tab notes that cookie login is needed.
   Signed-out and yt-dlp fallback cases show top-level comments where available, and failed
   pages/replies offer Retry.
 - **Responsive layout**: header tabs that don't fit move behind a `⋯` **More** chooser while

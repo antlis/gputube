@@ -5,7 +5,7 @@
 use crate::backend::auth::Auth;
 use crate::backend::oauth;
 use crate::backend::store::Config;
-use crate::backend::yt::{Comment, CommentPage, CommentRepliesPage, CommentSort, Group, SearchBundle, Video};
+use crate::backend::yt::{Comment, CommentActions, CommentPage, CommentRepliesPage, CommentSort, Group, SearchBundle, Video};
 use serde_json::{Value, json};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -592,6 +592,57 @@ impl Account {
     pub fn comment_replies(&self, continuation: &str) -> Result<CommentRepliesPage, String> {
         let page = self.post("next", json!({ "continuation": continuation }))?;
         Ok(parse_comment_replies_page(&page))
+    }
+
+    /// The WEB session is required for YouTube's comment write endpoints.
+    fn require_comment_session(&self) -> Result<(), String> {
+        if self.tv || self.sapisid.is_empty() {
+            Err("Sign in with browser cookies to post or react to comments on YouTube".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Post a top-level comment using the header's `createCommentParams`.
+    pub fn post_comment(&self, params: &str, text: &str) -> Result<(), String> {
+        self.require_comment_session()?;
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("Enter a comment first".into());
+        }
+        let response = self.account_post("comment/create_comment", json!({ "createCommentParams": params, "commentText": text }))?;
+        if response.get("error").is_some_and(|e| !e.is_null()) {
+            return Err("YouTube refused the comment".into());
+        }
+        Ok(())
+    }
+
+    /// Reply to a comment. Newer reply boxes carry `createReplyParams`; older
+    /// ones (`createCommentParams`) fall back to the top-level create endpoint.
+    pub fn post_comment_reply(&self, params: &str, text: &str) -> Result<(), String> {
+        self.require_comment_session()?;
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("Enter a comment first".into());
+        }
+        let first = self.account_post("comment/create_comment_reply", json!({ "createReplyParams": params, "commentText": text }));
+        match first {
+            Ok(response) if response.get("error").is_none_or(Value::is_null) => Ok(()),
+            _ => self.post_comment(params, text),
+        }
+    }
+
+    /// Run a comment's `performCommentActionEndpoint` commands (like/unlike/dislike/undislike).
+    pub fn perform_comment_action(&self, actions: &[String]) -> Result<(), String> {
+        self.require_comment_session()?;
+        if actions.is_empty() {
+            return Err("This comment has no reaction action".into());
+        }
+        let response = self.account_post("comment/perform_comment_action", json!({ "actions": actions }))?;
+        if response.get("error").is_some_and(|e| !e.is_null()) {
+            return Err("YouTube refused the reaction".into());
+        }
+        Ok(())
     }
 
     /// One tab of a channel, page by page, until `limit`. `channel`: a channel id (UC…), or a
@@ -1454,24 +1505,126 @@ fn comment_likes(toolbar: &Value, liked: bool) -> Option<u64> {
 struct CommentPayloads {
     entities: std::collections::HashMap<String, Value>,
     toolbar_states: std::collections::HashMap<String, Value>,
+    toolbar_surfaces: std::collections::HashMap<String, Value>,
 }
 
 fn collect_comment_payloads(page: &Value) -> CommentPayloads {
     let mut out = CommentPayloads::default();
+    // Current pages put the key on the mutation (`entityKey`); older fixtures put it
+    // inside the payload, so accept both without overwriting the first match.
+    if let Some(mutations) = page.pointer("/frameworkUpdates/entityBatchUpdate/mutations").and_then(Value::as_array) {
+        for mutation in mutations {
+            let entity = mutation.get("entityKey").and_then(Value::as_str);
+            let insert = |map: &mut std::collections::HashMap<String, Value>, payload: &Value| {
+                if let Some(key) = payload["key"].as_str().or(entity) {
+                    map.entry(key.to_string()).or_insert_with(|| payload.clone());
+                }
+            };
+            if let Some(v) = mutation.pointer("/payload/commentEntityPayload") {
+                insert(&mut out.entities, v);
+            } else if let Some(v) = mutation.pointer("/payload/engagementToolbarStateEntityPayload") {
+                insert(&mut out.toolbar_states, v);
+            } else if let Some(v) = mutation.pointer("/payload/engagementToolbarSurfaceEntityPayload") {
+                insert(&mut out.toolbar_surfaces, v);
+            }
+        }
+    }
     walk(page, &mut |key, v| match key {
         "commentEntityPayload" => {
             if let Some(k) = v["key"].as_str().or_else(|| v["properties"]["commentId"].as_str()) {
-                out.entities.insert(k.to_string(), v.clone());
+                out.entities.entry(k.to_string()).or_insert_with(|| v.clone());
             }
         }
         "engagementToolbarStateEntityPayload" => {
             if let Some(k) = v["key"].as_str() {
-                out.toolbar_states.insert(k.to_string(), v.clone());
+                out.toolbar_states.entry(k.to_string()).or_insert_with(|| v.clone());
+            }
+        }
+        "engagementToolbarSurfaceEntityPayload" => {
+            if let Some(k) = v["key"].as_str() {
+                out.toolbar_surfaces.entry(k.to_string()).or_insert_with(|| v.clone());
             }
         }
         _ => {}
     });
     out
+}
+
+fn find_json_key<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    match v {
+        Value::Object(map) => map.get(key).or_else(|| map.values().find_map(|value| find_json_key(value, key))),
+        Value::Array(items) => items.iter().find_map(|value| find_json_key(value, key)),
+        _ => None,
+    }
+}
+
+fn comment_action_tokens(node: Option<&Value>) -> Vec<String> {
+    let Some(node) = node else { return Vec::new() };
+    let Some(endpoint) = find_json_key(node, "performCommentActionEndpoint") else { return Vec::new() };
+    if let Some(actions) = endpoint.get("actions").and_then(Value::as_array) {
+        return actions.iter().filter_map(Value::as_str).map(str::to_string).collect();
+    }
+    endpoint.get("action").and_then(Value::as_str).map(str::to_string).into_iter().collect()
+}
+
+fn reply_params_for(node: Option<&Value>) -> Option<String> {
+    let node = node?;
+    find_json_key(node, "createCommentReplyEndpoint")
+        .and_then(|e| e.get("createReplyParams"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            find_json_key(node, "createCommentEndpoint")
+                .and_then(|e| e.get("createCommentParams"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+        })
+}
+
+fn create_comment_params_for(node: &Value) -> Option<String> {
+    find_json_key(node, "createCommentEndpoint")
+        .and_then(|e| e.get("createCommentParams"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+}
+
+fn surface_comment_actions(vm: &Value, payloads: &CommentPayloads, toolbar: &Value) -> CommentActions {
+    let surface = vm.get("toolbarSurfaceKey").and_then(Value::as_str).and_then(|key| payloads.toolbar_surfaces.get(key));
+    CommentActions {
+        like: comment_action_tokens(surface.and_then(|s| s.get("likeCommand"))),
+        unlike: comment_action_tokens(surface.and_then(|s| s.get("unlikeCommand"))),
+        dislike: comment_action_tokens(surface.and_then(|s| s.get("dislikeCommand"))),
+        undislike: comment_action_tokens(surface.and_then(|s| s.get("undislikeCommand"))),
+        reply: surface.and_then(|s| s.get("replyCommand")).and_then(|command| reply_params_for(Some(command))),
+        likes_if_liked: toolbar["likeCountLiked"].as_str().and_then(|s| parse_optional_count(Some(s))),
+        likes_if_unliked: toolbar["likeCountNotliked"].as_str().and_then(|s| parse_optional_count(Some(s))),
+    }
+}
+
+fn legacy_comment_actions(r: &Value) -> CommentActions {
+    let Some(buttons) = find_json_key(r, "commentActionButtonsRenderer") else { return CommentActions::default() };
+    let toggle = |key: &str| {
+        let Some(button) = buttons.get(key).and_then(|b| b.get("toggleButtonRenderer").or_else(|| b.get("buttonRenderer"))) else {
+            return (Vec::new(), Vec::new());
+        };
+        (
+            comment_action_tokens(button.get("defaultServiceEndpoint")),
+            comment_action_tokens(button.get("toggledServiceEndpoint")),
+        )
+    };
+    let (like, unlike) = toggle("likeButton");
+    let (dislike, undislike) = toggle("dislikeButton");
+    CommentActions {
+        like,
+        unlike,
+        dislike,
+        undislike,
+        reply: buttons.get("replyButton").and_then(|button| reply_params_for(Some(button))),
+        ..Default::default()
+    }
 }
 
 fn payload_comment(p: &Value, state: Option<&Value>, pinned: bool) -> Option<Comment> {
@@ -1503,6 +1656,7 @@ fn payload_comment(p: &Value, state: Option<&Value>, pinned: bool) -> Option<Com
         reply_count: parse_optional_count(toolbar["replyCount"].as_str()),
         replies: Vec::new(),
         reply_token: None,
+        actions: CommentActions::default(),
     })
 }
 
@@ -1529,6 +1683,7 @@ fn legacy_comment(r: &Value) -> Option<Comment> {
         reply_count: r["replyCount"].as_u64().or_else(|| parse_optional_count(full_text(&r["replyCount"]).as_deref())),
         replies: Vec::new(),
         reply_token: None,
+        actions: legacy_comment_actions(r),
     })
 }
 
@@ -1544,7 +1699,9 @@ fn comment_from_item(item: &Value, payloads: &CommentPayloads, pinned: bool) -> 
     let key = view["commentKey"].as_str()?;
     let p = payloads.entities.get(key)?;
     let state = view["toolbarStateKey"].as_str().and_then(|k| payloads.toolbar_states.get(k));
-    payload_comment(p, state, pinned || !view["pinnedText"].is_null())
+    let mut comment = payload_comment(p, state, pinned || !view["pinnedText"].is_null())?;
+    comment.actions = surface_comment_actions(view, payloads, &p["toolbar"]);
+    Some(comment)
 }
 
 fn continuation_command_token(v: &Value) -> Option<String> {
@@ -1611,9 +1768,10 @@ fn comment_page_items(page: &Value) -> Vec<&Value> {
     out
 }
 
-fn comment_header(page: &Value) -> (Option<String>, Vec<CommentSort>) {
+fn comment_header(page: &Value) -> (Option<String>, Vec<CommentSort>, Option<String>) {
     let mut total = None;
     let mut sorts = Vec::new();
+    let mut create_params = None;
     walk(page, &mut |key, v| {
         if key != "commentsHeaderRenderer" {
             return;
@@ -1621,6 +1779,9 @@ fn comment_header(page: &Value) -> (Option<String>, Vec<CommentSort>) {
         if total.is_none() {
             total = node_text(&v["countText"]).filter(|s| s.chars().any(|c| c.is_ascii_digit()))
                 .or_else(|| node_text(&v["commentsCount"]).filter(|s| s.chars().any(|c| c.is_ascii_digit())).map(|s| format!("{s} Comments")));
+        }
+        if create_params.is_none() {
+            create_params = create_comment_params_for(v);
         }
         if sorts.is_empty() {
             for item in v["sortMenu"]["sortFilterSubMenuRenderer"]["subMenuItems"].as_array().into_iter().flatten() {
@@ -1631,7 +1792,7 @@ fn comment_header(page: &Value) -> (Option<String>, Vec<CommentSort>) {
             }
         }
     });
-    (total, sorts)
+    (total, sorts, create_params)
 }
 
 fn parse_comment_page(page: &Value) -> CommentPage {
@@ -1665,8 +1826,8 @@ fn parse_comment_page(page: &Value) -> CommentPage {
             }
         });
     }
-    let (total, sorts) = comment_header(page);
-    CommentPage { comments, next, total, sorts }
+    let (total, sorts, create_params) = comment_header(page);
+    CommentPage { comments, next, total, sorts, create_params }
 }
 
 fn parse_comment_replies_page(page: &Value) -> CommentRepliesPage {
@@ -2374,6 +2535,90 @@ mod tests {
         assert_eq!(parsed.next.as_deref(), Some("comments-next"));
         assert_eq!(parsed.total.as_deref(), Some("2,464,228 Comments"));
         assert_eq!(parsed.sorts.iter().map(|s| (s.label.as_str(), s.selected)).collect::<Vec<_>>(), vec![("Top", true), ("Newest", false)]);
+    }
+
+    #[test]
+    fn comment_action_commands_and_create_params_parse() {
+        let reply_command = json!({
+            "innertubeCommand": {
+                "commandMetadata": {"webCommandMetadata": {"ignoreNavigation": true}},
+                "modalEndpoint": {"modal": {"dialog": {"commentReplyDialogRenderer": {
+                    "replyButton": {"buttonRenderer": {"serviceEndpoint": {
+                        "createCommentReplyEndpoint": {"createReplyParams": "reply-params"}
+                    }}}
+                }}}}
+            }
+        });
+        let page = json!({
+            "onResponseReceivedEndpoints": [{"reloadContinuationItemsCommand": {"continuationItems": [
+                {"commentsHeaderRenderer": {
+                    "countText": {"simpleText": "2"},
+                    "createRenderer": {"commentSimpleboxRenderer": {"submitButton": {"buttonRenderer": {
+                        "serviceEndpoint": {"createCommentEndpoint": {"createCommentParams": "create-top"}}
+                    }}}}
+                }},
+                {"commentThreadRenderer": {"commentViewModel": {"commentViewModel": {
+                    "commentKey": "key-1", "toolbarStateKey": "state-1", "toolbarSurfaceKey": "actions-1"
+                }}}}
+            ]}}],
+            "frameworkUpdates": {"entityBatchUpdate": {"mutations": [
+                {"entityKey": "entity-1", "payload": {"commentEntityPayload": {
+                    "key": "key-1",
+                    "properties": {"commentId": "cid-1", "content": {"content": "Hello"}},
+                    "author": {"displayName": "@A"},
+                    "toolbar": {"likeCountLiked": "43", "likeCountNotliked": "42", "replyCount": "1"}
+                }}},
+                {"entityKey": "state-1", "payload": {"engagementToolbarStateEntityPayload": {
+                    "likeState": "TOOLBAR_LIKE_STATE_LIKED"
+                }}},
+                {"entityKey": "actions-1", "payload": {"engagementToolbarSurfaceEntityPayload": {
+                    "likeCommand": {"performCommentActionEndpoint": {"action": "like"}},
+                    "unlikeCommand": {"performCommentActionEndpoint": {"actions": ["unlike"]}},
+                    "dislikeCommand": {"performCommentActionEndpoint": {"action": "dislike"}},
+                    "undislikeCommand": {"performCommentActionEndpoint": {"actions": ["undislike"]}},
+                    "replyCommand": reply_command
+                }}}
+            ]}}
+        });
+        let parsed = parse_comment_page(&page);
+        assert_eq!(parsed.create_params.as_deref(), Some("create-top"));
+        assert_eq!(parsed.comments.len(), 1);
+        let actions = &parsed.comments[0].actions;
+        assert_eq!(actions.like, ["like"]);
+        assert_eq!(actions.unlike, ["unlike"]);
+        assert_eq!(actions.dislike, ["dislike"]);
+        assert_eq!(actions.undislike, ["undislike"]);
+        assert_eq!(actions.reply.as_deref(), Some("reply-params"));
+        assert_eq!(actions.likes_if_liked, Some(43));
+        assert_eq!(actions.likes_if_unliked, Some(42));
+    }
+
+    #[test]
+    fn legacy_comment_action_buttons_parse() {
+        let r = json!({
+            "commentId": "legacy-1",
+            "authorText": {"simpleText": "Bob"},
+            "contentText": {"simpleText": "Legacy"},
+            "actionButtons": {"commentActionButtonsRenderer": {
+                "likeButton": {"toggleButtonRenderer": {
+                    "defaultServiceEndpoint": {"performCommentActionEndpoint": {"action": "like"}},
+                    "toggledServiceEndpoint": {"performCommentActionEndpoint": {"actions": ["unlike"]}}
+                }},
+                "dislikeButton": {"toggleButtonRenderer": {
+                    "defaultServiceEndpoint": {"performCommentActionEndpoint": {"action": "dislike"}},
+                    "toggledServiceEndpoint": {"performCommentActionEndpoint": {"actions": ["undislike"]}}
+                }},
+                "replyButton": {"buttonRenderer": {"serviceEndpoint": {
+                    "createCommentEndpoint": {"createCommentParams": "legacy-reply"}
+                }}}
+            }}
+        });
+        let comment = legacy_comment(&r).unwrap();
+        assert_eq!(comment.actions.like, ["like"]);
+        assert_eq!(comment.actions.unlike, ["unlike"]);
+        assert_eq!(comment.actions.dislike, ["dislike"]);
+        assert_eq!(comment.actions.undislike, ["undislike"]);
+        assert_eq!(comment.actions.reply.as_deref(), Some("legacy-reply"));
     }
 
     #[test]

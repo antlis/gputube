@@ -226,10 +226,10 @@ Everything else below is unranked: ideas and open details, none of them urgent.
   app can't change that history yet (it would need InnerTube's feedback tokens).
 - **Comments, next steps** (nested reply trees with thread branches and @mention nesting,
   Top/Newest sort, avatars, creator/verified/heart markers, linked timestamps and links, long
-  comments with Read more, total count and continuation-based Load more are done):
-  - posting comments/replies, likes/dislikes and delete/report actions (needs InnerTube write
-    endpoints like the account actions; Stream Tube implements these with its web session; more
-    work and riskier)
+  comments with Read more, total count and continuation-based Load more, plus cookie-session
+  posting comments/replies and like/dislike reactions are done):
+  - delete/report actions and moderation (held comments, approval), which need more InnerTube
+    write endpoints; Stream Tube implements writes with its web session
   - channel custom emojis, GIF/sticker attachments and a Timed-comments filter (Stream Tube has
     these in its comments view)
   - cache fetched comments per video, so reopening a video doesn't refetch

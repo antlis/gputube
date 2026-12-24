@@ -15,9 +15,13 @@ tab when logged out):
 - **Import data** — bring subscriptions, playlists and history into the local stores without an
   account (FreeTube `.db`, YouTube Takeout `.csv`/`.json`/OPML, or NewPipe JSON).
 
-Subscriptions, playlists, history, recommendations and the account buttons need your YouTube
-login, unless **Local only** is turned on in Settings → Advanced for subscriptions, playlists and
-history. The primary way is **Sign in with Google**, on the welcome screen or in Settings → Account:
+ Subscriptions, playlists, history, recommendations and the account buttons need your YouTube
+ login, unless **Local only** is turned on in Settings → Advanced for subscriptions, playlists and
+ history. **Posting comments, replies, likes and dislikes needs a browser-cookie or `cookies.txt`
+ login**, not the TV device sign-in: those InnerTube write endpoints require the web session, so
+ the comments tab hides its composer and reaction/reply controls under TV sign-in and explains
+  the requirement. The primary way is **Sign in with Google**, on the welcome screen or in Settings
+  → Account:
 
 1. Press **Sign in with Google**. The app shows a short code and opens
    `youtube.com/activate` in your browser.

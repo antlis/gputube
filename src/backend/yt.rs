@@ -5,7 +5,7 @@ use crate::backend::account::Account;
 use crate::backend::store::Config;
 use crate::backend::tools;
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -217,6 +217,21 @@ impl Content {
     }
 }
 
+/// InnerTube reaction/reply commands attached to one comment.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CommentActions {
+    pub like: Vec<String>,
+    pub unlike: Vec<String>,
+    pub dislike: Vec<String>,
+    pub undislike: Vec<String>,
+    /// `createReplyParams` / `createCommentParams` for a reply to this comment.
+    pub reply: Option<String>,
+    /// Like counts YouTube sent for the liked and not-liked toolbar states.
+    pub likes_if_liked: Option<u64>,
+    pub likes_if_unliked: Option<u64>,
+}
+
 /// A comment on a video, or one of the replies nested under it.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Comment {
@@ -253,6 +268,9 @@ pub struct Comment {
     /// Continuation token for this comment's replies (top-level comments only).
     #[serde(default)]
     pub reply_token: Option<String>,
+    /// InnerTube commands for reactions, replies and local count updates.
+    #[serde(default)]
+    pub actions: CommentActions,
 }
 
 /// One of YouTube's comment sort choices, with the token that fetches it.
@@ -273,6 +291,9 @@ pub struct CommentPage {
     /// YouTube's count wording, e.g. "2,464,228 Comments".
     pub total: Option<String>,
     pub sorts: Vec<CommentSort>,
+    /// `createCommentParams` for the top-level comment box.
+    #[serde(default)]
+    pub create_params: Option<String>,
 }
 
 /// One page of replies under a top-level comment.
@@ -474,6 +495,53 @@ pub fn comment_replies(cfg: &Config, continuation: &str) -> Result<CommentReplie
     let page = any_account(cfg, |a| a.comment_replies(continuation))?;
     yt_timing_comments(&format!("innertube comment replies ({})", page.replies.len()), start);
     Ok(page)
+}
+
+/// Post a top-level comment (`reply == false`) or a reply. Comment writes use the
+/// WEB InnerTube session, which needs browser/cookies-file auth (not TV OAuth).
+pub fn create_comment(cfg: &Config, params: &str, reply: bool, text: &str) -> Result<(), String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Enter a comment first".into());
+    }
+    if let Some(result) = debug_comment_write(if reply { "create_comment_reply" } else { "create_comment" }, params, text, &[]) {
+        return result;
+    }
+    if !cfg.has_cookie_auth() {
+        return Err("Sign in with browser cookies to post comments on YouTube".into());
+    }
+    crate::backend::account::with_shared(cfg, |a| {
+        if reply { a.post_comment_reply(params, text) } else { a.post_comment(params, text) }
+    })
+}
+
+/// Like/dislike or remove a reaction using InnerTube `performCommentActionEndpoint` tokens.
+pub fn react_to_comment(cfg: &Config, actions: &[String]) -> Result<(), String> {
+    if actions.is_empty() {
+        return Err("This comment has no reaction action".into());
+    }
+    if let Some(result) = debug_comment_write("perform_comment_action", "", "", actions) {
+        return result;
+    }
+    if !cfg.has_cookie_auth() {
+        return Err("Sign in with browser cookies to react to comments on YouTube".into());
+    }
+    crate::backend::account::with_shared(cfg, |a| a.perform_comment_action(actions))
+}
+
+#[cfg(debug_assertions)]
+fn debug_comment_write(kind: &str, params: &str, text: &str, actions: &[String]) -> Option<Result<(), String>> {
+    let path = std::env::var_os("GPUTUBE_COMMENTS_WRITE_FIXTURE")?;
+    let line = serde_json::json!({ "kind": kind, "params": params, "text": text, "actions": actions });
+    let result = std::fs::OpenOptions::new().create(true).append(true).open(path)
+        .and_then(|mut f| writeln!(f, "{line}"))
+        .map_err(|e| format!("comments write fixture: {e}"));
+    Some(result)
+}
+
+#[cfg(not(debug_assertions))]
+fn debug_comment_write(_kind: &str, _params: &str, _text: &str, _actions: &[String]) -> Option<Result<(), String>> {
+    None
 }
 
 #[cfg(debug_assertions)]

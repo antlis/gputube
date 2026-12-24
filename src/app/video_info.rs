@@ -77,6 +77,11 @@ impl GpuTube {
         self.comments_replies_open.clear();
         self.comments_replies_loading.clear();
         self.comments_replies_error.clear();
+        self.comments_reacting.clear();
+        self.comments_create_params = None;
+        self.comments_draft.clear();
+        self.comments_sending = false;
+        self.comments_reply = None;
         self.comments_request = self.comments_request.wrapping_add(1);
     }
 
@@ -100,6 +105,9 @@ impl GpuTube {
         self.comments_replies_open.clear();
         self.comments_replies_loading.clear();
         self.comments_replies_error.clear();
+        self.comments_reacting.clear();
+        self.comments_reply = None;
+        self.comments_sending = false;
         if continuation.is_none() {
             self.comments_total = None;
             self.comments_sorts.clear();
@@ -117,6 +125,9 @@ impl GpuTube {
                     Ok(page) => {
                         this.comments = Load::Ready(page.comments);
                         this.comments_next = page.next;
+                        if page.create_params.is_some() {
+                            this.comments_create_params = page.create_params;
+                        }
                         if let Some(total) = page.total {
                             this.comments_total = Some(total);
                         }
@@ -193,6 +204,201 @@ impl GpuTube {
         }
         self.comments_sort = Some(sort.label.clone());
         self.fetch_comments_page(Some(sort.token), cx);
+    }
+
+    fn current_comment_sort_token(&self) -> Option<String> {
+        let label = self.comments_sort.as_ref()?;
+        self.comments_sorts.iter().find(|s| &s.label == label).map(|s| s.token.clone())
+    }
+
+    /// Type into the top-level comment box or the reply box.
+    pub(crate) fn comment_input_key(&mut self, reply: bool, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let edit = if reply {
+            let Some(draft) = self.comments_reply.as_mut() else {
+                cx.stop_propagation();
+                return;
+            };
+            if draft.sending {
+                cx.stop_propagation();
+                return;
+            }
+            edit_text(&mut self.caret, "comment-reply", &mut draft.text, ev, cx)
+        } else {
+            if self.comments_sending {
+                cx.stop_propagation();
+                return;
+            }
+            edit_text(&mut self.caret, "comment", &mut self.comments_draft, ev, cx)
+        };
+        match edit {
+            Edit::Submit => self.submit_comment(reply, cx),
+            Edit::Cancel => self.cancel_comment_composer(reply, window, cx),
+            Edit::Changed | Edit::Moved => cx.notify(),
+            Edit::Ignored => {
+                cx.stop_propagation();
+                return;
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Open the inline reply box for a comment; clicking Reply on the same comment keeps the draft.
+    pub(crate) fn compose_comment_reply(&mut self, id: &str, author: &str, params: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if params.trim().is_empty() {
+            return;
+        }
+        if self.comments_reply.as_ref().is_some_and(|draft| draft.parent == id) {
+            window.focus(&self.comments_reply_focus);
+            cx.notify();
+            return;
+        }
+        self.comments_reply = Some(CommentReplyDraft {
+            parent: id.to_string(),
+            author: author.to_string(),
+            params: params.to_string(),
+            text: String::new(),
+            sending: false,
+        });
+        self.caret = Caret { id: "comment-reply", pos: 0, anchor: 0 };
+        window.focus(&self.comments_reply_focus);
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_comment_composer(&mut self, reply: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if reply {
+            self.comments_reply = None;
+        } else {
+            self.comments_draft.clear();
+        }
+        self.caret = Caret::default();
+        window.focus(&self.root_focus);
+        cx.notify();
+    }
+
+    /// Submit the top-level comment box or the reply currently open.
+    pub(crate) fn submit_comment(&mut self, reply: bool, cx: &mut Context<Self>) {
+        let Some(video_id) = self.current.as_ref().map(|v| v.id.clone()) else { return };
+        let (params, text, parent) = if reply {
+            let Some(draft) = self.comments_reply.as_mut() else { return };
+            if draft.sending {
+                return;
+            }
+            let text = draft.text.trim().to_string();
+            if text.is_empty() {
+                self.notice = Some("Enter a comment first".into());
+                cx.notify();
+                return;
+            }
+            draft.sending = true;
+            (draft.params.clone(), text, Some(draft.parent.clone()))
+        } else {
+            if self.comments_sending {
+                return;
+            }
+            let Some(params) = self.comments_create_params.clone() else { return };
+            let text = self.comments_draft.trim().to_string();
+            if text.is_empty() {
+                self.notice = Some("Enter a comment first".into());
+                cx.notify();
+                return;
+            }
+            self.comments_sending = true;
+            (params, text, None)
+        };
+        let request = self.comments_request;
+        let cfg = self.cfg.clone();
+        let is_reply = parent.is_some();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = blocking::unblock(move || yt::create_comment(&cfg, &params, is_reply, &text)).await;
+            this.update(cx, |this, cx| {
+                if this.comments_for.as_deref() != Some(video_id.as_str()) || this.comments_request != request {
+                    return;
+                }
+                if reply {
+                    if let Some(draft) = this.comments_reply.as_mut() {
+                        draft.sending = false;
+                    }
+                } else {
+                    this.comments_sending = false;
+                }
+                match result {
+                    Ok(()) => {
+                        if reply {
+                            this.comments_reply = None;
+                        } else {
+                            this.comments_draft.clear();
+                        }
+                        this.notice = Some(if parent.is_some() { "Reply posted".into() } else { "Comment posted".into() });
+                        let token = this.current_comment_sort_token();
+                        this.fetch_comments_page(token, cx);
+                    }
+                    Err(e) => {
+                        this.notice = Some(e);
+                        this.sync_embed();
+                    }
+                }
+                cx.notify();
+            }).ok();
+        }).detach();
+    }
+
+    /// Like or dislike a comment (or remove the reaction), updating optimistically.
+    pub(crate) fn toggle_comment_reaction(&mut self, id: &str, reaction: CommentReaction, cx: &mut Context<Self>) {
+        if self.comments_reacting.contains(id) {
+            return;
+        }
+        let Some(video_id) = self.current.as_ref().map(|v| v.id.clone()) else { return };
+        let Some(comment) = find_comment(self.comments.items(), id).cloned() else { return };
+        let (actions, new_liked, new_disliked) = match (reaction, comment.liked, comment.disliked) {
+            (CommentReaction::Like, true, _) => (comment.actions.unlike.clone(), false, comment.disliked),
+            (CommentReaction::Like, false, _) => (comment.actions.like.clone(), true, false),
+            (CommentReaction::Dislike, _, true) => (comment.actions.undislike.clone(), comment.liked, false),
+            (CommentReaction::Dislike, _, false) => (comment.actions.dislike.clone(), false, true),
+        };
+        if actions.is_empty() {
+            return;
+        }
+        let new_likes = if new_liked {
+            comment.actions.likes_if_liked.or_else(|| comment.likes.map(|n| n + (!comment.liked) as u64))
+        } else {
+            comment.actions.likes_if_unliked.or_else(|| comment.likes.map(|n| n.saturating_sub(comment.liked as u64)))
+        };
+        let before = comment;
+        if let Some(items) = self.comments.items_mut() {
+            if let Some(comment) = find_comment_mut(items, id) {
+                comment.liked = new_liked;
+                comment.disliked = new_disliked;
+                if let Some(likes) = new_likes {
+                    comment.likes = Some(likes);
+                }
+            }
+        }
+        let request = self.comments_request;
+        let cfg = self.cfg.clone();
+        let id = id.to_string();
+        self.comments_reacting.insert(id.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = blocking::unblock(move || yt::react_to_comment(&cfg, &actions)).await;
+            this.update(cx, |this, cx| {
+                if this.comments_for.as_deref() != Some(video_id.as_str()) || this.comments_request != request {
+                    return;
+                }
+                this.comments_reacting.remove(&id);
+                if let Err(e) = result {
+                    if let Some(items) = this.comments.items_mut() {
+                        if let Some(comment) = find_comment_mut(items, &id) {
+                            *comment = before;
+                        }
+                    }
+                    this.notice = Some(e);
+                    this.sync_embed();
+                }
+                cx.notify();
+            }).ok();
+        }).detach();
     }
 
     /// Show or hide a thread's replies; the first expansion loads YouTube's first reply page.
@@ -284,6 +490,30 @@ fn merge_comment_replies(comment: &mut Comment, page: yt::CommentRepliesPage) {
     if comment.reply_count.is_none() && comment.reply_token.is_none() {
         comment.reply_count = Some(comment.replies.len() as u64);
     }
+}
+
+fn find_comment<'a>(comments: &'a [Comment], id: &str) -> Option<&'a Comment> {
+    for comment in comments {
+        if comment.id == id {
+            return Some(comment);
+        }
+        if let Some(found) = find_comment(&comment.replies, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_comment_mut<'a>(comments: &'a mut [Comment], id: &str) -> Option<&'a mut Comment> {
+    for comment in comments {
+        if comment.id == id {
+            return Some(comment);
+        }
+        if let Some(found) = find_comment_mut(&mut comment.replies, id) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 #[cfg(test)]

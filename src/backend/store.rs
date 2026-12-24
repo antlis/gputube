@@ -52,6 +52,13 @@ impl Config {
     pub fn has_auth(&self) -> bool {
         !self.auth.is_none()
     }
+
+    /// Comment posting and reactions need the WEB session's cookie/SAPISID login;
+    /// the TV device sign-in cannot call those InnerTube endpoints.
+    pub fn has_cookie_auth(&self) -> bool {
+        matches!(self.auth, Auth::Browser(_) | Auth::CookiesFile(_))
+            || (cfg!(debug_assertions) && std::env::var_os("GPUTUBE_COMMENTS_COOKIE_FIXTURE").is_some())
+    }
 }
 
 /// The app was called jtube, then unbloated-youtube, then UnbloatedTube: move the newest old
@@ -845,6 +852,15 @@ pub struct ChannelFlags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_cookie_logins_can_write_comments() {
+        let with = |auth| Config { auth, ..Default::default() };
+        assert!(with(Auth::Browser("firefox".into())).has_cookie_auth());
+        assert!(with(Auth::CookiesFile(PathBuf::from("/tmp/cookies.txt"))).has_cookie_auth());
+        assert!(!with(Auth::Device).has_cookie_auth());
+        assert!(!with(Auth::None).has_cookie_auth());
+    }
 
     #[test]
     fn recommendation_defaults_preserve_existing_preferences() {

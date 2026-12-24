@@ -331,7 +331,118 @@ impl GpuTube {
             .child(label.into())
     }
 
-    fn comment_row(&self, c: &Comment, key: &str, reply: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn comment_input_field(&self, reply: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let (focus, text, sending, placeholder) = if reply {
+            let Some(draft) = self.comments_reply.as_ref() else { return div().into_any_element(); };
+            (&self.comments_reply_focus, draft.text.as_str(), draft.sending, format!("Reply to {}", draft.author))
+        } else {
+            (&self.comments_focus, self.comments_draft.as_str(), self.comments_sending, "Add a comment…".to_string())
+        };
+        let focused = focus.is_focused(window);
+        let id = if reply { "comment-reply" } else { "comment" };
+        let field = div()
+            .id(if reply { "comment-input-reply" } else { "comment-input" })
+            .track_focus(focus)
+            .flex_1()
+            .min_w_0()
+            .px_3()
+            .py(px(6.))
+            .rounded_md()
+            .bg(themed(HOVER))
+            .border_1()
+            .border_color(if focused { themed(MUTED) } else { themed(BORDER) })
+            .text_sm()
+            .cursor_text()
+            .when(sending, |d| d.opacity(0.6))
+            .map(|d| match (text.is_empty(), focused) {
+                (true, false) => d.text_color(themed(MUTED)).child(placeholder.clone()),
+                (_, true) => d.text_color(themed(TEXT)).child(self.caret_text(id, text, &placeholder)),
+                _ => d.text_color(themed(TEXT)).child(text.to_string()),
+            })
+            .on_click_hinted(&self.hint_reg(), cx, move |this, _, window, cx| {
+                window.focus(if reply { &this.comments_reply_focus } else { &this.comments_focus });
+                cx.notify();
+            })
+            .on_key_down(cx.listener(move |this, ev, window, cx| this.comment_input_key(reply, ev, window, cx)));
+        field.into_any_element()
+    }
+
+    fn comment_composer_buttons(&self, reply: bool, cx: &mut Context<Self>) -> gpui::Div {
+        let (text, sending) = if reply {
+            let Some(draft) = self.comments_reply.as_ref() else { return div(); };
+            (draft.text.as_str(), draft.sending)
+        } else {
+            (self.comments_draft.as_str(), self.comments_sending)
+        };
+        let can_send = !sending && !text.trim().is_empty();
+        let label = if sending {
+            if reply { "Replying…" } else { "Posting…" }
+        } else if reply { "Reply" } else { "Comment" };
+        let mut row = div().flex_none().flex().items_center().gap_1();
+        if reply || !text.is_empty() {
+            let cancel = self.chip((SharedString::from(if reply { "comment-cancel-reply" } else { "comment-cancel" }), 0usize), "Cancel", false);
+            row = row.child(if sending { cancel } else {
+                cancel.on_click_hinted(&self.hint_reg(), cx, move |this, _, window, cx| this.cancel_comment_composer(reply, window, cx))
+            });
+        }
+        let button = div()
+            .id(SharedString::from(if reply { "comment-submit-reply" } else { "comment-submit" }))
+            .flex_none()
+            .px_3()
+            .py(px(5.))
+            .rounded_md()
+            .text_xs()
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .bg(if can_send { themed(ACCENT) } else { themed(HOVER) })
+            .text_color(if can_send { themed(ON_ACCENT) } else { themed(MUTED) })
+            .child(label);
+        row = row.child(if can_send {
+            button.cursor_pointer().hover(|d| d.opacity(0.85)).on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.submit_comment(reply, cx))
+        } else {
+            button
+        });
+        row
+    }
+
+    fn comment_composer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.comments_create_params.is_none() || !self.cfg.has_cookie_auth() {
+            return div().into_any_element();
+        }
+        div()
+            .px_3()
+            .py_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .border_b_1()
+            .border_color(themed(BORDER))
+            .child(
+                div().flex().items_center().gap_2()
+                    .child(self.comment_input_field(false, window, cx))
+                    .child(self.comment_composer_buttons(false, cx)),
+            )
+            .into_any_element()
+    }
+
+    fn comment_reply_editor(&self, c: &Comment, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(draft) = self.comments_reply.as_ref().filter(|draft| draft.parent == c.id) else {
+            return div().into_any_element();
+        };
+        div()
+            .mt_1()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().text_xs().text_color(themed(MUTED)).child(format!("Replying to {}", draft.author)))
+            .child(
+                div().flex().items_center().gap_2()
+                    .child(self.comment_input_field(true, window, cx))
+                    .child(self.comment_composer_buttons(true, cx)),
+            )
+            .into_any_element()
+    }
+
+    fn comment_row(&self, c: &Comment, key: &str, reply: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let avatar = self.comment_avatar(c, if reply { 24. } else { 32. });
         let meta = div().flex().flex_wrap().items_center().gap_1().min_w_0()
             .child(div().text_xs().font_weight(gpui::FontWeight::MEDIUM).text_color(themed(TEXT)).child(c.author.clone()))
@@ -345,18 +456,48 @@ impl GpuTube {
         if !c.age.is_empty() {
             details = details.child(div().text_xs().text_color(themed(MUTED)).child(c.age.clone()));
         }
-        if let Some(n) = c.likes.filter(|n| *n > 0) {
-            details = details.child(
-                div().flex().items_center().gap_1()
-                    .child(svg().path(icons::path(if c.liked { "liked" } else { "like" })).size(px(12.))
-                        .text_color(if c.liked { themed(ACCENT_TEXT) } else { themed(MUTED) }))
-                    .child(div().text_xs().text_color(themed(MUTED)).child(fmt_count(n))),
-            );
+        let reacting = self.comments_reacting.contains(&c.id);
+        let can_write = self.cfg.has_cookie_auth();
+        let like_actions = if c.liked { &c.actions.unlike } else { &c.actions.like };
+        let can_like = can_write && !like_actions.is_empty() && !reacting;
+        let mut like = div()
+            .id((SharedString::from(format!("{key}-like")), 0usize))
+            .flex().items_center().gap_1().p(px(2.)).rounded_md()
+            .tooltip(tip(if c.liked { "Unlike" } else { "Like" }))
+            .child(svg().path(icons::path(if c.liked { "liked" } else { "like" })).size(px(13.))
+                .text_color(if c.liked { themed(ACCENT_TEXT) } else { themed(MUTED) }));
+        let like_count = c.likes.unwrap_or(0);
+        if like_count > 0 || c.liked {
+            like = like.child(div().text_xs().text_color(if c.liked { themed(ACCENT_TEXT) } else { themed(MUTED) }).child(fmt_count(like_count)));
         }
-        if c.disliked {
+        if can_like {
+            let id = c.id.clone();
+            like = like.cursor_pointer().hover(|d| d.bg(themed(HOVER)))
+                .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.toggle_comment_reaction(&id, CommentReaction::Like, cx));
+        }
+        details = details.child(like);
+        let dislike_actions = if c.disliked { &c.actions.undislike } else { &c.actions.dislike };
+        let can_dislike = can_write && !dislike_actions.is_empty() && !reacting;
+        let mut dislike = div()
+            .id((SharedString::from(format!("{key}-dislike")), 0usize))
+            .flex().items_center().p(px(2.)).rounded_md()
+            .tooltip(tip(if c.disliked { "Remove dislike" } else { "Dislike" }))
+            .child(svg().path(icons::path(if c.disliked { "disliked" } else { "dislike" })).size(px(13.))
+                .text_color(if c.disliked { themed(ACCENT_TEXT) } else { themed(MUTED) }));
+        if can_dislike {
+            let id = c.id.clone();
+            dislike = dislike.cursor_pointer().hover(|d| d.bg(themed(HOVER)))
+                .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.toggle_comment_reaction(&id, CommentReaction::Dislike, cx));
+        }
+        details = details.child(dislike);
+        if let Some(params) = c.actions.reply.clone().filter(|_| can_write) {
+            let id = c.id.clone();
+            let author = c.author.clone();
             details = details.child(
-                div().id((SharedString::from(format!("{key}-disliked")), 0usize)).tooltip(tip("Disliked"))
-                    .child(svg().path(icons::path("disliked")).size(px(12.)).text_color(themed(ACCENT_TEXT))),
+                self.chip((SharedString::from(format!("{key}-reply")), 0usize), "Reply", false)
+                    .on_click_hinted(&self.hint_reg(), cx, move |this, _, window, cx| {
+                        this.compose_comment_reply(&id, &author, &params, window, cx)
+                    }),
             );
         }
         if c.creator_heart {
@@ -396,13 +537,16 @@ impl GpuTube {
                     ),
                 )
             })
-            .child(details);
+            .child(details)
+            .when(self.comments_reply.as_ref().is_some_and(|draft| draft.parent == c.id), |d| {
+                d.child(self.comment_reply_editor(c, window, cx))
+            });
         div().flex().items_start().gap_2().child(avatar).child(content).into_any_element()
     }
 
     /// A reply and, hanging under it, the replies that answer it (see `reply_parents`).
-    fn reply_subtree(&self, list: &[Comment], parents: &[Option<usize>], i: usize, base: &str, cx: &mut Context<Self>) -> AnyElement {
-        let me = self.comment_row(&list[i], &format!("{base}-r{i}"), true, cx);
+    fn reply_subtree(&self, list: &[Comment], parents: &[Option<usize>], i: usize, base: &str, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let me = self.comment_row(&list[i], &format!("{base}-r{i}"), true, window, cx);
         let kids: Vec<usize> = (i + 1..list.len()).filter(|&j| parents[j] == Some(i)).collect();
         if kids.is_empty() {
             return me;
@@ -410,7 +554,7 @@ impl GpuTube {
         let mut col = div().flex().flex_col().child(me);
         for (k, &j) in kids.iter().enumerate() {
             col = col.child(thread_branch(
-                self.reply_subtree(list, parents, j, base, cx),
+                self.reply_subtree(list, parents, j, base, window, cx),
                 k + 1 == kids.len(),
                 24.,
                 themed(BORDER),
@@ -419,7 +563,7 @@ impl GpuTube {
         col.into_any_element()
     }
 
-    fn comment_thread(&self, c: &Comment, idx: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn comment_thread(&self, c: &Comment, idx: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let key = format!("comment-{}-{}", self.comments_for.clone().unwrap_or_default(), idx);
         let mut thread = div()
             .w_full()
@@ -430,7 +574,7 @@ impl GpuTube {
             .gap_1()
             .border_b_1()
             .border_color(themed(BORDER))
-            .child(self.comment_row(c, &format!("{key}-top"), false, cx));
+            .child(self.comment_row(c, &format!("{key}-top"), false, window, cx));
         let open = self.comments_replies_open.contains(&c.id);
         let loading = self.comments_replies_loading.contains(&c.id);
         let error = self.comments_replies_error.get(&c.id).cloned();
@@ -442,7 +586,7 @@ impl GpuTube {
             for (k, &ri) in roots.iter().enumerate() {
                 let last = k + 1 == roots.len() && c.reply_token.is_none() && !loading;
                 replies = replies.child(thread_branch(
-                    self.reply_subtree(&c.replies, &parents, ri, &key, cx),
+                    self.reply_subtree(&c.replies, &parents, ri, &key, window, cx),
                     last,
                     32.,
                     line,
@@ -522,7 +666,7 @@ impl GpuTube {
     }
 
     /// Comments of the current video, fetched on first view (and again after the video changes).
-    pub(crate) fn render_comments(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_comments(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let id = self.current.as_ref().map(|v| v.id.clone());
         if self.comments_for != id {
             self.comments_for = id;
@@ -560,6 +704,12 @@ impl GpuTube {
                 );
             }
         }
+        let composer = self.comment_composer(window, cx);
+        let cookie_note = (!self.cfg.has_cookie_auth()).then(|| {
+            div().px_3().py_2().border_b_1().border_color(themed(BORDER)).text_xs().text_color(themed(MUTED))
+                .child("Sign in with browser cookies to post comments or react to comments on YouTube.")
+                .into_any_element()
+        });
         let mut list = div()
             .id(("comments", self.comments_request))
             .flex_1()
@@ -567,9 +717,11 @@ impl GpuTube {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .child(header);
+            .child(header)
+            .child(composer)
+            .children(cookie_note);
         for (idx, c) in self.comments.items().iter().enumerate() {
-            list = list.child(self.comment_thread(c, idx, cx));
+            list = list.child(self.comment_thread(c, idx, window, cx));
         }
         let loading_more = self.comments_more_loading;
         let more_error = self.comments_more_error.clone();

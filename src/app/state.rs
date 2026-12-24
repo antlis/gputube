@@ -26,6 +26,23 @@ pub(crate) fn chapter_matches(chapters: &[(f64, String)], filter: &str) -> Vec<u
     }).collect()
 }
 
+/// Reply being written under one comment.
+#[derive(Clone)]
+pub(crate) struct CommentReplyDraft {
+    pub(crate) parent: String,
+    pub(crate) author: String,
+    pub(crate) params: String,
+    pub(crate) text: String,
+    pub(crate) sending: bool,
+}
+
+/// Which comment thumb was clicked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommentReaction {
+    Like,
+    Dislike,
+}
+
 /// Cut a very long comment to a few lines and characters, like YouTube's initial view.
 pub(crate) fn comment_clamp_text(text: &str, max_lines: usize, max_chars: usize) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
