@@ -147,6 +147,22 @@ impl GpuTube {
         Thumb::Pending
     }
 
+    /// The known state of a thumbnail without starting a download (see `thumb`).
+    pub(crate) fn cached_thumb(&self, key: &str) -> Thumb {
+        let path = thumbs::path(key);
+        if self.thumbs_ready.contains(key) {
+            Thumb::Ready(path)
+        } else if self.thumbs_failed.contains(key) {
+            Thumb::Missing
+        } else if self.thumbs_requested.contains(key) {
+            Thumb::Pending
+        } else if !key.starts_with("sb-") && path.exists() {
+            Thumb::Ready(path)
+        } else {
+            Thumb::Missing
+        }
+    }
+
     fn queue_sheet(&self, key: &str, path: PathBuf) {
         let (Some(raw), Some((id, Some(sb), _))) = (&self.raw_sheets, &self.storyboard) else { return };
         let Some((video, index)) = key.strip_prefix("sb-").and_then(|key| key.rsplit_once('-')) else { return };

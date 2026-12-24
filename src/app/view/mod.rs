@@ -478,7 +478,7 @@ impl Render for GpuTube {
             };
             let body = match lower {
                 Lower::Description => self.render_description(cx),
-                Lower::Comments => self.render_comments(cx),
+                Lower::Comments => self.render_comments(window, cx),
                 Lower::WatchLater => self.render_watch_later(cx),
                 Lower::Recommended => self.render_recs(cx),
                 Lower::UpNext if self.up_next.is_empty() => self.status("Nothing queued. Hover a video and press + to add it."),

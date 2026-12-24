@@ -29,7 +29,12 @@ Comfortable densities, and verifies the design foundations in real pixels:
 - notice toasts copy and dismiss, and right-clicking the player surface opens its menu before playback;
 - workspace tabs: Ctrl-click opens a video in a new tab, the top strip appears with multiple tabs,
   Ctrl+Tab restores pages/videos, the all-tabs popover and mouse close/reopen work, and an
-  auto-hiding left rail expands on hover.
+  auto-hiding left rail expands on hover;
+- comments: Creator badges, verified/creator-heart markers and sort controls render, like/dislike
+  reactions and top-level/reply posting write the expected InnerTube actions/params, Load more
+  comments appends a page, View replies expands and hides nested replies, Load more replies
+  appends the next reply page, and switching sort replaces the thread list; without cookie login
+  the composer is hidden and the browser-cookie requirement note is shown.
 
 Run with the project's Nix environment (or an equivalent system setup):
 
@@ -117,7 +122,53 @@ def count_matching(pixels, w, h, pred, x0, y0, x1, y1):
     return found[4] if found else 0
 
 
-def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, extra_history=0, reduce_motion=True, with_channels=False, with_live=False, tab_position="top", vertical_tabs="compact"):
+def write_comments_fixture(root):
+    def comment(id, author, text, *, likes=0, age="1 hour ago", pinned=False, creator=False,
+                creator_heart=False, verified=False, liked=False, disliked=False,
+                reply_count=None, reply_token=None, replies=None, author_id=None, avatar=None,
+                actions=None):
+        return dict(id=id, author=author, text=text, likes=likes, age=age, pinned=pinned,
+                    author_id=author_id, author_avatar=avatar, verified=verified,
+                    creator=creator, creator_heart=creator_heart, liked=liked, disliked=disliked,
+                    reply_count=reply_count, replies=replies or [], reply_token=reply_token,
+                    actions=actions or {})
+    top = [
+        comment("comment-a", "Creator Alice", "Pinned creator comment with a link https://example.com and timestamp 1:23",
+                likes=42, age="2 hours ago", pinned=True, creator=True, verified=True, liked=True,
+                reply_count=2, reply_token="replies-a", author_id="UCcreator",
+                actions=dict(like=["like-a"], unlike=["unlike-a"], dislike=["dislike-a"],
+                             undislike=["undislike-a"], reply="reply-params-a",
+                             likes_if_liked=43, likes_if_unliked=42)),
+        comment("comment-b", "Regular Bob", "Second top-level comment", likes=3, age="1 day ago",
+                creator_heart=True, author_id="UCbob"),
+    ]
+    more = [comment("comment-c", "Third Carol", "Loaded third top-level comment", likes=1, age="2 days ago",
+                    creator=True, author_id="UCcarol")]
+    sorts = [dict(label="Top", token="sort-top", selected=True),
+             dict(label="Newest", token="sort-newest", selected=False)]
+    newest_sorts = [dict(label="Top", token="sort-top", selected=False),
+                    dict(label="Newest", token="sort-newest", selected=True)]
+    replies_a = [comment("reply-a1", "@replyone", "First nested reply", likes=7, age="1 hour ago",
+                         creator=True, author_id="UCreply1")]
+    replies_a_more = [comment("reply-a2", "@replytwo", "@replyone thanks for the reply", likes=1, age="30 minutes ago",
+                              creator=True, author_id="UCreply2")]
+    (root / "comments-fixture.json").write_text(json.dumps({
+        "pages": {
+            "": dict(comments=top, next="comments-more", total="2 Comments", sorts=sorts, create_params="comment-create"),
+            "comments-more": dict(comments=more, next=None, total="2 Comments", sorts=[]),
+            "sort-top": dict(comments=top, next="comments-more", total="2 Comments", sorts=sorts, create_params="comment-create"),
+            "sort-newest": dict(comments=[comment("comment-newest", "Newest Nora", "Newest top-level comment",
+                                                     age="5 minutes ago", creator_heart=True, verified=True, author_id="UCnora")],
+                                next=None, total="2 Comments", sorts=newest_sorts, create_params="comment-create"),
+        },
+        "replies": {
+            "replies-a": dict(replies=replies_a, next="replies-a-more"),
+            "replies-a-more": dict(replies=replies_a_more, next=None),
+        },
+    }))
+
+
+def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, extra_history=0, reduce_motion=True, with_channels=False, with_live=False, tab_position="top", vertical_tabs="compact", with_comments=False):
     cfg = root / "XDG_CONFIG_HOME/gputube"
     cfg.mkdir(parents=True)
     (cfg / "settings.json").write_text(json.dumps(dict(
@@ -127,7 +178,7 @@ def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, e
         light_theme=theme == "light", vim=True, shorts=True, continue_height=128.0 if compact else 168.0,
         player=0.45, split=split, mpv_args="--ao=null --vo=null", video_controls=False,
         notifications=False, reduce_motion=reduce_motion,
-        tab_position=tab_position, vertical_tabs=vertical_tabs,
+        tab_position=tab_position, vertical_tabs=vertical_tabs, comments=with_comments,
     )))
     data = root / "XDG_DATA_HOME/gputube"
     data.mkdir(parents=True)
@@ -185,12 +236,14 @@ def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, e
         ], check=True)
     for n, vid in enumerate(extras):
         shutil.copyfile(thumbs / f"{videos[n % len(videos)]['id']}.jpg", thumbs / f"{vid['id']}.jpg")
+    if with_comments:
+        write_comments_fixture(root)
 
 
 class Session:
     def __init__(self, root, theme, out_dir, compact=True, with_playlists=False, label=None,
                  split=0.45, extra_history=0, reduce_motion=True, with_channels=False, with_live=False,
-                 tab_position="top", vertical_tabs="compact"):
+                 tab_position="top", vertical_tabs="compact", with_comments=False, comments_cookie=True):
         self.root = root
         self.theme = theme
         self.compact = compact
@@ -202,6 +255,8 @@ class Session:
         self.with_live = with_live
         self.tab_position = tab_position
         self.vertical_tabs = vertical_tabs
+        self.with_comments = with_comments
+        self.comments_cookie = comments_cookie
         self.label = label or f"{theme}-{'compact' if compact else 'comfortable'}"
         self.out_dir = out_dir
         self.stack = ExitStack()
@@ -237,7 +292,12 @@ class Session:
             env[name] = str(root / name)
         write_fixture(root, self.theme, self.compact, self.with_playlists, self.split, self.extra_history,
                       self.reduce_motion, self.with_channels, self.with_live,
-                      self.tab_position, self.vertical_tabs)
+                      self.tab_position, self.vertical_tabs, self.with_comments)
+        if self.with_comments:
+            env["GPUTUBE_COMMENTS_FIXTURE"] = str(root / "comments-fixture.json")
+            env["GPUTUBE_COMMENTS_WRITE_FIXTURE"] = str(root / "comments-writes.jsonl")
+            if self.comments_cookie:
+                env["GPUTUBE_COMMENTS_COOKIE_FIXTURE"] = "1"
         env.pop("WAYLAND_DISPLAY", None)
         env.update(LIBGL_ALWAYS_SOFTWARE="1", DBUS_SESSION_BUS_ADDRESS="disabled:",
                    I3SOCK=str(root / "i3.sock"), GPUTUBE_TIMING="1")
@@ -377,6 +437,9 @@ class Session:
 
     def key(self, *keys):
         sp.run(["xdotool", "key", *keys], env=self.env, check=True, timeout=5)
+
+    def type_text(self, text):
+        sp.run(["xdotool", "type", "--delay", "15", text], env=self.env, check=True, timeout=10)
 
     def start_recording(self):
         if not MEDIA:
@@ -1610,6 +1673,197 @@ def run_tabs_case(theme, root, out_dir):
     return case
 
 
+def run_comments_case(theme, root, out_dir):
+    """Comments: react, post comment/reply, sort, load more comments and expand/collapse replies."""
+    palette = THEMES[theme]
+    screenshots = []
+    label = f"{theme}-comments"
+    case = dict(name=label, title=f"{theme.capitalize()} nested comment threads", status="passed",
+                duration_ms=0, screenshots=screenshots, video=None, video_preview=None)
+    session = Session(root, theme, out_dir, True, label=label, with_comments=True)
+    try:
+        with session:
+            try:
+                left_w = int(session.w * 0.45)
+                # The player pane takes 45% of the area under the 30 px window bar; calibrate
+                # fixed y coordinates when the test window is shorter than the 876 px baseline.
+                shift = round((session.h - 30) * 0.45) - round((876 - 30) * 0.45)
+                def Y(y):
+                    return round(y + shift)
+
+                def shot(name):
+                    screenshots.append(session.save(f"{label}-{name}.png"))
+
+                def accent(y0, y1, x0=left_w + 10, x1=None):
+                    return count_matching(session.capture(), session.w, session.h,
+                                          lambda c: near(c, palette["ACCENT"], 5),
+                                          x0, y0, session.w - 5 if x1 is None else x1, y1)
+
+                def header_accent():
+                    return accent(Y(470), Y(525))
+
+                def body_accent():
+                    return accent(Y(525), session.h - 10)
+
+                def selected_row():
+                    d = session.capture()
+                    b = bbox(d, session.w, session.h, lambda c: near(c, palette["SELECTED"], 1),
+                             0, 0, left_w, session.h)
+                    return b if b else None
+
+                time.sleep(0.8)
+                b = wait(selected_row, timeout=8)
+                row_y = (b[1] + b[3]) // 2
+                session.click_client(60, row_y)
+                time.sleep(0.8)
+                # Header tabs are History and Settings; lower tabs are Description, Comments, Up next.
+                session.key("4")
+                base = wait(lambda: body_accent() if header_accent() > 300 and body_accent() > 200 else None, timeout=8)
+                time.sleep(0.25)
+                shot("initial")
+
+                # Like/dislike write the fixture's performCommentAction tokens and toggle
+                # optimistically: unlike, like, dislike, undislike.
+                writes_file = root / "comments-writes.jsonl"
+                def writes():
+                    try:
+                        return [json.loads(line) for line in writes_file.read_text().splitlines() if line.strip()]
+                    except (OSError, ValueError):
+                        return []
+                for action, (x, y) in (("unlike-a", (730, Y(645))), ("like-a", (730, Y(645))),
+                                       ("dislike-a", (764, Y(645))), ("undislike-a", (764, Y(645)))):
+                    before = len(writes())
+                    session.click_client(x, y)
+                    wait(lambda: len(writes()) > before, timeout=8)
+                    got = writes()[before]
+                    assert got["kind"] == "perform_comment_action" and got["actions"] == [action], \
+                        f"{theme}: reaction {action} wrote {got}"
+                    time.sleep(0.6)
+                shot("reactions")
+
+                # Top-level composer posts createComment with the page token and clears the draft.
+                def typed_in(x0, y0, x1, y1):
+                    return count_matching(session.capture(), session.w, session.h,
+                                          lambda c: near(c, palette["TEXT"], 12), x0, y0, x1, y1)
+                session.click_client(850, Y(551))
+                session.type_text("Hello from UI")
+                wait(lambda: typed_in(620, Y(538), 1150, Y(564)) > 30, timeout=5)
+                shot("comment-draft")
+                before = len(writes())
+                session.click_client(1222, Y(551))
+                wait(lambda: len(writes()) > before, timeout=8)
+                got = writes()[before]
+                assert got["kind"] == "create_comment" and got["params"] == "comment-create" \
+                    and got["text"] == "Hello from UI", f"{theme}: top-level write {got}"
+                wait(lambda: body_accent() > 200 and typed_in(620, Y(538), 1150, Y(564)) < 30, timeout=8)
+                shot("comment-posted")
+
+                # Reply opens inline on the pinned comment, posts with its reply token, and reloads.
+                session.click_client(810, Y(645))
+                session.type_text("Reply from UI")
+                wait(lambda: typed_in(640, Y(700), 1120, Y(724)) > 30, timeout=5)
+                shot("reply-draft")
+                before = len(writes())
+                session.click_client(1235, Y(711))
+                wait(lambda: len(writes()) > before, timeout=8)
+                got = writes()[before]
+                assert got["kind"] == "create_comment_reply" and got["params"] == "reply-params-a" \
+                    and got["text"] == "Reply from UI", f"{theme}: reply write {got}"
+                wait(lambda: body_accent() > 200, timeout=8)
+                time.sleep(0.3)
+                shot("reply-posted")
+
+                # Expand replies: first nested reply adds its creator badge.
+                session.click_client(681, Y(677))
+                after_expand = wait(lambda: body_accent() if body_accent() > base + 200 else None, timeout=8)
+                shot("replies")
+
+                # Load more replies appends the second nested reply from its continuation token.
+                session.click_client(711, Y(769))
+                after_replies = wait(lambda: body_accent() if body_accent() > after_expand + 200 else None, timeout=8)
+                shot("more-replies")
+
+                # Hide replies collapses the nested rows; the loaded replies stay in state.
+                session.click_client(686, Y(840))
+                hidden = wait(lambda: body_accent() if body_accent() < after_expand - 200 else None, timeout=5)
+                assert hidden < after_replies, f"{theme}: Hide replies left nested rows visible"
+                shot("replies-hidden")
+
+                # Load more top-level comments adds the third thread's creator badge.
+                session.click_client(927, Y(812))
+                after_more = wait(lambda: body_accent() if body_accent() > hidden + 200 else None, timeout=8)
+                shot("more-comments")
+
+                # Expanding again restores both already-loaded replies without losing the thread.
+                session.click_client(681, Y(677))
+                wait(lambda: body_accent() > after_more + 300, timeout=5)
+                shot("reopened-replies")
+
+                # Newest sort replaces the list with the fixture's newest comment and moves the
+                # selected accent sort chip; its author has no creator badge, so body accent drops.
+                session.click_client(1228, Y(503))
+                session.move_client(60, 300)
+                wait(lambda: header_accent() > 300 and body_accent() < 100, timeout=8)
+                shot("sorted-newest")
+            except Exception:
+                screenshots.append(session.save(f"{label}-failed.png"))
+                raise
+    except Exception as e:
+        case["status"] = "failed"
+        case["error"] = f"{type(e).__name__}: {e}"
+    return case
+
+
+def run_comments_readonly_case(theme, root, out_dir):
+    """Comments without cookie login: read threads, show the cookie note, hide the composer."""
+    palette = THEMES[theme]
+    screenshots = []
+    label = f"{theme}-comments-readonly"
+    case = dict(name=label, title=f"{theme.capitalize()} comments without cookie login", status="passed",
+                duration_ms=0, screenshots=screenshots, video=None, video_preview=None)
+    session = Session(root, theme, out_dir, True, label=label, with_comments=True, comments_cookie=False)
+    try:
+        with session:
+            try:
+                left_w = int(session.w * 0.45)
+                shift = round((session.h - 30) * 0.45) - round((876 - 30) * 0.45)
+                def Y(y):
+                    return round(y + shift)
+                def shot(name):
+                    screenshots.append(session.save(f"{label}-{name}.png"))
+                time.sleep(0.8)
+                def selected_row():
+                    d = session.capture()
+                    b = bbox(d, session.w, session.h, lambda c: near(c, palette["SELECTED"], 1),
+                             0, 0, left_w, session.h)
+                    return b if b else None
+                b = wait(selected_row, timeout=8)
+                session.click_client(60, (b[1] + b[3]) // 2)
+                time.sleep(0.8)
+                session.key("4")
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["ACCENT"], 5),
+                                            left_w + 10, Y(525), session.w - 5, session.h - 10) > 200, timeout=8)
+                time.sleep(0.25)
+                shot("readonly")
+                data = session.capture()
+                note = count_matching(data, session.w, session.h,
+                                      lambda c: near(c, palette["MUTED"], 12),
+                                      left_w + 10, Y(493), session.w - 5, Y(512))
+                assert note > 60, f"{theme}: browser-cookie note missing ({note} px)"
+                composer = count_matching(data, session.w, session.h,
+                                          lambda c: near(c, palette["HOVER"], 1),
+                                          left_w + 20, Y(532), session.w - 5, Y(568))
+                assert composer < 100, f"{theme}: comment composer shown without cookie login ({composer} px)"
+            except Exception:
+                screenshots.append(session.save(f"{label}-failed.png"))
+                raise
+    except Exception as e:
+        case["status"] = "failed"
+        case["error"] = f"{type(e).__name__}: {e}"
+    return case
+
+
 def run_vertical_tabs_case(theme, root, out_dir):
     """Vertical auto-hiding rail expands on hover; Ctrl+T keeps tabs in the left sidebar."""
     palette = THEMES[theme]
@@ -1694,7 +1948,9 @@ def main():
         for theme in ("dark", "light"):
             for name, runner in (("adaptive", run_adaptive_case), ("cinematic", run_cinematic_case),
                                  ("settings", run_settings_case), ("quick-jump", run_quick_jump_case),
-                                 ("tabs", run_tabs_case), ("vertical-tabs", run_vertical_tabs_case)):
+                                 ("tabs", run_tabs_case), ("vertical-tabs", run_vertical_tabs_case),
+                                 ("comments", run_comments_case),
+                                 ("comments-readonly", run_comments_readonly_case)):
                 started = time.monotonic()
                 root = Path(tmp) / f"{theme}-{name}"
                 root.mkdir()

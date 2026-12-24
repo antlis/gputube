@@ -22,8 +22,9 @@ repository.
 6. If the repository needs a different review focus, edit the prompt in the **Review pull request**
    step (for example `async/concurrency bugs` instead of `UI-thread blocking`).
 
-Each review is posted as a pull-request comment. Pushing another commit posts a new comment; old
-comments are not edited. Re-running the workflow from the **Actions** tab also posts another comment.
+Each review is posted as one sticky pull-request comment. Pushing another commit or re-running the
+workflow updates that comment and removes duplicate older review comments. Findings include links
+to the changed lines and short code snippets.
 
 ## Triggers and non-blocking behavior
 
@@ -48,9 +49,11 @@ with `steps: 1`, all tool permissions denied and `websearch: false`. OpenCode re
 only secret available to the review step is `OPENCODE_API_KEY`.
 
 The `comment` job is separate and has write permissions (`pull-requests: write`, `issues: write`).
-It downloads the review artifact and posts it with `gh pr comment`. It runs only for branches in the
-same repository; fork PRs get a read-only token and are skipped. Before posting, `@mentions` in the
-review text are broken with a zero-width space so untrusted PR content cannot notify users.
+It downloads the review artifact, finds the existing `github-actions[bot]` review comment (or a
+legacy unmarked review comment), updates it with the GitHub API and deletes any duplicates. It runs
+only for branches in the same repository; fork PRs get a read-only token and are skipped. Before
+posting, `@mentions` in the review text are broken with a zero-width space so untrusted PR content
+cannot notify users.
 
 The CLI is pinned to `@opencode/cli@2.6.4`. Keep the version pinned, and do not add
 `--ignore-scripts` to the install: the package's postinstall script is required and the CLI aborts

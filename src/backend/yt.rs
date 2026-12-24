@@ -5,7 +5,7 @@ use crate::backend::account::Account;
 use crate::backend::store::Config;
 use crate::backend::tools;
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -217,15 +217,94 @@ impl Content {
     }
 }
 
-/// A top-level comment on a video.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// InnerTube reaction/reply commands attached to one comment.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CommentActions {
+    pub like: Vec<String>,
+    pub unlike: Vec<String>,
+    pub dislike: Vec<String>,
+    pub undislike: Vec<String>,
+    /// `createReplyParams` / `createCommentParams` for a reply to this comment.
+    pub reply: Option<String>,
+    /// True when `reply` came from `createCommentParams` (the top-level create endpoint).
+    #[serde(default)]
+    pub reply_uses_create_comment: bool,
+    /// Like counts YouTube sent for the liked and not-liked toolbar states.
+    pub likes_if_liked: Option<u64>,
+    pub likes_if_unliked: Option<u64>,
+}
+
+/// A comment on a video, or one of the replies nested under it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Comment {
+    /// YouTube's comment id (stable within the video); empty for old yt-dlp fallback data.
+    #[serde(default)]
+    pub id: String,
     pub author: String,
     pub text: String,
     pub likes: Option<u64>,
     /// "2 years ago", as YouTube words it.
     pub age: String,
     pub pinned: bool,
+    #[serde(default)]
+    pub author_id: Option<String>,
+    #[serde(default)]
+    pub author_avatar: Option<String>,
+    #[serde(default)]
+    pub verified: bool,
+    /// Written by the video's channel (YouTube's creator marker).
+    #[serde(default)]
+    pub creator: bool,
+    /// Hearted by the video's channel.
+    #[serde(default)]
+    pub creator_heart: bool,
+    #[serde(default)]
+    pub liked: bool,
+    #[serde(default)]
+    pub disliked: bool,
+    #[serde(default)]
+    pub reply_count: Option<u64>,
+    /// Replies loaded so far, in YouTube's order.
+    #[serde(default)]
+    pub replies: Vec<Comment>,
+    /// Continuation token for this comment's replies (top-level comments only).
+    #[serde(default)]
+    pub reply_token: Option<String>,
+    /// InnerTube commands for reactions, replies and local count updates.
+    #[serde(default)]
+    pub actions: CommentActions,
+}
+
+/// One of YouTube's comment sort choices, with the token that fetches it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CommentSort {
+    pub label: String,
+    pub token: String,
+    #[serde(default)]
+    pub selected: bool,
+}
+
+/// One page of top-level comments and the metadata around them.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CommentPage {
+    pub comments: Vec<Comment>,
+    pub next: Option<String>,
+    /// YouTube's count wording, e.g. "2,464,228 Comments".
+    pub total: Option<String>,
+    pub sorts: Vec<CommentSort>,
+    /// `createCommentParams` for the top-level comment box.
+    #[serde(default)]
+    pub create_params: Option<String>,
+}
+
+/// One page of replies under a top-level comment.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CommentRepliesPage {
+    pub replies: Vec<Comment>,
+    pub next: Option<String>,
 }
 
 /// A subscribed channel or a playlist: a title plus the URL listing its videos.
@@ -339,13 +418,21 @@ fn stream_with(_cfg: &Config, targets: &[String], limit: usize, flat: bool, no_p
     if ok || any { Ok(()) } else { Err(short_error(&err)) }
 }
 
-/// The top `limit` comments of a video (no replies). yt-dlp can't stream them: one JSON
-/// document arrives when it is done, so `on` is called for all of them at the end.
-pub fn comments(cfg: &Config, video_id: &str, limit: usize, on: &mut dyn FnMut(Comment)) -> Result<(), String> {
+/// One page of top-level comments: InnerTube pages by continuation, so a large thread
+/// doesn't refetch everything from the start. yt-dlp can only answer the first page (one JSON
+/// document at the end), with no replies.
+pub fn comments(cfg: &Config, video_id: &str, continuation: Option<&str>, limit: usize) -> Result<CommentPage, String> {
     let start = std::time::Instant::now();
-    match any_account(cfg, |a| a.comments(video_id, limit, &mut *on).and_then(|n| if n > 0 { Ok(n) } else { Err("empty".into()) })) {
-        Ok(n) => return Ok(timing(&format!("innertube comments ({n})"), start)),
-        Err(e) => timing(&format!("innertube comments failed ({e})"), start),
+    if let Some(page) = debug_comment_page(continuation) {
+        return page;
+    }
+    match any_account(cfg, |a| a.comments(video_id, continuation)) {
+        Ok(page) => {
+            yt_timing_comments(&format!("innertube comments ({})", page.comments.len()), start);
+            return Ok(page);
+        }
+        Err(e) if continuation.is_none() => yt_timing_comments(&format!("innertube comments failed ({e})"), start),
+        Err(e) => return Err(e),
     }
     #[derive(Deserialize)]
     struct Info {
@@ -355,7 +442,15 @@ pub fn comments(cfg: &Config, video_id: &str, limit: usize, on: &mut dyn FnMut(C
     #[derive(Deserialize)]
     struct Raw {
         #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
         author: Option<String>,
+        #[serde(default)]
+        author_id: Option<String>,
+        #[serde(default)]
+        author_thumbnail: Option<String>,
+        #[serde(default)]
+        author_is_uploader: bool,
         #[serde(default)]
         text: Option<String>,
         #[serde(default)]
@@ -377,16 +472,105 @@ pub fn comments(cfg: &Config, video_id: &str, limit: usize, on: &mut dyn FnMut(C
         return Err(short_error(&String::from_utf8_lossy(&out.stderr)));
     }
     let info: Info = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
-    for c in info.comments.unwrap_or_default() {
-        on(Comment {
-            author: c.author.unwrap_or_default(),
-            text: c.text.unwrap_or_default(),
-            likes: c.like_count,
-            age: c.time_text.unwrap_or_default(),
-            pinned: c.is_pinned,
-        });
+    let comments = info.comments.unwrap_or_default().into_iter().map(|c| Comment {
+        id: c.id.unwrap_or_default(),
+        author: c.author.unwrap_or_default(),
+        text: c.text.unwrap_or_default(),
+        likes: c.like_count,
+        age: c.time_text.unwrap_or_default(),
+        pinned: c.is_pinned,
+        author_id: c.author_id,
+        author_avatar: c.author_thumbnail,
+        creator: c.author_is_uploader,
+        ..Default::default()
+    }).collect::<Vec<_>>();
+    yt_timing_comments(&format!("yt-dlp comments ({})", comments.len()), start);
+    Ok(CommentPage { comments, ..Default::default() })
+}
+
+/// One page of replies under a top-level comment. yt-dlp doesn't expose reply continuations;
+/// when InnerTube can't answer, the UI shows the thread's error and Retry.
+pub fn comment_replies(cfg: &Config, continuation: &str) -> Result<CommentRepliesPage, String> {
+    let start = std::time::Instant::now();
+    if let Some(page) = debug_comment_replies(continuation) {
+        return page;
     }
-    Ok(())
+    let page = any_account(cfg, |a| a.comment_replies(continuation))?;
+    yt_timing_comments(&format!("innertube comment replies ({})", page.replies.len()), start);
+    Ok(page)
+}
+
+/// Post a top-level comment (`reply == false`) or a reply. Comment writes use the
+/// WEB InnerTube session, which needs browser/cookies-file auth (not TV OAuth).
+pub fn create_comment(cfg: &Config, params: &str, reply: bool, reply_uses_create_comment: bool, text: &str) -> Result<(), String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Enter a comment first".into());
+    }
+    let reply_via_reply_endpoint = reply && !reply_uses_create_comment;
+    if let Some(result) = debug_comment_write(if reply_via_reply_endpoint { "create_comment_reply" } else { "create_comment" }, params, text, &[]) {
+        return result;
+    }
+    if !cfg.has_cookie_auth() {
+        return Err("Sign in with browser cookies to post comments on YouTube".into());
+    }
+    crate::backend::account::with_shared(cfg, |a| {
+        if reply_via_reply_endpoint { a.post_comment_reply(params, text) } else { a.post_comment(params, text) }
+    })
+}
+
+/// Like/dislike or remove a reaction using InnerTube `performCommentActionEndpoint` tokens.
+pub fn react_to_comment(cfg: &Config, actions: &[String]) -> Result<(), String> {
+    if actions.is_empty() {
+        return Err("This comment has no reaction action".into());
+    }
+    if let Some(result) = debug_comment_write("perform_comment_action", "", "", actions) {
+        return result;
+    }
+    if !cfg.has_cookie_auth() {
+        return Err("Sign in with browser cookies to react to comments on YouTube".into());
+    }
+    crate::backend::account::with_shared(cfg, |a| a.perform_comment_action(actions))
+}
+
+#[cfg(debug_assertions)]
+fn debug_comment_write(kind: &str, params: &str, text: &str, actions: &[String]) -> Option<Result<(), String>> {
+    let path = std::env::var_os("GPUTUBE_COMMENTS_WRITE_FIXTURE")?;
+    let line = serde_json::json!({ "kind": kind, "params": params, "text": text, "actions": actions });
+    let result = std::fs::OpenOptions::new().create(true).append(true).open(path)
+        .and_then(|mut f| writeln!(f, "{line}"))
+        .map_err(|e| format!("comments write fixture: {e}"));
+    Some(result)
+}
+
+#[cfg(not(debug_assertions))]
+fn debug_comment_write(_kind: &str, _params: &str, _text: &str, _actions: &[String]) -> Option<Result<(), String>> {
+    None
+}
+
+#[cfg(debug_assertions)]
+fn debug_comments_fixture() -> Option<serde_json::Value> {
+    let path = std::env::var_os("GPUTUBE_COMMENTS_FIXTURE")?;
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+#[cfg(not(debug_assertions))]
+fn debug_comments_fixture() -> Option<serde_json::Value> { None }
+
+fn debug_comment_page(continuation: Option<&str>) -> Option<Result<CommentPage, String>> {
+    let fixture = debug_comments_fixture()?;
+    let key = continuation.unwrap_or("");
+    Some(fixture["pages"].get(key).cloned().ok_or_else(|| format!("comments fixture has no page for {key:?}")).and_then(|page| serde_json::from_value(page).map_err(|e| format!("comments fixture: {e}"))))
+}
+
+fn debug_comment_replies(continuation: &str) -> Option<Result<CommentRepliesPage, String>> {
+    let fixture = debug_comments_fixture()?;
+    Some(fixture["replies"].get(continuation).cloned().ok_or_else(|| format!("comments fixture has no replies for {continuation:?}")).and_then(|page| serde_json::from_value(page).map_err(|e| format!("comments fixture: {e}"))))
+}
+
+fn yt_timing_comments(note: &str, start: std::time::Instant) {
+    let _ = timing(note, start);
 }
 
 /// A video's description, as its uploader wrote it; `on` gets it once (empty when there is none).
@@ -1583,5 +1767,18 @@ mod tests {
         let five_min = video(false, 5. * 60.);
         assert!(!SearchFilter { length: VideoLength::Under4Min, ..Default::default() }.matches(&five_min));
         assert!(SearchFilter { length: VideoLength::FourTo20Min, ..Default::default() }.matches(&five_min));
+    }
+
+    #[test]
+    fn old_comment_json_loads_with_new_fields_defaulted() {
+        let c: Comment = serde_json::from_value(serde_json::json!({
+            "author": "Alice", "text": "Old shape", "likes": 3, "age": "1 day ago", "pinned": false
+        })).unwrap();
+        assert_eq!(c.author, "Alice");
+        assert_eq!(c.likes, Some(3));
+        assert_eq!(c.id, "");
+        assert!(c.replies.is_empty());
+        assert!(c.reply_token.is_none());
+        assert!(!c.creator_heart);
     }
 }

@@ -263,8 +263,22 @@ stay saved on this device whichever mode you choose.
   play from the file, so also offline (and logged out). Right-click → "Delete downloaded file"
   deletes it; a file deleted or moved outside the app drops off the list. The tab shows once
   something is downloaded (Settings → Downloads hides it).
-- **Comments tab** under the player, off by default (Settings → Browsing): the top 40 comments are
-  fetched only when you open the tab, and "Load more comments" at the bottom gets 40 more.
+- **Comments tab** under the player, off by default (Settings → Browsing): fetched only when you
+  open the tab, showing the total comment count, author avatars or monogram fallbacks, pinned
+  labels, creator/verified markers, creator hearts, liked/disliked state and like counts.
+  **Top** / **Newest** sort controls appear when YouTube offers them. **View N replies** expands
+  nested replies under their parent with thread branches from the author avatars; answers that
+  start with an `@handle` sit under the reply they answer (up to three levels), and **Hide replies**
+  collapses the thread without losing loaded replies. **Load more comments** and **Load more
+  replies** append pages through continuation tokens. Long comments clamp to five lines / 400
+  characters with **Read more** and **Show less**. Links, timestamps and @handles in comment and
+  reply text stay clickable/selectable. With a **browser-cookie** or `cookies.txt` sign-in, the
+  composer posts a top-level comment (or **Reply** opens an inline box and posts a reply), and
+  like/dislike toggle with optimistic updates and rollback on failure. Posting and reacting use
+  InnerTube's comment write endpoints; the TV **Sign in with Google** session cannot call them,
+  so without cookie login those controls are hidden and the tab notes that cookie login is needed.
+  Signed-out and yt-dlp fallback cases show top-level comments where available, and failed
+  pages/replies offer Retry.
 - **Responsive layout**: header tabs that don't fit move behind a `⋯` **More** chooser while
   the active tab stays visible; narrow headers shorten counts and hide secondary icons. The
   selected row, tabs and lower-pane controls wrap instead of clipping. Collapsing the left or

@@ -530,6 +530,8 @@ impl GpuTube {
         self.recs_more_requested = false;
         self.status = None;
         self.status_requested = None;
+        self.comments_for = None;
+        self.clear_comments_state();
         self.reset_workspace_tabs();
         if self.local_data() {
             self.load_local_subs(cx);
@@ -760,8 +762,8 @@ impl GpuTube {
         self.state = None;
         self.ended = None;
         self.lower = Lower::Recommended;
-        self.comments = Load::Idle;
         self.comments_for = None;
+        self.clear_comments_state();
         self.device_login.attempt += 1;
         self.device_login = DeviceLogin { attempt: self.device_login.attempt, ..Default::default() };
         Auth::clear();

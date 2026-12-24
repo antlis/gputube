@@ -224,19 +224,17 @@ Everything else below is unranked: ideas and open details, none of them urgent.
 - **Remove from YouTube's history.** The History list's remove button only forgets the entry
   here; an entry that came from YouTube's own history comes back on the next refresh, because the
   app can't change that history yet (it would need InnerTube's feedback tokens).
-- **Comments, next steps** (the Comments tab shows only top-level comments for now):
-  - replies to a comment (yt-dlp can fetch them)
-  - sort by top or newest
-  - timestamps in comments that seek the video
-  - posting comments (needs InnerTube like the account actions; more work and riskier)
-  - "Load more" refetches from the top (yt-dlp can't continue), so each click is slower than the
-    last; fetching further pages directly through InnerTube would fix that
+- **Comments, next steps** (nested reply trees with thread branches and @mention nesting,
+  Top/Newest sort, avatars, creator/verified/heart markers, linked timestamps and links, long
+  comments with Read more, total count and continuation-based Load more, plus cookie-session
+  posting comments/replies and like/dislike reactions are done):
+  - delete/report actions and moderation (held comments, approval), which need more InnerTube
+    write endpoints; Stream Tube implements writes with its web session
+  - channel custom emojis, GIF/sticker attachments and a Timed-comments filter (Stream Tube has
+    these in its comments view)
   - cache fetched comments per video, so reopening a video doesn't refetch
-  - author avatars (via the thumbnail cache), and markers for the creator, verified and hearted
-    comments
-  - links and @mentions in comment text are plain text for now
-  - keyboard scrolling in the list (j/k and the arrow keys in Vim mode)
-  - the total comment count on the tab
+  - keyboard scrolling directly in the comment list (j/k and arrow keys in Vim mode; focusable
+    controls and hint mode work through the existing Tab/hint registry)
 - **Login beyond the browser-cookie picker.** Settings → Connect YouTube (and the first-run
   screen) already covers the guided cookie capture, one default profile per browser. Ideas for
   going further, none of them tried yet:

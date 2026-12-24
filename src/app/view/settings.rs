@@ -736,7 +736,15 @@ impl GpuTube {
                 .child(div().text_color(themed(color)).child(glyph))
                 .child(div().text_color(themed(color)).child(self.selectable(key, text, cx)))
         };
-        let mut d = div().flex().flex_col().child(div().px_4().pt_4().pb_2().text_xs().text_color(themed(MUTED)).child(self.selectable("settings-account-header", "ACCOUNT", cx)));
+        let mut header = div().px_4().pt_4().pb_2().flex().items_center().gap_2().text_xs().text_color(themed(MUTED))
+            .child(self.selectable("settings-account-header", "ACCOUNT", cx));
+        if let Some(kind) = self.cfg.auth.login_kind() {
+            header = header.child(
+                div().id("settings-auth-kind").ml_auto().px_2().py(px(1.)).rounded_md()
+                    .bg(themed(HOVER)).text_xs().text_color(themed(TEXT)).child(kind),
+            );
+        }
+        let mut d = div().flex().flex_col().child(header);
         if self.device_login_active() {
             let device = self.device_login.clone();
             d = d

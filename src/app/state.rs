@@ -26,6 +26,89 @@ pub(crate) fn chapter_matches(chapters: &[(f64, String)], filter: &str) -> Vec<u
     }).collect()
 }
 
+/// Reply being written under one comment.
+#[derive(Clone)]
+pub(crate) struct CommentReplyDraft {
+    pub(crate) parent: String,
+    pub(crate) author: String,
+    pub(crate) params: String,
+    pub(crate) reply_uses_create_comment: bool,
+    pub(crate) text: String,
+    pub(crate) sending: bool,
+}
+
+/// Which comment thumb was clicked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommentReaction {
+    Like,
+    Dislike,
+}
+
+/// Cut a very long comment to a few lines and characters, like YouTube's initial view.
+pub(crate) fn comment_clamp_text(text: &str, max_lines: usize, max_chars: usize) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = lines.iter().take(max_lines).copied().collect::<Vec<_>>().join("\n");
+    let mut cut = lines.len() > max_lines;
+    if out.chars().count() > max_chars {
+        let end = out.char_indices().nth(max_chars).map(|(i, _)| i).unwrap_or(out.len());
+        let end = out[..end].rfind(char::is_whitespace).filter(|&i| i > end / 2).unwrap_or(end);
+        out.truncate(end);
+        cut = true;
+    }
+    cut.then(|| format!("{}…", out.trim_end()))
+}
+
+/// For each reply, the earlier reply it answers: YouTube sends replies flat and starts an
+/// answer with "@name", so nest those under the reply they mention (up to three levels).
+pub(crate) fn reply_parents(list: &[Comment]) -> Vec<Option<usize>> {
+    const MAX_DEPTH: usize = 3;
+    let norm = |s: &str| s.trim().trim_start_matches('@').to_lowercase();
+    let mut parents: Vec<Option<usize>> = Vec::with_capacity(list.len());
+    let mut depth: Vec<usize> = Vec::with_capacity(list.len());
+    for (i, c) in list.iter().enumerate() {
+        let text = c.text.trim_start();
+        let parent = text
+            .strip_prefix('@')
+            .and_then(|t| t.split(|ch: char| ch.is_whitespace()).next())
+            .map(|name| name.trim_end_matches(|ch: char| matches!(ch, ',' | ':' | '.' | '!' | '?')).to_lowercase())
+            .filter(|name| !name.is_empty())
+            .and_then(|name| (0..i).rev().find(|&j| norm(&list[j].author) == name && list[j].author != c.author));
+        let parent = parent.map(|mut j| {
+            while depth[j] >= MAX_DEPTH {
+                j = parents[j].expect("deep replies have parents");
+            }
+            j
+        });
+        depth.push(parent.map(|j| depth[j] + 1).unwrap_or(1));
+        parents.push(parent);
+    }
+    parents
+}
+
+/// Cached layout for one loaded reply list: which replies answer each reply, and the
+/// nested children of each reply, so large expanded threads don't rescan on every render.
+#[derive(Clone, Default)]
+pub(crate) struct ReplyTree {
+    pub(crate) len: usize,
+    pub(crate) children: Vec<Vec<usize>>,
+    pub(crate) roots: Vec<usize>,
+}
+
+impl ReplyTree {
+    pub(crate) fn new(list: &[Comment]) -> Self {
+        let parents = reply_parents(list);
+        let mut children = vec![Vec::new(); list.len()];
+        let mut roots = Vec::new();
+        for (i, parent) in parents.into_iter().enumerate() {
+            match parent {
+                Some(parent) => children[parent].push(i),
+                None => roots.push(i),
+            }
+        }
+        Self { len: list.len(), children, roots }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Tab {
     Subscriptions,
@@ -128,6 +211,13 @@ impl<T> Load<T> {
         match self {
             Load::Loading(v) | Load::Ready(v) => v,
             _ => &[],
+        }
+    }
+
+    pub(crate) fn items_mut(&mut self) -> Option<&mut Vec<T>> {
+        match self {
+            Load::Loading(v) | Load::Ready(v) => Some(v),
+            _ => None,
         }
     }
 }
@@ -391,6 +481,36 @@ mod tests {
         let yt_dlp = "The provided YouTube account cookies are no longer valid";
         assert!(looks_like_login_error(yt_dlp));
         assert_eq!(session_hint(yt_dlp.to_string()), SIGNED_OUT);
+    }
+
+    #[test]
+    fn long_comments_clamp_to_lines_and_characters() {
+        assert_eq!(comment_clamp_text("short", 5, 400), None);
+        assert_eq!(comment_clamp_text("a\nb\nc", 2, 400).as_deref(), Some("a\nb…"));
+        let long = "word ".repeat(200);
+        let clamped = comment_clamp_text(&long, 5, 400).unwrap();
+        assert!(clamped.chars().count() <= 401 && clamped.ends_with("word…"));
+        assert!(comment_clamp_text(&"é".repeat(500), 5, 400).is_some());
+    }
+
+    #[test]
+    fn replies_nest_under_the_reply_they_answer() {
+        let c = |author: &str, text: &str| Comment { author: author.into(), text: text.into(), ..Default::default() };
+        let list = vec![
+            c("@ann", "first"),
+            c("@bob", "@ann agreed"),
+            c("@cat", "unrelated"),
+            c("@ann", "@bob, thanks"),
+            c("@dan", "@nobody hi"),
+            c("@bob", "@ann np"),
+            c("@ann", "@bob ok"),
+        ];
+        assert_eq!(reply_parents(&list), vec![None, Some(0), None, Some(1), None, Some(1), Some(1)]);
+        let tree = ReplyTree::new(&list);
+        assert_eq!(tree.len, list.len());
+        assert_eq!(tree.roots, vec![0, 2, 4]);
+        assert_eq!(tree.children[0], vec![1]);
+        assert_eq!(tree.children[1], vec![3, 5, 6]);
     }
 
     #[test]
