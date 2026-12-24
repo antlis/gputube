@@ -224,32 +224,15 @@ impl GpuTube {
         self.ended = None;
         self.seek_target = None;
         self.link_start = None;
-        self.queue = Arc::new([]);
-        self.queue_leads_next = false;
-        self.nav.clear();
-        self.nav_pos = None;
-        self.search = Load::Idle;
-        self.searching = false;
-        self.query.clear();
-        self.search_filter = yt::SearchFilter::default();
-        self.list_filter.clear();
-        self.subs = Browser::new();
-        self.playlists = Browser::new();
-        self.active_group = None;
-        self.playlist_owner = None;
-        self.subs_live = false;
-        self.lower = Lower::Recommended;
-        self.pending_tab_reload = false;
-        self.vim_cursor = 0;
-        self.vim_list.clear();
-        self.vim_positions.clear();
         self.tabs.clear();
         self.closed_tabs.clear();
         let state = self.new_tab_state();
         let id = self.next_tab_id;
         self.next_tab_id += 1;
-        self.tabs.push(WorkspaceTab { id, state });
+        // The snapshot and the live fields must describe the same fresh tab.
+        self.tabs.push(WorkspaceTab { id, state: state.clone() });
         self.active_tab = 0;
+        self.apply_tab_state(state);
         self.sync_embed();
     }
 
@@ -588,18 +571,19 @@ impl GpuTube {
             cx.notify();
             return;
         }
-        self.save_active_tab_state();
-        let Some(mut state) = self.tabs.get(self.active_tab).map(|tab| tab.state.clone()) else { return };
-        state.current = None;
-        if let Some(queue) = queue {
-            state.queue = queue;
+        if self.tabs.get(self.active_tab).is_none() {
+            return;
         }
+        let mut state = self.capture_tab_state();
+        // Keep the old tab's browsing page, but let the new tab open the selected video.
+        self.tabs[self.active_tab].state = state.clone();
+        state.current = None;
+        state.queue = queue.unwrap_or_else(|| Arc::new([]));
         state.queue_leads_next = false;
         state.nav.clear();
         state.nav_pos = None;
         state.position = 0.;
         state.paused = false;
-        state.pending_reload = false;
         let placeholder = self.new_tab_state();
         let at = self.push_new_tab(placeholder, Some(self.active_tab + 1));
         self.active_tab = at;

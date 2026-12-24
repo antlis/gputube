@@ -1341,9 +1341,12 @@ def run_quick_jump_case(theme, root, out_dir):
                 time.sleep(0.3)
                 shot("setting-row-query")
                 session.key("Return")
+                # The 4 px accent bar is partly clipped under the footer on the shorter CI
+                # display (~45 accent pixels remain); absence of the bar is 0.
+                highlight_px = 20
                 wait(lambda: count_matching(session.capture(), session.w, session.h,
                                             lambda c: near(c, palette["ACCENT"], 5),
-                                            0, 70, 6, session.h - 20) >= 20, timeout=8)
+                                            0, 70, 6, session.h - 20) >= highlight_px, timeout=8)
                 time.sleep(0.2)
                 shot("setting-row-highlight")
 
