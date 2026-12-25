@@ -4,7 +4,7 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
-## Unreleased
+## 0.64.0 - 2026-12-26
 
 - **Failed downloads are kept across restarts**: failed download jobs are saved in `failed_downloads.json` and restored in the Downloads queue on the next launch with their error and playlist/channel batch, so **Retry N failed** still works after restarting; queued/active jobs remain session-only.
 - **Audio-only downloads**: every download action now also offers audio only — **Download audio only** in a video's right-click menu and Ctrl+K quick jump, **Download audio only** for a playlist in its right-click menu, and a music button beside **Download all** for playlist/channel headers. Audio-only jobs use the same queue, batch folders, progress, cancel/retry and Downloads manager as videos but save just the audio stream (m4a when available) so no video is downloaded.
