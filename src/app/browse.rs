@@ -307,7 +307,7 @@ impl GpuTube {
     pub(crate) fn retry_current(&mut self, cx: &mut Context<Self>) {
         match self.tab {
             Tab::Settings => {}
-            Tab::Downloads => self.prune_library(),
+            Tab::Downloads => self.prune_library(cx),
             // Search re-runs the query with the current filters.
             Tab::Search => self.run_search(cx),
             _ => self.load_tab(cx),
@@ -357,7 +357,7 @@ impl GpuTube {
     pub(crate) fn load_tab(&mut self, cx: &mut Context<Self>) {
         match self.tab {
             Tab::Settings => {}
-            Tab::Downloads => self.prune_library(),
+            Tab::Downloads => self.prune_library(cx),
             Tab::Search => self.run_search(cx),
             Tab::History if self.history_local() => {}
             Tab::History => self.load_yt_history(cx),
@@ -805,7 +805,7 @@ impl GpuTube {
             self.settings_jump = None;
         }
         if tab == Tab::Downloads {
-            self.prune_library();
+            self.prune_library(cx);
         } else {
             self.downloads_selected.clear();
         }

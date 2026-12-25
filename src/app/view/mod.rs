@@ -499,7 +499,7 @@ impl Render for GpuTube {
                 Lower::Recommended => self.render_recs(cx),
                 Lower::UpNext if self.up_next.is_empty() => self.status("Nothing queued. Hover a video and press + to add it."),
                 Lower::UpNext => {
-                    let list = self.video_list("up-next", &self.up_next.clone(), None, cx);
+                    let list = self.video_list("up-next", &self.up_next.clone(), None, None, cx);
                     let n = self.up_next.len();
                     let save = (self.cfg.has_auth() || self.local_data()).then(|| self.playlist_name_chip("Save as playlist", true, window, cx));
                     let cast = self.cast_available().then(|| {

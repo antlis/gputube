@@ -267,44 +267,62 @@ impl GpuTube {
     }
 
     /// Forget downloads whose file is gone (deleted or moved outside the app).
-    pub(crate) fn prune_library(&mut self) {
-        let before = self.library.len();
-        self.library.retain(|s| std::path::Path::new(&s.path).exists());
-        if self.library.len() != before {
-            let ids: HashSet<&str> = self.library.iter().map(|s| s.video.id.as_str()).collect();
-            let saved: HashSet<(&str, DownloadKind)> = self.library.iter().map(|s| (s.video.id.as_str(), s.kind)).collect();
-            self.downloads.jobs.retain(|j| {
-                j.state != DownloadState::Completed
-                    || !ids.contains(j.video.id.as_str())
-                    || saved.contains(&(j.video.id.as_str(), j.kind))
-            });
-            self.downloads_selected.retain(|id| ids.contains(id.as_str()));
-            let _ = store::save_data_queued("downloads", self.library.clone());
+    pub(crate) fn prune_library(&mut self, cx: &mut Context<Self>) {
+        if self.library.is_empty() || self.library_pruning {
+            return;
         }
+        self.library_pruning = true;
+        let entries: Vec<(DownloadKey, String)> = self.library.iter().map(|s| (s.key(), s.path.clone())).collect();
+        let task = blocking::unblock(move || {
+            entries
+                .into_iter()
+                .filter(|(_, path)| !std::path::Path::new(path).is_file())
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let gone = task.await;
+            this.update(cx, |this, cx| {
+                this.library_pruning = false;
+                let before = this.library.len();
+                this.library
+                    .retain(|s| !gone.iter().any(|(key, path)| key == &s.key() && path == &s.path));
+                if this.library.len() != before {
+                    let saved: HashSet<DownloadKey> = this.library.iter().map(Saved::key).collect();
+                    this.downloads
+                        .jobs
+                        .retain(|j| j.state != DownloadState::Completed || saved.contains(&(j.video.id.clone(), j.kind)));
+                    this.downloads_selected.retain(|key| saved.contains(key));
+                    let _ = store::save_data_queued("downloads", this.library.clone());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
-    /// Downloaded ids currently selected in the Downloads tab, in library order.
-    pub(crate) fn selected_download_ids(&self) -> Vec<String> {
+    /// Downloaded files currently selected in the Downloads tab, in library order.
+    pub(crate) fn selected_download_keys(&self) -> Vec<DownloadKey> {
         self.library
             .iter()
-            .filter(|s| self.downloads_selected.contains(&s.video.id))
-            .map(|s| s.video.id.clone())
+            .filter(|s| self.downloads_selected.contains(&s.key()))
+            .map(Saved::key)
             .collect()
     }
 
     /// Ask before removing one downloaded file from disk.
-    pub(crate) fn request_delete_download(&mut self, id: &str, cx: &mut Context<Self>) {
-        if !self.downloads_deleting && self.library.iter().any(|s| s.video.id == id) {
-            self.confirm_delete_download = Some(vec![id.to_string()]);
+    pub(crate) fn request_delete_download(&mut self, id: &str, kind: DownloadKind, cx: &mut Context<Self>) {
+        if !self.downloads_deleting && self.library.iter().any(|s| s.video.id == id && s.kind == kind) {
+            self.confirm_delete_download = Some(vec![(id.to_string(), kind)]);
             cx.notify();
         }
     }
 
     /// Ask before removing the Ctrl/Cmd-clicked downloads from disk.
     pub(crate) fn request_delete_selected_downloads(&mut self, cx: &mut Context<Self>) {
-        let ids = self.selected_download_ids();
-        if !self.downloads_deleting && !ids.is_empty() {
-            self.confirm_delete_download = Some(ids);
+        let keys = self.selected_download_keys();
+        if !self.downloads_deleting && !keys.is_empty() {
+            self.confirm_delete_download = Some(keys);
             cx.notify();
         }
     }
@@ -312,25 +330,26 @@ impl GpuTube {
     /// Ask before removing every completed download from disk.
     pub(crate) fn request_clean_all_downloads(&mut self, cx: &mut Context<Self>) {
         if !self.downloads_deleting && !self.library.is_empty() {
-            self.confirm_delete_download = Some(self.library.iter().map(|s| s.video.id.clone()).collect());
+            self.confirm_delete_download = Some(self.library.iter().map(Saved::key).collect());
             cx.notify();
         }
     }
 
     /// Toggle a completed download in the Downloads tab selection (Ctrl/Cmd-click).
-    pub(crate) fn toggle_download_selection(&mut self, id: &str, cx: &mut Context<Self>) {
-        if !self.library.iter().any(|s| s.video.id == id) {
+    pub(crate) fn toggle_download_selection(&mut self, id: &str, kind: DownloadKind, cx: &mut Context<Self>) {
+        if !self.library.iter().any(|s| s.video.id == id && s.kind == kind) {
             return;
         }
-        if !self.downloads_selected.remove(id) {
-            self.downloads_selected.insert(id.to_string());
+        let key = (id.to_string(), kind);
+        if !self.downloads_selected.remove(&key) {
+            self.downloads_selected.insert(key);
         }
         cx.notify();
     }
 
     pub(crate) fn approve_delete_download(&mut self, cx: &mut Context<Self>) {
-        let ids = self.confirm_delete_download.take().unwrap_or_default();
-        self.delete_downloads(&ids, cx);
+        let keys = self.confirm_delete_download.take().unwrap_or_default();
+        self.delete_downloads(&keys, cx);
     }
 
     pub(crate) fn cancel_delete_download(&mut self, cx: &mut Context<Self>) {
@@ -340,15 +359,15 @@ impl GpuTube {
     }
 
     /// Delete downloaded files off the UI thread, then forget the ones that are gone.
-    fn delete_downloads(&mut self, ids: &[String], cx: &mut Context<Self>) {
-        if ids.is_empty() || self.downloads_deleting {
+    fn delete_downloads(&mut self, keys: &[DownloadKey], cx: &mut Context<Self>) {
+        if keys.is_empty() || self.downloads_deleting {
             return;
         }
-        let targets: Vec<(String, String)> = self
+        let targets: Vec<(DownloadKey, String)> = self
             .library
             .iter()
-            .filter(|s| ids.contains(&s.video.id))
-            .map(|s| (s.video.id.clone(), s.path.clone()))
+            .filter(|s| keys.contains(&s.key()))
+            .map(|s| (s.key(), s.path.clone()))
             .collect();
         if targets.is_empty() {
             return;
@@ -357,13 +376,13 @@ impl GpuTube {
         let task = blocking::unblock(move || {
             targets
                 .into_iter()
-                .map(|(id, path)| {
+                .map(|(key, path)| {
                     let result = match std::fs::remove_file(&path) {
                         Ok(()) => Ok(true),
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
                         Err(e) => Err(e.to_string()),
                     };
-                    (id, path, result)
+                    (key, path, result)
                 })
                 .collect::<Vec<_>>()
         });
@@ -375,7 +394,7 @@ impl GpuTube {
         .detach();
     }
 
-    fn finish_delete_downloads(&mut self, results: Vec<(String, String, Result<bool, String>)>, cx: &mut Context<Self>) {
+    fn finish_delete_downloads(&mut self, results: Vec<(DownloadKey, String, Result<bool, String>)>, cx: &mut Context<Self>) {
         self.downloads_deleting = false;
         let total = results.len();
         let mut deleted = 0usize;
@@ -383,7 +402,7 @@ impl GpuTube {
         let mut deleted_path = None;
         let mut removed = HashSet::new();
         let mut errors = Vec::new();
-        for (id, path, result) in results {
+        for (key, path, result) in results {
             match result {
                 Ok(true) => {
                     deleted += 1;
@@ -395,11 +414,11 @@ impl GpuTube {
                     continue;
                 }
             }
-            self.downloads.jobs.retain(|j| j.video.id != id);
-            removed.insert(id);
+            self.downloads.jobs.retain(|j| j.video.id != key.0 || j.kind != key.1);
+            removed.insert(key);
         }
-        self.library.retain(|s| !removed.contains(&s.video.id));
-        self.downloads_selected.retain(|id| !removed.contains(id));
+        self.library.retain(|s| !removed.contains(&s.key()));
+        self.downloads_selected.retain(|key| !removed.contains(key));
         if !removed.is_empty() {
             let _ = store::save_data_queued("downloads", self.library.clone());
         }
@@ -447,11 +466,6 @@ impl GpuTube {
         self.library
             .iter()
             .any(|s| s.video.id == id && s.kind == kind && std::path::Path::new(&s.path).is_file())
-    }
-
-    /// The Downloads tab's videos, as the list filter narrows them.
-    pub(crate) fn library_videos(&self) -> Vec<Video> {
-        self.library.iter().filter(|s| self.video_matches(&s.video)).map(|s| s.video.clone()).collect()
     }
 
     /// What mpv plays for `video`: its downloaded file when there is one, else its page.

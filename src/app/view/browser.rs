@@ -340,7 +340,14 @@ impl GpuTube {
 
     /// The Downloads tab: active/queued jobs at the top, completed downloads below.
     pub(crate) fn render_downloads(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let videos = self.library_videos();
+        let entries: Vec<(Video, DownloadKind)> = self
+            .library
+            .iter()
+            .filter(|s| self.video_matches(&s.video))
+            .map(|s| (s.video.clone(), s.kind))
+            .collect();
+        let videos: Vec<Video> = entries.iter().map(|(v, _)| v.clone()).collect();
+        let kinds: Vec<DownloadKind> = entries.iter().map(|(_, k)| *k).collect();
         let filtering = !self.list_filter.trim().is_empty();
         let queue = self.render_download_jobs(cx);
         let body = if videos.is_empty() && filtering {
@@ -350,9 +357,9 @@ impl GpuTube {
         } else if videos.is_empty() {
             self.status("No downloads yet. Use Download in a video's right-click menu.")
         } else {
-            self.video_list("downloads", &videos, Some(0), cx)
+            self.video_list("downloads", &videos, Some(0), Some(&kinds), cx)
         };
-        let selected = self.selected_download_ids().len();
+        let selected = self.selected_download_keys().len();
         let has_downloads = !self.library.is_empty();
         let bar = div()
             .flex()
@@ -632,7 +639,7 @@ impl GpuTube {
             return p;
         }
         let v = self.watch_later.items();
-        let list = self.video_list("watch-later", v, None, cx);
+        let list = self.video_list("watch-later", v, None, None, cx);
         if !self.cfg.has_auth() && !self.local_data() {
             return list;
         }
@@ -665,6 +672,7 @@ impl GpuTube {
         in_up_next: bool,
         selected: bool,
         in_downloads: bool,
+        download_kind: Option<DownloadKind>,
         playlist: Option<Group>,
         in_history: bool,
         in_continue: bool,
@@ -956,8 +964,8 @@ impl GpuTube {
             )
             .on_click_hinted(&self.hint_reg(), cx, move |this, ev, window, cx| {
                 let mods = ev.modifiers();
-                if in_downloads && (mods.control || mods.platform) {
-                    this.toggle_download_selection(&video.id, cx);
+                if in_downloads && (mods.control || mods.platform) && download_kind.is_some() {
+                    this.toggle_download_selection(&video.id, download_kind.unwrap(), cx);
                 } else if in_downloads && !this.downloads_selected.is_empty() {
                     this.downloads_selected.clear();
                     this.play(video.clone(), Some(queue.clone()), cx);
@@ -1029,7 +1037,7 @@ impl GpuTube {
                 HistoryRow::Video(i) => {
                     let selected = left.is_some_and(|o| this.vim_selected(o + i));
                     let watch = history_by_id.get(&videos[*i].id).copied().unwrap_or_default();
-                    this.video_row(("history", ix), videos[*i].clone(), queue.clone(), false, false, selected, false, None, true, false, watch, cx).into_any_element()
+                    this.video_row(("history", ix), videos[*i].clone(), queue.clone(), false, false, selected, false, None, None, true, false, watch, cx).into_any_element()
                 }
             }
         })).flex_1();
@@ -1074,16 +1082,31 @@ impl GpuTube {
     }
 
     /// `left`: this is the left column's list, whose rows start at that index for Vim selection.
-    pub(crate) fn video_list(&self, list_id: &'static str, videos: &[Video], left: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn video_list(
+        &self,
+        list_id: &'static str,
+        videos: &[Video],
+        left: Option<usize>,
+        download_kinds: Option<&[DownloadKind]>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         // With Shorts turned off, they're hidden from every list; hidden words from all but
         // your own lists (what you put there stays).
         let own = matches!(list_id, "history" | "up-next" | "watch-later" | "downloads") || (list_id == "group" && self.tab == Tab::Playlists);
         let words = if own { Vec::new() } else { self.hide_words() };
-        let videos: Arc<[Video]> = videos.iter()
-            .filter(|v| self.settings.shorts || !v.short)
-            .filter(|v| words.is_empty() || !says_any(&v.title, &words))
-            .cloned()
-            .collect();
+        let mut kept_videos = Vec::with_capacity(videos.len());
+        let mut kept_kinds = Vec::new();
+        for (i, v) in videos.iter().enumerate() {
+            if (!self.settings.shorts && v.short) || (!words.is_empty() && says_any(&v.title, &words)) {
+                continue;
+            }
+            kept_videos.push(v.clone());
+            if let Some(kinds) = download_kinds {
+                kept_kinds.push(kinds.get(i).copied().unwrap_or(DownloadKind::Video));
+            }
+        }
+        let videos: Arc<[Video]> = kept_videos.into();
+        let kinds: Option<Arc<[DownloadKind]>> = download_kinds.map(|_| kept_kinds.into());
         let in_up_next = list_id == "up-next";
         let in_history = list_id == "history";
         let in_recs = list_id == "recs";
@@ -1110,10 +1133,14 @@ impl GpuTube {
                 range
                     .map(|i| {
                         let seen = seen[i];
+                        let kind = kinds.as_ref().map(|k| k[i]);
                         let selected = left.is_some_and(|o| this.vim_selected(o + i))
-                            || (in_downloads && this.downloads_selected.contains(&videos[i].id));
+                            || (in_downloads
+                                && kind.is_some_and(|kind| {
+                                    this.downloads_selected.contains(&(videos[i].id.clone(), kind))
+                                }));
                         let watch = watch_by_id.get(&videos[i].id).copied().unwrap_or_default();
-                        this.video_row(i, videos[i].clone(), videos.clone(), seen, in_up_next, selected, in_downloads, playlist.clone(), in_history, false, watch, cx)
+                        this.video_row(i, videos[i].clone(), videos.clone(), seen, in_up_next, selected, in_downloads, kind, playlist.clone(), in_history, false, watch, cx)
                     })
                     .collect()
             }),
@@ -1260,7 +1287,7 @@ impl GpuTube {
             _ => return skeleton(Rows::Videos),
         }
         let videos = self.anon.items().to_vec();
-        self.video_list(id, &videos, Some(0), cx)
+        self.video_list(id, &videos, Some(0), None, cx)
     }
 
     pub(crate) fn render_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1316,7 +1343,7 @@ impl GpuTube {
                 }
                 return match self.placeholder(&self.search, "No results.", Rows::Videos) {
                     Some(p) => p,
-                    None => self.video_list("search", &self.search.items().to_vec(), Some(0), cx),
+                    None => self.video_list("search", &self.search.items().to_vec(), Some(0), None, cx),
                 };
             }
             // Logged out: an open channel still shows through render_browser; anything
@@ -1414,7 +1441,7 @@ impl GpuTube {
                                 .map(|i| {
                                     let selected = this.vim_selected(i);
                                     let watch = history_by_id.get(&queue[i].id).copied().unwrap_or_default();
-                                    this.video_row(("continue", i), queue[i].clone(), queue.clone(), false, false, selected, false, None, true, true, watch, cx)
+                                    this.video_row(("continue", i), queue[i].clone(), queue.clone(), false, false, selected, false, None, None, true, true, watch, cx)
                                 })
                                 .collect()
                         }),
@@ -1593,7 +1620,7 @@ impl GpuTube {
                 match self.placeholder(videos, empty, Rows::Videos) {
                     Some(p) => p,
                     None if shown.is_empty() && !self.list_filter.trim().is_empty() => self.clear_filter_status("No matches.", cx),
-                    None => self.video_list("group", &shown, Some(0), cx),
+                    None => self.video_list("group", &shown, Some(0), None, cx),
                 }
             };
             return div()
@@ -1716,7 +1743,7 @@ impl GpuTube {
                         Some(p) => p,
                         None if live.is_empty() && !self.list_filter.trim().is_empty() => self.clear_filter_status("No matches.", cx),
                         None if live.is_empty() => self.status_with_action("No live streams right now.", "retry-live", "Refresh", cx, |this, _, cx| this.retry_live(cx)),
-                        None => self.video_list("live", &live, Some(0), cx),
+                        None => self.video_list("live", &live, Some(0), None, cx),
                     }
                 }
             } else {
@@ -1879,7 +1906,7 @@ impl GpuTube {
             let had_other_videos = self.recs.items().iter().any(|r| Some(&r.id) != current.as_ref());
             return self.status(if had_other_videos { "No unwatched recommendations." } else { "No recommendations." });
         }
-        let list = self.video_list("recs", &v, None, cx);
+        let list = self.video_list("recs", &v, None, None, cx);
         div()
             .flex()
             .flex_col()

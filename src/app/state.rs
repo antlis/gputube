@@ -377,6 +377,10 @@ pub(crate) struct Saved {
 }
 
 impl Saved {
+    pub(crate) fn key(&self) -> DownloadKey {
+        (self.video.id.clone(), self.kind)
+    }
+
     /// The library, without entries whose file was deleted or moved outside the app.
     pub(crate) fn load() -> Vec<Saved> {
         let mut list: Vec<Saved> = store::load_data("downloads").unwrap_or_default();
@@ -408,6 +412,9 @@ pub(crate) enum DownloadKind {
     Video,
     Audio,
 }
+
+/// Identifies one saved download: the video and whether it is the video or audio file.
+pub(crate) type DownloadKey = (String, DownloadKind);
 
 /// The playlist or channel a batch of downloads came from.
 #[derive(Clone, Debug, PartialEq, Eq)]

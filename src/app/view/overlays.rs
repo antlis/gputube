@@ -5,7 +5,7 @@ impl GpuTube {
         let ids = self.confirm_delete_download.clone()?;
         let single = ids.len() == 1;
         let first_title = ids.first()
-            .and_then(|id| self.library.iter().find(|s| s.video.id == *id))
+            .and_then(|key| self.library.iter().find(|s| s.video.id == key.0 && s.kind == key.1))
             .map(|s| s.video.title.clone())
             .unwrap_or_default();
         let heading = if single { "Delete downloaded file?".to_string() } else { format!("Delete {} downloaded files?", ids.len()) };
