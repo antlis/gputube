@@ -1682,16 +1682,24 @@ fn parse_download_progress(line: &str) -> Option<DownloadProgress> {
     Some(DownloadProgress { percent: percent.clamp(0., 100.), detail: (!parts.is_empty()).then(|| parts.join(" · ")) })
 }
 
-/// Download a video into `dir`, reporting progress (0–100) as yt-dlp prints it.
-/// `cancel` is polled by a watcher thread so an active yt-dlp process is killed promptly.
-/// Returns the final file path.
-pub fn download(
+/// Whether a yt-dlp download failure is worth retrying through another player client.
+fn should_fallback_download(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    ["403", "forbidden", "429", "too many requests", "not a bot", "sign in to confirm"].iter().any(|needle| e.contains(needle))
+}
+
+enum DownloadSource<'a> {
+    Client { name: &'a str, url: &'a str },
+    Info(&'a std::path::Path),
+}
+
+fn run_yt_dlp(
     cfg: &Config,
-    url: &str,
     format: &str,
     dir: &std::path::Path,
     cancel: Arc<std::sync::atomic::AtomicBool>,
-    mut progress: impl FnMut(DownloadProgress),
+    source: DownloadSource<'_>,
+    progress: &mut impl FnMut(DownloadProgress),
 ) -> Result<String, String> {
     use std::sync::atomic::Ordering;
     if cancel.load(Ordering::Relaxed) {
@@ -1701,8 +1709,6 @@ pub fn download(
     cmd.env("PYCRYPTODOME_DISABLE_GMP", "1")
         // --print implies --quiet, which would hide progress; --progress brings it back.
         .args(["--no-update", "--no-warnings", "--newline", "--progress", "--no-playlist", "-f", format])
-        // visionOS still returns direct formats when web/Android downloads hit 403 or a bot check.
-        .args(["--extractor-args", "youtube:player_client=visionos"])
         .args([
             "--progress-template",
             "download:PROGRESS %(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._speed_str)s|%(progress._eta_str)s",
@@ -1715,8 +1721,16 @@ pub fn download(
         cmd.args(["--proxy", &proxy]);
     }
     cmd.args(cfg.cookie_args());
+    match source {
+        DownloadSource::Client { name, url } => {
+            // visionOS still returns direct formats when web/Android downloads hit 403 or a bot check.
+            cmd.args(["--extractor-args", &format!("youtube:player_client={name}")]).arg(url);
+        }
+        DownloadSource::Info(path) => {
+            cmd.arg("--load-info-json").arg(path);
+        }
+    }
     let mut child = cmd
-        .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1774,6 +1788,93 @@ pub fn download(
     match file {
         Some(f) if ok => Ok(f),
         _ => Err(short_error(&err)),
+    }
+}
+
+/// Shape a direct InnerTube answer into the info JSON `yt-dlp --load-info-json` needs:
+/// extractor fields, a real title, and downloadable formats (not just storyboards).
+fn direct_download_info(video_id: &str, title: &str, format: &str) -> Option<Vec<u8>> {
+    let bytes = crate::backend::stream::resolve(video_id, format)?;
+    direct_info_from_answer(&bytes, video_id, title)
+}
+
+fn direct_info_from_answer(bytes: &[u8], video_id: &str, title: &str) -> Option<Vec<u8>> {
+    let mut value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let obj = value.as_object_mut()?;
+    obj.entry("extractor").or_insert_with(|| serde_json::json!("Youtube"));
+    obj.entry("extractor_key").or_insert_with(|| serde_json::json!("Youtube"));
+    let title = if title.trim().is_empty() { video_id } else { title.trim() };
+    let has_title = obj.get("title").and_then(serde_json::Value::as_str).is_some_and(|t| !t.is_empty());
+    if !has_title {
+        obj.insert("title".into(), serde_json::json!(title));
+    }
+    let formats = if let Some(requested) = obj.get("requested_formats").cloned() {
+        requested
+    } else {
+        let mut single = serde_json::Map::new();
+        for key in ["format_id", "url", "ext", "protocol", "mime_type", "width", "height", "fps", "tbr", "vcodec", "acodec", "http_headers"] {
+            if let Some(v) = obj.get(key).cloned() {
+                single.insert(key.to_string(), v);
+            }
+        }
+        if single.get("url").and_then(serde_json::Value::as_str).is_none_or(str::is_empty) {
+            return None;
+        }
+        serde_json::Value::Array(vec![serde_json::Value::Object(single)])
+    };
+    obj.insert("formats".into(), formats);
+    serde_json::to_vec(&value).ok()
+}
+
+/// Download a video into `dir`, reporting progress (0–100) as yt-dlp prints it.
+/// `cancel` is polled by a watcher thread so an active yt-dlp process is killed promptly.
+/// Returns the final file path.
+pub fn download(
+    cfg: &Config,
+    url: &str,
+    title: &str,
+    format: &str,
+    dir: &std::path::Path,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    mut progress: impl FnMut(DownloadProgress),
+) -> Result<String, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
+    // InnerTube answers with direct formats even when YouTube bot-checks yt-dlp or blocks the
+    // media request. Reloading that answer in yt-dlp keeps its progress/merge/cancel machinery.
+    if let Some(video_id) = parse_video_link(url).map(|l| l.id) {
+        for attempt in 0..2 {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled".into());
+            }
+            let Some(info) = direct_download_info(&video_id, title, format) else {
+                break;
+            };
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!("gputube-download-{}-{}.json", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            if std::fs::write(&path, info).is_err() {
+                break;
+            }
+            let result = run_yt_dlp(cfg, format, dir, cancel.clone(), DownloadSource::Info(&path), &mut progress);
+            let _ = std::fs::remove_file(&path);
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled".into());
+            }
+            match result {
+                Ok(file) => return Ok(file),
+                Err(e) if attempt == 0 && should_fallback_download(&e) => {}
+                Err(_) => break,
+            }
+        }
+    }
+    let result = run_yt_dlp(cfg, format, dir, cancel.clone(), DownloadSource::Client { name: "visionos", url }, &mut progress);
+    match result {
+        Err(e) if !cancel.load(Ordering::Relaxed) && should_fallback_download(&e) => {
+            run_yt_dlp(cfg, format, dir, cancel, DownloadSource::Client { name: "android_producer", url }, &mut progress)
+        }
+        other => other,
     }
 }
 
@@ -1846,6 +1947,46 @@ mod tests {
         assert_eq!(p.percent, 50.);
         assert_eq!(p.detail.as_deref(), Some("1.0 MiB / 2.0 MiB"));
         assert!(parse_download_progress("not a progress line").is_none());
+    }
+
+    #[test]
+    fn only_transient_download_errors_trigger_fallback() {
+        assert!(should_fallback_download("unable to download video data: HTTP Error 403: Forbidden"));
+        assert!(should_fallback_download("HTTP Error 429"));
+        assert!(should_fallback_download("Sign in to confirm you’re not a bot."));
+        assert!(!should_fallback_download("This live event has ended"));
+        assert!(!should_fallback_download("Cancelled"));
+    }
+
+    #[test]
+    fn shapes_direct_answers_for_yt_dlp_load_info_json() {
+        let answer = serde_json::json!({
+            "id": "x",
+            "title": null,
+            "formats": [],
+            "requested_formats": [
+                {"format_id": "137", "url": "https://google/v", "ext": "mp4", "vcodec": "avc1", "acodec": "none"},
+                {"format_id": "251", "url": "https://google/a", "ext": "webm", "vcodec": "none", "acodec": "opus"},
+            ],
+        });
+        let out = direct_info_from_answer(answer.to_string().as_bytes(), "x", "A title").unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["extractor"], "Youtube");
+        assert_eq!(v["extractor_key"], "Youtube");
+        assert_eq!(v["title"], "A title");
+        assert_eq!(v["formats"].as_array().unwrap().len(), 2);
+        assert_eq!(v["formats"][0]["url"], "https://google/v");
+
+        let audio = serde_json::json!({
+            "id": "x", "title": "Audio", "url": "https://google/a", "ext": "m4a",
+            "format_id": "140", "vcodec": "none", "acodec": "mp4a.40.2", "formats": [],
+        });
+        let out = direct_info_from_answer(audio.to_string().as_bytes(), "x", "ignored").unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["formats"].as_array().unwrap().len(), 1);
+        assert_eq!(v["formats"][0]["format_id"], "140");
+        assert_eq!(v["formats"][0]["url"], "https://google/a");
+        assert!(direct_info_from_answer(br#"{"formats":[]}"#, "x", "t").is_none());
     }
 
     #[test]

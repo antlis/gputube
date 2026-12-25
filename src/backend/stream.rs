@@ -26,11 +26,12 @@ struct Choice {
     audio_only: bool,
     max_height: Option<u32>,
     skip_av1: bool,
+    prefer_m4a: bool,
 }
 
 fn choice(format: &str) -> Option<Choice> {
     if format.starts_with("bestaudio") {
-        return Some(Choice { audio_only: true, max_height: None, skip_av1: false });
+        return Some(Choice { audio_only: true, max_height: None, skip_av1: false, prefer_m4a: format.contains("ext=m4a") });
     }
     if !(format.starts_with("bestvideo") || format.starts_with("best[") || format == "best") {
         return None;
@@ -40,7 +41,7 @@ fn choice(format: &str) -> Option<Choice> {
         let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
         digits.parse::<u32>().ok().filter(|h| *h > 0)
     });
-    Some(Choice { audio_only: false, max_height, skip_av1: format.contains("vcodec!^=av01") })
+    Some(Choice { audio_only: false, max_height, skip_av1: format.contains("vcodec!^=av01"), prefer_m4a: false })
 }
 
 fn now_secs() -> u64 {
@@ -486,7 +487,15 @@ fn pick<'a>(fmts: &'a [Fmt], c: Choice, audio_pick: Option<&str>) -> Option<(&'a
         Some(id) => audio_fmts.iter().copied().filter(|f| f.track_id.as_deref() == Some(id)).collect(),
         None => Vec::new(),
     };
-    let pool = if wanted.is_empty() { &audio_fmts } else { &wanted };
+    let mut pool = if wanted.is_empty() { &audio_fmts } else { &wanted };
+    let m4a: Vec<&Fmt> = if c.prefer_m4a {
+        pool.iter().copied().filter(|f| f.mime.contains("mp4")).collect()
+    } else {
+        Vec::new()
+    };
+    if !m4a.is_empty() {
+        pool = &m4a;
+    }
     let audio = pool.iter().copied().max_by_key(|f| (f.audio_original, f.audio_default, f.bitrate));
     if c.audio_only {
         return audio.map(|a| (a, None));
@@ -502,7 +511,7 @@ fn pick<'a>(fmts: &'a [Fmt], c: Choice, audio_pick: Option<&str>) -> Option<(&'a
 
 fn format_json(f: &Fmt, headers: &Value) -> Value {
     let ext = if f.mime.contains("mp4") {
-        "mp4"
+        if f.audio { "m4a" } else { "mp4" }
     } else if f.mime.contains("webm") {
         "webm"
     } else {
@@ -876,12 +885,16 @@ mod tests {
 
     #[test]
     fn format_choices_are_recognized() {
-        assert_eq!(choice("bestaudio/best"), Some(Choice { audio_only: true, max_height: None, skip_av1: false }));
+        assert_eq!(choice("bestaudio/best"), Some(Choice { audio_only: true, max_height: None, skip_av1: false, prefer_m4a: false }));
+        assert_eq!(
+            choice("bestaudio[ext=m4a]/bestaudio"),
+            Some(Choice { audio_only: true, max_height: None, skip_av1: false, prefer_m4a: true })
+        );
         assert_eq!(
             choice("bestvideo[height<=?720][vcodec!^=av01]+bestaudio/bestvideo[height<=?720]+bestaudio"),
-            Some(Choice { audio_only: false, max_height: Some(720), skip_av1: true })
+            Some(Choice { audio_only: false, max_height: Some(720), skip_av1: true, prefer_m4a: false })
         );
-        assert_eq!(choice("best"), Some(Choice { audio_only: false, max_height: None, skip_av1: false }));
+        assert_eq!(choice("best"), Some(Choice { audio_only: false, max_height: None, skip_av1: false, prefer_m4a: false }));
         assert_eq!(choice("bv+ba"), None);
     }
 
@@ -909,7 +922,7 @@ mod tests {
             make(4, true, 0, 0, "opus", 160, true),
             make(5, true, 0, 0, "opus", 64, false),
         ];
-        let c = Choice { audio_only: false, max_height: Some(1080), skip_av1: true };
+        let c = Choice { audio_only: false, max_height: Some(1080), skip_av1: true, prefer_m4a: false };
         let (v, a) = pick(&fmts, c, None).unwrap();
         assert_eq!(v.itag, 2);
         assert_eq!(a.unwrap().itag, 4);
@@ -941,7 +954,7 @@ mod tests {
             make(2, 0, Some(("en.1", "English", false))),
             make(3, 0, Some(("ru.4", "Russian original", true))),
         ];
-        let c = Choice { audio_only: false, max_height: Some(1080), skip_av1: false };
+        let c = Choice { audio_only: false, max_height: Some(1080), skip_av1: false, prefer_m4a: false };
         let tracks = audio_track_list(&fmts);
         assert_eq!(tracks.len(), 2);
         assert_eq!(tracks[0]["label"], "Russian original");
@@ -1008,7 +1021,7 @@ mod tests {
                 { "itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a\"", "bitrate": 144000, "url": "https://example/140?live=1" }
             ] }
         });
-        let c = Choice { audio_only: false, max_height: Some(1080), skip_av1: false };
+        let c = Choice { audio_only: false, max_height: Some(1080), skip_av1: false, prefer_m4a: false };
         let out = build_mode("DF5NvZXFlQM", &resp, c, VISION_UA, None, true).unwrap();
         let v: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(v["format_id"], "399+140");

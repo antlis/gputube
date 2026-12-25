@@ -30,6 +30,11 @@ fn batch_dir_name(label: &str) -> String {
 }
 
 impl GpuTube {
+    /// Keep failed jobs across restarts so they can still be retried.
+    fn persist_failed_downloads(&self) {
+        let _ = store::save_data_queued("failed_downloads", self.downloads.failed_jobs());
+    }
+
     fn download_dir(&self) -> PathBuf {
         let home = dirs::home_dir().unwrap_or_default();
         match self.settings.download_dir.trim() {
@@ -51,6 +56,7 @@ impl GpuTube {
     fn download_kind(&mut self, video: Video, kind: DownloadKind, cx: &mut Context<Self>) {
         let downloaded = self.is_downloaded_kind(&video.id, kind);
         if self.downloads.enqueue(video.clone(), kind, None, downloaded) {
+            self.persist_failed_downloads();
             let what = if kind == DownloadKind::Audio { "Queued audio download" } else { "Queued download" };
             self.notice = Some(format!("{what}: {}", video.title));
             self.pump_downloads(cx);
@@ -141,6 +147,7 @@ impl GpuTube {
             .map(|s| s.video.id.as_str())
             .collect();
         let (added, skipped) = self.downloads.enqueue_batch(videos, &downloaded, &label, kind);
+        self.persist_failed_downloads();
         if added > 0 {
             self.pump_downloads(cx);
         }
@@ -168,7 +175,7 @@ impl GpuTube {
         let dir = batch.map(|label| base.join(batch_dir_name(&label))).unwrap_or(base);
         let format = if kind == DownloadKind::Audio { AUDIO_FORMAT.to_string() } else { player::format(&self.settings) };
         let cfg = self.cfg.clone();
-        let (url, id) = (video.url(), video.id.clone());
+        let (url, title, id) = (video.url(), video.title.clone(), video.id.clone());
         let shared = Arc::new(Mutex::new(DownloadSink::default()));
         let sink = shared.clone();
         let cancel_worker = cancel.clone();
@@ -177,7 +184,7 @@ impl GpuTube {
                 sink.lock().unwrap().result = Some(Err(format!("cannot create {}: {e}", dir.display())));
                 return;
             }
-            let res = yt::download(&cfg, &url, &format, &dir, cancel_worker, |p| {
+            let res = yt::download(&cfg, &url, &title, &format, &dir, cancel_worker, |p| {
                 let mut sink = sink.lock().unwrap();
                 sink.progress = p.percent;
                 sink.detail = p.detail;
@@ -200,6 +207,7 @@ impl GpuTube {
                             if let DownloadFinish::Completed(video, kind, path) = this.downloads.finish(&id, attempt, result) {
                                 this.add_to_library(video, kind, path);
                             }
+                            this.persist_failed_downloads();
                             this.pump_downloads(cx);
                         } else {
                             this.downloads.update_progress(&id, attempt, progress, detail);
@@ -224,6 +232,15 @@ impl GpuTube {
 
     pub(crate) fn retry_download(&mut self, attempt: u64, cx: &mut Context<Self>) {
         if self.downloads.retry(attempt) {
+            self.persist_failed_downloads();
+            self.pump_downloads(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn retry_failed_downloads(&mut self, cx: &mut Context<Self>) {
+        if self.downloads.retry_failed() > 0 {
+            self.persist_failed_downloads();
             self.pump_downloads(cx);
             cx.notify();
         }
@@ -231,6 +248,7 @@ impl GpuTube {
 
     pub(crate) fn remove_download_job(&mut self, attempt: u64, cx: &mut Context<Self>) {
         if self.downloads.remove(attempt) {
+            self.persist_failed_downloads();
             self.after_download_removed(cx);
         }
     }

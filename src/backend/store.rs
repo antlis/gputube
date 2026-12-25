@@ -676,6 +676,8 @@ pub struct Settings {
     pub player: f32,
     /// Height of History's Continue watching list, in pixels.
     pub continue_height: f32,
+    /// Height of the Downloads queue panel, in pixels.
+    pub downloads_queue_height: f32,
     /// The first-run "Connect YouTube" screen was already dismissed. Missing from an
     /// existing settings.json means false, so launching logged out shows it once as the
     /// login screen; logging out sets it back to false.
@@ -773,6 +775,7 @@ impl Default for Settings {
             split: 0.5,
             player: 0.62,
             continue_height: 4. * ROW_H,
+            downloads_queue_height: 240.,
             welcome_seen: false,
             quality_override: std::collections::HashMap::new(),
         }

@@ -273,7 +273,10 @@ stay saved on this device whichever mode you choose.
   asks Yes/No before removing the file; Ctrl/Cmd-click selects multiple rows without playing
   them, and **Delete N selected** / **Clean all** beside the filter ask Yes/No before removing
   the selected files or every completed download) plus **Open download folder** in the
-  right-click menu.
+  right-click menu. A draggable separator under the queue resizes the queue and completed
+  panes, and **Retry N failed** retries every failed job at once; downloads resolve through
+  InnerTube (the app's login) when yt-dlp is bot-checked, and transient HTTP 403 / 429
+  data errors retry automatically.
   Rows in other lists show a **QUEUED**, percentage or **LOCAL** download badge. They play from
   the file, so also offline
   (and logged out). Playlist and channel headers have **Download all** (the active Videos,
@@ -282,8 +285,9 @@ stay saved on this device whichever mode you choose.
   list resolves in the background, skips videos already downloaded or queued, keeps
   playlist/channel batch progress in the manager, and reports a summary. Audio-only jobs use
   the same queue and folders but save only the audio stream (m4a when available). Batch downloads for a playlist or channel go into a folder named after it. Queued,
-  active, failed and cancelled jobs are kept for the current session; completed files remain in
-  `downloads.json`. The tab shows once there is a job or completed download (Settings → Downloads
+  active and cancelled jobs are kept for the current session; failed jobs are saved in
+  `failed_downloads.json` and restored on next launch with their error and batch, and completed
+  files remain in `downloads.json`. The tab shows once there is a job or completed download (Settings → Downloads
   hides it). Videos with a downloaded file play from that file even
   when opened from History, a playlist or recommendations. A deleted or moved-outside file drops
   off the list.

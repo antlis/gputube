@@ -1,8 +1,5 @@
 use super::*;
 
-/// Fixed height of one download queue row, shared by the virtualized list and its renderer.
-const JOB_ROW_H: f32 = 80.;
-
 #[derive(Clone, Copy, Default)]
 pub(crate) struct WatchState {
     position: f64,
@@ -424,11 +421,8 @@ impl GpuTube {
         if rows.is_empty() {
             return None;
         }
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .border_b_1()
-            .border_color(themed(BORDER));
+        let failed = self.downloads.jobs.iter().filter(|j| j.state == DownloadState::Failed).count();
+        let mut panel = div().flex().flex_col();
         let batches = self.downloads.batch_summaries();
         if !batches.is_empty() {
             panel = panel.child(
@@ -479,13 +473,27 @@ impl GpuTube {
                 .text_size(px(10.))
                 .text_color(themed(MUTED))
                 .child("DOWNLOAD QUEUE")
-                .child("Session only"),
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .when(failed > 0, |d| {
+                            d.child(
+                                self.chip("downloads-retry-failed", format!("Retry {failed} failed"), false)
+                                    .tooltip(tip("Retry all failed downloads"))
+                                    .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.retry_failed_downloads(cx)),
+                            )
+                        })
+                        .child(if failed > 0 { "Failed jobs kept" } else { "Session only" }),
+                ),
         );
         let scrollbars = self.settings.scrollbars;
         let row_count = rows.len();
+        let queue_h = self.settings.downloads_queue_height.min(row_count as f32 * DOWNLOAD_JOB_ROW_H).max(DOWNLOAD_JOB_ROW_H);
         panel = panel.child(
             div()
-                .h(px((row_count as f32 * JOB_ROW_H).min(240.)))
+                .h(px(queue_h))
                 .w_full()
                 .child(
                     uniform_list(
@@ -507,6 +515,7 @@ impl GpuTube {
                     .scrollbar(scrollbars),
                 ),
         );
+        panel = panel.child(divider("split-downloads", Split::Downloads, cx));
         Some(panel.into_any_element())
     }
 
@@ -563,7 +572,7 @@ impl GpuTube {
             _ => themed(MUTED),
         };
         div()
-            .h(px(JOB_ROW_H))
+            .h(px(DOWNLOAD_JOB_ROW_H))
             .w_full()
             .flex_none()
             .flex()

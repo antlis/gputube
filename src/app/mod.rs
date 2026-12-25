@@ -597,6 +597,14 @@ impl GpuTube {
         let nav_pos = nav.len().checked_sub(1);
         let settings = Settings::load();
         let library = Saved::load();
+        let mut downloads = DownloadQueue::default();
+        let failed: Vec<SavedFailed> = store::load_data("failed_downloads").unwrap_or_default();
+        downloads.restore_failed(
+            failed
+                .into_iter()
+                .filter(|f| !library.iter().any(|s| s.video.id == f.video.id && s.kind == f.kind))
+                .collect(),
+        );
         let downloads_present: HashMap<String, u8> = library.iter().fold(HashMap::new(), |mut map, saved| {
             *map.entry(saved.video.id.clone()).or_insert(0) |= saved.kind.bit();
             map
@@ -950,7 +958,7 @@ impl GpuTube {
             picker: None,
             notice: None,
             notice_seen: None,
-            downloads: DownloadQueue::default(),
+            downloads,
             library,
             downloads_present,
             ticks: 0,

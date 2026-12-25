@@ -785,7 +785,7 @@ impl Render for GpuTube {
                 // the press is down (text_press); a plain move after release must not extend.
                 this.text_drag(e.position, cx);
                 let Some(split) = this.dragging else { return };
-                if this.cinematic && !matches!(split, Split::Continue) {
+                if this.cinematic && !matches!(split, Split::Continue | Split::Downloads) {
                     this.dragging = None;
                     return;
                 }
@@ -812,6 +812,12 @@ impl Render for GpuTube {
                         let row_h = video_row_h(this.settings.compact_rows);
                         let max = (content_h - 250.).max(row_h);
                         this.settings.continue_height = (h + f32::from(e.position.y) - y).clamp(row_h, max);
+                    }
+                    Split::Downloads => {
+                        let (y, h) = this.drag_from;
+                        let row_h = DOWNLOAD_JOB_ROW_H;
+                        let max = (content_h - 250.).max(row_h);
+                        this.settings.downloads_queue_height = (h + f32::from(e.position.y) - y).clamp(row_h, max);
                     }
                 }
                 cx.notify();

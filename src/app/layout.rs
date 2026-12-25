@@ -512,7 +512,7 @@ impl GpuTube {
 
     /// Resize a layout split by `delta` and persist.
     pub(crate) fn resize_split(&mut self, split: Split, delta: f32, cx: &mut Context<Self>) {
-        if self.cinematic && !matches!(split, Split::Continue) {
+        if self.cinematic && !matches!(split, Split::Continue | Split::Downloads) {
             return;
         }
         match split {
@@ -527,7 +527,7 @@ impl GpuTube {
                 self.lower_full = false;
                 self.settings.player = (self.settings.player + delta).clamp(0.02, 0.9);
             }
-            Split::Continue => {}
+            Split::Continue | Split::Downloads => {}
         }
         self.settings.save();
         cx.notify();

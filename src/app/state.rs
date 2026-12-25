@@ -120,13 +120,17 @@ pub(crate) enum Tab {
 }
 
 /// A split being dragged: the column divider, the one between player and recommendations,
-/// or the one under History's Continue watching.
+/// the one under History's Continue watching, or the one under the Downloads queue.
 #[derive(Clone, Copy)]
 pub(crate) enum Split {
     Columns,
     Player,
     Continue,
+    Downloads,
 }
+
+/// Fixed height of one download queue row, shared by the virtualized list and its renderer.
+pub(crate) const DOWNLOAD_JOB_ROW_H: f32 = 80.;
 
 /// Comments fetched per page: the first fetch, and each "Load more".
 pub(crate) const COMMENTS_PAGE: usize = 40;
@@ -425,8 +429,18 @@ impl DownloadKind {
 /// Identifies one saved download: the video and whether it is the video or audio file.
 pub(crate) type DownloadKey = (String, DownloadKind);
 
+/// A failed job written to `failed_downloads.json`, so it survives restarting the app.
+#[derive(Clone, Serialize, serde::Deserialize)]
+pub(crate) struct SavedFailed {
+    pub(crate) video: Video,
+    pub(crate) kind: DownloadKind,
+    pub(crate) error: String,
+    #[serde(default)]
+    pub(crate) batch: Option<DownloadBatch>,
+}
+
 /// The playlist or channel a batch of downloads came from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub(crate) struct DownloadBatch {
     pub(crate) id: u64,
     pub(crate) label: String,
@@ -680,14 +694,53 @@ impl DownloadQueue {
         true
     }
 
-    pub(crate) fn remove(&mut self, attempt: u64) -> bool {
-        let Some(i) = self.jobs.iter().position(|j| j.attempt == attempt) else { return false };
-        if self.jobs[i].is_pending() {
-            return false;
-        }
-        self.jobs.remove(i);
-        true
+    /// Retry every failed job, leaving queued/active jobs untouched.
+    pub(crate) fn retry_failed(&mut self) -> usize {
+        let attempts: Vec<u64> = self.jobs.iter().filter(|j| j.state == DownloadState::Failed).map(|j| j.attempt).collect();
+        attempts.into_iter().filter(|&attempt| self.retry(attempt)).count()
     }
+
+     pub(crate) fn remove(&mut self, attempt: u64) -> bool {
+         let Some(i) = self.jobs.iter().position(|j| j.attempt == attempt) else { return false };
+         if self.jobs[i].is_pending() {
+             return false;
+         }
+         self.jobs.remove(i);
+         true
+     }
+
+     /// Failed jobs only: queued/active work and completed files have their own stores.
+     pub(crate) fn failed_jobs(&self) -> Vec<SavedFailed> {
+         self.jobs
+             .iter()
+             .filter(|j| j.state == DownloadState::Failed)
+             .map(|j| SavedFailed {
+                 video: j.video.clone(),
+                 kind: j.kind,
+                 error: match &j.result {
+                     Some(Err(e)) => e.clone(),
+                     _ => "Download failed".into(),
+                 },
+                 batch: j.batch.clone(),
+             })
+             .collect()
+     }
+
+     /// Bring back failed jobs after a restart; batches keep their grouping and order.
+     pub(crate) fn restore_failed(&mut self, jobs: Vec<SavedFailed>) {
+         let mut batch_ids = HashMap::new();
+         for saved in jobs {
+             let batch = saved.batch.map(|b| {
+                 let id = *batch_ids.entry(b.id).or_insert_with(|| self.fresh_batch());
+                 DownloadBatch { id, ..b }
+             });
+             let attempt = self.fresh_attempt();
+             let mut job = Download::new(saved.video, saved.kind, batch, attempt);
+             job.state = DownloadState::Failed;
+             job.result = Some(Err(saved.error));
+             self.jobs.push(job);
+         }
+     }
 
     pub(crate) fn finish(&mut self, id: &str, attempt: u64, result: Result<String, String>) -> DownloadFinish {
         let Some(job) = self.jobs.iter_mut().find(|j| j.video.id == id && j.attempt == attempt) else {
@@ -997,5 +1050,42 @@ mod tests {
         let summaries = same_title.batch_summaries();
         assert_eq!(summaries.len(), 2, "same-titled batches stay separate");
         assert!(summaries.iter().all(|s| s.total == 1 && s.queued == 1));
+    }
+
+     #[test]
+     fn failed_downloads_survive_restore_and_retry() {
+         let mut queue = DownloadQueue::default();
+         let batch = Some(DownloadBatch { id: 7, label: "Playlist".into(), kind: DownloadKind::Video, index: 2, total: 3 });
+         assert!(queue.enqueue(download_video("a"), DownloadKind::Video, batch, false));
+         let (_, _, attempt, _) = queue.mark_downloading(0).unwrap();
+         assert!(matches!(queue.finish("a", attempt, Err("HTTP 403".into())), DownloadFinish::Failed));
+         let saved = queue.failed_jobs();
+         assert_eq!(saved.len(), 1);
+         let mut restored = DownloadQueue::default();
+         restored.restore_failed(saved);
+         assert_eq!(restored.jobs.len(), 1);
+         let job = &restored.jobs[0];
+         assert_eq!(job.state, DownloadState::Failed);
+         assert_eq!(job.status(), "Download failed: HTTP 403");
+         assert_eq!(job.batch.as_ref().unwrap().label, "Playlist");
+         assert_eq!(restored.batch_summaries()[0].failed, 1);
+         assert_eq!(restored.retry_failed(), 1);
+         assert_eq!(restored.jobs[0].state, DownloadState::Queued);
+         assert!(restored.failed_jobs().is_empty());
+     }
+
+     #[test]
+     fn retry_failed_requeues_only_failed_jobs() {
+        let mut queue = DownloadQueue::default();
+        for id in ["a", "b", "c"] {
+            assert!(queue.enqueue(download_video(id), DownloadKind::Video, None, false));
+        }
+        let (_, _, attempt_a, _) = queue.mark_downloading(0).unwrap();
+        let (_, _, attempt_b, _) = queue.mark_downloading(1).unwrap();
+        assert!(matches!(queue.finish("a", attempt_a, Err("HTTP 403".into())), DownloadFinish::Failed));
+        assert!(matches!(queue.finish("b", attempt_b, Err("HTTP 403".into())), DownloadFinish::Failed));
+        assert_eq!(queue.retry_failed(), 2);
+        assert!(queue.jobs.iter().all(|j| j.state == DownloadState::Queued));
+        assert_eq!(queue.retry_failed(), 0);
     }
 }
