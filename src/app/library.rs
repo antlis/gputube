@@ -30,7 +30,7 @@ impl GpuTube {
 
     /// Queue `video` with yt-dlp in the background, using the player's quality settings.
     pub(crate) fn download(&mut self, video: Video, cx: &mut Context<Self>) {
-        let downloaded = self.library.iter().any(|s| s.video.id == video.id);
+        let downloaded = self.is_downloaded(&video.id);
         if self.downloads.enqueue(video.clone(), None, downloaded) {
             self.notice = Some(format!("Queued download: {}", video.title));
             self.pump_downloads(cx);
@@ -62,14 +62,34 @@ impl GpuTube {
             ),
             _ => group.url.clone(),
         };
+        self.fetch_download_batch(label, url, tab == Tab::Subscriptions, cx);
+    }
+
+    /// Right-click Download playlist: queue every video in the playlist.
+    pub(crate) fn download_playlist(&mut self, group: Group, cx: &mut Context<Self>) {
+        self.close_playlist_menu();
+        let label = group.title.clone();
+        if self.local_data() {
+            if let Some(p) = self.local_playlists.get(&group.id) {
+                let videos = p.videos.clone();
+                self.enqueue_download_batch(videos, label, cx);
+                return;
+            }
+        }
+        self.fetch_download_batch(label, group.url.clone(), false, cx);
+    }
+
+    /// Resolve a playlist or channel list in the background, then queue it for download.
+    fn fetch_download_batch(&mut self, label: String, url: String, channel: bool, cx: &mut Context<Self>) {
         let cfg = self.cfg.clone();
         self.notice = Some(format!("Loading {label} for download…"));
         cx.notify();
         let task = blocking::unblock(move || {
             let mut out = Vec::new();
-            let res = match tab {
-                Tab::Subscriptions => yt::group_videos_all(&cfg, &url, &mut |v| out.push(v)),
-                _ => yt::playlist_videos(&cfg, &url, &mut |v| out.push(v)),
+            let res = if channel {
+                yt::group_videos_all(&cfg, &url, &mut |v| out.push(v))
+            } else {
+                yt::playlist_videos(&cfg, &url, &mut |v| out.push(v))
             };
             res.map(|()| out)
         });
@@ -97,7 +117,7 @@ impl GpuTube {
         let mut eligible = Vec::new();
         let mut skipped = 0usize;
         for video in videos {
-            let downloaded = self.library.iter().any(|s| s.video.id == video.id);
+            let downloaded = self.is_downloaded(&video.id);
             if downloaded || self.downloads.is_busy_or_done(&video.id) {
                 skipped += 1;
             } else {
@@ -233,21 +253,59 @@ impl GpuTube {
         if self.library.len() != before {
             let ids: HashSet<String> = self.library.iter().map(|s| s.video.id.clone()).collect();
             self.downloads.jobs.retain(|j| j.state != DownloadState::Completed || ids.contains(&j.video.id));
+            self.downloads_selected.retain(|id| ids.contains(id));
             let _ = store::save_data("downloads", &self.library);
         }
     }
 
-    /// Ask before removing a downloaded file from disk.
+    /// Downloaded ids currently selected in the Downloads tab, in library order.
+    pub(crate) fn selected_download_ids(&self) -> Vec<String> {
+        self.library
+            .iter()
+            .filter(|s| self.downloads_selected.contains(&s.video.id))
+            .map(|s| s.video.id.clone())
+            .collect()
+    }
+
+    /// Ask before removing one downloaded file from disk.
     pub(crate) fn request_delete_download(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.library.iter().any(|s| s.video.id == id) {
-            self.confirm_delete_download = Some(id.to_string());
+            self.confirm_delete_download = Some(vec![id.to_string()]);
             cx.notify();
         }
     }
 
-    pub(crate) fn approve_delete_download(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.confirm_delete_download = None;
-        self.delete_download(id, cx);
+    /// Ask before removing the Ctrl/Cmd-clicked downloads from disk.
+    pub(crate) fn request_delete_selected_downloads(&mut self, cx: &mut Context<Self>) {
+        let ids = self.selected_download_ids();
+        if !ids.is_empty() {
+            self.confirm_delete_download = Some(ids);
+            cx.notify();
+        }
+    }
+
+    /// Ask before removing every completed download from disk.
+    pub(crate) fn request_clean_all_downloads(&mut self, cx: &mut Context<Self>) {
+        if !self.library.is_empty() {
+            self.confirm_delete_download = Some(self.library.iter().map(|s| s.video.id.clone()).collect());
+            cx.notify();
+        }
+    }
+
+    /// Toggle a completed download in the Downloads tab selection (Ctrl/Cmd-click).
+    pub(crate) fn toggle_download_selection(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.library.iter().any(|s| s.video.id == id) {
+            return;
+        }
+        if !self.downloads_selected.remove(id) {
+            self.downloads_selected.insert(id.to_string());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn approve_delete_download(&mut self, cx: &mut Context<Self>) {
+        let ids = self.confirm_delete_download.take().unwrap_or_default();
+        self.delete_downloads(&ids, cx);
     }
 
     pub(crate) fn cancel_delete_download(&mut self, cx: &mut Context<Self>) {
@@ -256,24 +314,53 @@ impl GpuTube {
         }
     }
 
-    /// Delete a downloaded file and forget it; a file already gone is only forgotten.
-    pub(crate) fn delete_download(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.confirm_delete_download = None;
-        let Some(i) = self.library.iter().position(|s| s.video.id == id) else { return };
-        let path = self.library[i].path.clone();
-        match std::fs::remove_file(&path) {
-            Ok(()) => self.notice = Some(format!("Deleted {path}")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.notice = Some("Removed from Downloads".into()),
-            Err(e) => {
-                self.notice = Some(format!("Couldn't delete {path}: {e}"));
-                cx.notify();
-                return;
-            }
+    /// Delete downloaded files and forget them; files already gone are only forgotten.
+    fn delete_downloads(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
         }
-        self.library.remove(i);
-        self.downloads.jobs.retain(|j| j.video.id != id);
-        let _ = store::save_data("downloads", &self.library);
-        self.after_download_removed(cx);
+        let mut deleted = Vec::new();
+        let mut removed = HashSet::new();
+        let mut errors = Vec::new();
+        let mut missing = 0usize;
+        for id in ids {
+            let Some(i) = self.library.iter().position(|s| s.video.id == *id) else { continue };
+            let path = self.library[i].path.clone();
+            match std::fs::remove_file(&path) {
+                Ok(()) => deleted.push(path),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing += 1,
+                Err(e) => {
+                    errors.push((path, e));
+                    continue;
+                }
+            }
+            self.library.remove(i);
+            self.downloads.jobs.retain(|j| j.video.id != *id);
+            removed.insert(id.clone());
+        }
+        self.downloads_selected.retain(|id| !removed.contains(id));
+        if !removed.is_empty() {
+            let _ = store::save_data("downloads", &self.library);
+        }
+        let gone = deleted.len() + missing;
+        self.notice = Some(if let Some((path, e)) = errors.first() {
+            if ids.len() == 1 {
+                format!("Couldn't delete {path}: {e}")
+            } else {
+                format!("Deleted {gone} of {}; couldn't delete {path}: {e}", ids.len())
+            }
+        } else if gone == 1 && deleted.len() == 1 {
+            format!("Deleted {}", deleted[0])
+        } else if gone == 1 {
+            "Removed from Downloads".into()
+        } else {
+            format!("Deleted {gone} downloads")
+        });
+        if !removed.is_empty() {
+            self.after_download_removed(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     /// Open the folder holding a completed download.

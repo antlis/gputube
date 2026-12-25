@@ -11,8 +11,9 @@ impl GpuTube {
         let column_right = if self.left_collapsed || self.right_collapsed { content_x + content_w } else { content_x + self.column_fraction() * content_w };
         let left = f32::from(pos.x).min(column_right - MENU_W - 8.).max(content_x + 8.);
         let content_bottom = content_y + content_h;
-        let top = f32::from(pos.y).min(content_bottom - 48. - 28. - 36. * (targets.len() + 9) as f32).max(content_y + 8.);
+        let top = f32::from(pos.y).min(content_bottom - 48. - 28. - 36. * (targets.len() + 10) as f32).max(content_y + 8.);
         let play_group = group.clone();
+        let download_group = group.clone();
         let (rename, describe, delete) = (group.clone(), group.clone(), group.clone());
         let local = self.local_data();
         // Watch later and Liked videos can't be renamed, deleted or changed in this way.
@@ -97,6 +98,13 @@ impl GpuTube {
                                 .child("Play")
                                 .on_click(cx.listener(move |this, _, _, cx| this.play_playlist(play_group.clone(), cx))),
                         )
+                        .when(self.settings.download_button, |d| {
+                            d.child(
+                                row("playlist-menu-download")
+                                    .child("Download playlist")
+                                    .on_click(cx.listener(move |this, _, _, cx| this.download_playlist(download_group.clone(), cx))),
+                            )
+                        })
                         .children(rows)
                         .when(editable, |d| {
                             d.child(div().my_1().h(px(1.)).bg(themed(BORDER)))
@@ -146,7 +154,7 @@ impl GpuTube {
                 .items_center()
                 .gap_2()
                 .px_3()
-                .py_2()
+                .h(px(36.))
                 .text_sm()
                 .cursor_pointer()
                 .text_color(themed(TEXT))
@@ -401,7 +409,7 @@ impl GpuTube {
                         .items_center()
                         .gap_2()
                         .px_3()
-                        .py_2()
+                        .h(px(36.))
                         .text_sm()
                         .cursor_pointer()
                         .text_color(themed(TEXT))
@@ -584,8 +592,10 @@ impl GpuTube {
             if !self.player_menu {
                 body = body.child(
                     div()
+                        .flex()
+                        .items_center()
+                        .h(px(32.))
                         .px_3()
-                        .py_2()
                         .border_b_1()
                         .border_color(themed(BORDER))
                         .text_xs()

@@ -349,12 +349,37 @@ impl GpuTube {
         } else {
             self.video_list("downloads", &videos, Some(0), cx)
         };
+        let selected = self.selected_download_ids().len();
+        let has_downloads = !self.library.is_empty();
+        let bar = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(themed(BORDER))
+            .child(self.filter_field("Filter downloads", window, cx).flex_1())
+            .when(selected > 0, |d| {
+                d.child(
+                    self.chip("downloads-delete-selected", format!("Delete {selected} selected"), false)
+                        .tooltip(tip("Delete selected downloaded files"))
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.request_delete_selected_downloads(cx)),
+                )
+            })
+            .when(has_downloads, |d| {
+                d.child(
+                    self.chip("downloads-clean-all", "Clean all", false)
+                        .tooltip(tip("Delete all downloaded files"))
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.request_clean_all_downloads(cx)),
+                )
+            });
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(self.filter_bar("Filter downloads", window, cx))
+            .child(bar)
             .children(queue)
             .child(div().flex().flex_col().flex_1().min_h_0().child(body))
             .into_any_element()
@@ -598,6 +623,7 @@ impl GpuTube {
         watched: bool,
         in_up_next: bool,
         selected: bool,
+        in_downloads: bool,
         playlist: Option<Group>,
         in_history: bool,
         in_continue: bool,
@@ -891,7 +917,12 @@ impl GpuTube {
             )
             .on_click_hinted(&self.hint_reg(), cx, move |this, ev, window, cx| {
                 let mods = ev.modifiers();
-                if mods.control || mods.platform {
+                if in_downloads && (mods.control || mods.platform) {
+                    this.toggle_download_selection(&video.id, cx);
+                } else if in_downloads && !this.downloads_selected.is_empty() {
+                    this.downloads_selected.clear();
+                    this.play(video.clone(), Some(queue.clone()), cx);
+                } else if mods.control || mods.platform {
                     this.open_video_in_new_tab(video.clone(), Some(queue.clone()), window, cx);
                 } else {
                     this.play(video.clone(), Some(queue.clone()), cx);
@@ -959,7 +990,7 @@ impl GpuTube {
                 HistoryRow::Video(i) => {
                     let selected = left.is_some_and(|o| this.vim_selected(o + i));
                     let watch = history_by_id.get(&videos[*i].id).copied().unwrap_or_default();
-                    this.video_row(("history", ix), videos[*i].clone(), queue.clone(), false, false, selected, None, true, false, watch, cx).into_any_element()
+                    this.video_row(("history", ix), videos[*i].clone(), queue.clone(), false, false, selected, false, None, true, false, watch, cx).into_any_element()
                 }
             }
         })).flex_1();
@@ -1017,6 +1048,7 @@ impl GpuTube {
         let in_up_next = list_id == "up-next";
         let in_history = list_id == "history";
         let in_recs = list_id == "recs";
+        let in_downloads = list_id == "downloads";
         let row_count = videos.len();
         let playlist = if list_id == "group" && self.tab == Tab::Playlists {
             self.playlists.open.clone()
@@ -1039,9 +1071,10 @@ impl GpuTube {
                 range
                     .map(|i| {
                         let seen = seen[i];
-                        let selected = left.is_some_and(|o| this.vim_selected(o + i));
+                        let selected = left.is_some_and(|o| this.vim_selected(o + i))
+                            || (in_downloads && this.downloads_selected.contains(&videos[i].id));
                         let watch = watch_by_id.get(&videos[i].id).copied().unwrap_or_default();
-                        this.video_row(i, videos[i].clone(), videos.clone(), seen, in_up_next, selected, playlist.clone(), in_history, false, watch, cx)
+                        this.video_row(i, videos[i].clone(), videos.clone(), seen, in_up_next, selected, in_downloads, playlist.clone(), in_history, false, watch, cx)
                     })
                     .collect()
             }),
@@ -1342,7 +1375,7 @@ impl GpuTube {
                                 .map(|i| {
                                     let selected = this.vim_selected(i);
                                     let watch = history_by_id.get(&queue[i].id).copied().unwrap_or_default();
-                                    this.video_row(("continue", i), queue[i].clone(), queue.clone(), false, false, selected, None, true, true, watch, cx)
+                                    this.video_row(("continue", i), queue[i].clone(), queue.clone(), false, false, selected, false, None, true, true, watch, cx)
                                 })
                                 .collect()
                         }),

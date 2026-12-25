@@ -806,6 +806,8 @@ impl GpuTube {
         }
         if tab == Tab::Downloads {
             self.prune_library();
+        } else {
+            self.downloads_selected.clear();
         }
         let idle = match tab {
             Tab::Search | Tab::Settings | Tab::Downloads => false,

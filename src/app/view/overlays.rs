@@ -2,9 +2,15 @@ use super::*;
 
 impl GpuTube {
     pub(crate) fn render_delete_download_prompt(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let id = self.confirm_delete_download.clone()?;
-        let title = self.library.iter().find(|s| s.video.id == id).map(|s| s.video.title.clone()).unwrap_or_default();
-        let yes_id = id.clone();
+        let ids = self.confirm_delete_download.clone()?;
+        let single = ids.len() == 1;
+        let first_title = ids.first()
+            .and_then(|id| self.library.iter().find(|s| s.video.id == *id))
+            .map(|s| s.video.title.clone())
+            .unwrap_or_default();
+        let heading = if single { "Delete downloaded file?".to_string() } else { format!("Delete {} downloaded files?", ids.len()) };
+        let subject = if single { first_title } else { format!("{first_title} and {} more", ids.len().saturating_sub(1)) };
+        let note = if single { "This removes the file from disk.".to_string() } else { format!("This removes {} files from disk.", ids.len()) };
         Some(
             div()
                 .absolute()
@@ -30,9 +36,9 @@ impl GpuTube {
                                 .border_1()
                                 .border_color(themed(BORDER))
                                 .shadow_lg()
-                                .child(div().text_color(themed(TEXT)).child("Delete downloaded file?"))
-                                .child(div().text_sm().text_color(themed(MUTED)).line_clamp(2).child(title))
-                                .child(div().text_xs().text_color(themed(MUTED)).child("This removes the file from disk."))
+                                .child(div().text_color(themed(TEXT)).child(heading))
+                                .child(div().text_sm().text_color(themed(MUTED)).line_clamp(2).child(subject))
+                                .child(div().text_xs().text_color(themed(MUTED)).child(note))
                                 .child(
                                     div()
                                         .flex()
@@ -40,8 +46,8 @@ impl GpuTube {
                                         .gap_2()
                                         .child(
                                             self.chip("delete-download-yes", "Yes, delete", true)
-                                                .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
-                                                    this.approve_delete_download(&yes_id, cx);
+                                                .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                                                    this.approve_delete_download(cx);
                                                 }),
                                         )
                                         .child(

@@ -1937,11 +1937,25 @@ def run_downloads_case(theme, root, out_dir):
                                           lambda c: near(c, palette["ACCENT_TEXT"], 12),
                                           8, 90, lw - 2, 380) >= 60
 
+                def modal_visible():
+                    data = session.capture()
+                    r, g, b = session.png(data, session.w - 20, 100)
+                    return r + g + b <= sum(palette["PANEL"]) * 0.65
+
+                def confirm_delete():
+                    wait(modal_visible, timeout=4)
+                    for y in (425, 435, 415, 445):
+                        session.click_client(410, y)
+                        time.sleep(0.15)
+                        if not modal_visible():
+                            return
+
                 time.sleep(0.8)
-                session.click_client(150, 153)  # Download Playlist
-                time.sleep(0.6)
                 lw = int(session.w * 0.45)
-                session.click_client(lw - 92, 64)  # Download all
+                session.right_click(150, 153)  # Download Playlist in the playlist context menu
+                time.sleep(0.4)
+                screenshots.append(session.save(f"{label}-playlist-menu.png"))
+                session.click_client(210, 227)  # Download playlist
                 wait(toast_visible, timeout=4)
                 session.key("3")  # Downloads tab appears after the queue starts
                 wait(lambda: progress_visible(lw), timeout=4)
@@ -1970,7 +1984,7 @@ def run_downloads_case(theme, root, out_dir):
                 time.sleep(0.4)
                 session.click_client(150, 153)
                 time.sleep(0.5)
-                session.click_client(lw - 92, 64)
+                session.click_client(lw - 92, 64)  # Download all
                 wait(toast_visible, timeout=4)
                 time.sleep(0.4)
                 assert len(downloaded_files()) == 3 and len(library_entries()) == 3, \
@@ -1982,19 +1996,36 @@ def run_downloads_case(theme, root, out_dir):
                 time.sleep(0.5)
                 session.right_click(150, 110)
                 time.sleep(0.4)
-                session.click_client(250, 242)
-                time.sleep(0.4)
+                session.click_client(250, 222)
+                wait(modal_visible, timeout=4)
                 assert len(downloaded_files()) == 3, f"{label}: delete row removed file before confirmation"
                 session.key("Escape")
-                time.sleep(0.3)
+                wait(lambda: not modal_visible(), timeout=4)
                 assert len(downloaded_files()) == 3, f"{label}: Esc still deleted the file"
                 session.right_click(150, 110)
                 time.sleep(0.4)
-                session.click_client(250, 242)
-                time.sleep(0.4)
-                session.click_client(410, 425)
+                session.click_client(250, 222)
+                confirm_delete()
                 wait(lambda: len(downloaded_files()) == 2 and len(library_entries()) == 2, timeout=4)
                 screenshots.append(session.save(f"{label}-deleted.png"))
+
+                # Ctrl+click selects a download without playing it; delete selected asks first.
+                session.ctrl_click_client(150, 110)
+                time.sleep(0.4)
+                screenshots.append(session.save(f"{label}-selected.png"))
+                session.click_client(lw - 161, 76)  # Delete 1 selected
+                wait(modal_visible, timeout=4)
+                assert len(downloaded_files()) == 2, f"{label}: selection delete removed a file before confirmation"
+                confirm_delete()
+                wait(lambda: len(downloaded_files()) == 1 and len(library_entries()) == 1, timeout=4)
+
+                # Clean all deletes the remaining download after confirmation and hides itself when empty.
+                session.click_client(lw - 51, 76)  # Clean all
+                wait(modal_visible, timeout=4)
+                assert len(downloaded_files()) == 1, f"{label}: Clean all removed a file before confirmation"
+                confirm_delete()
+                wait(lambda: len(downloaded_files()) == 0 and len(library_entries()) == 0, timeout=4)
+                screenshots.append(session.save(f"{label}-cleaned.png"))
 
                 # Completed videos carry the LOCAL badge in other lists too.
                 session.key("2")  # History

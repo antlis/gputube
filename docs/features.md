@@ -270,13 +270,16 @@ stay saved on this device whichever mode you choose.
   tab opens as the manager: active/queued jobs and failed/cancelled jobs appear at the top with
   a progress bar, percentage, size/speed/ETA when yt-dlp reports them, and Cancel / Retry /
   Remove actions; completed files stay below, newest first, with a filter and Play/Delete (Delete
-  asks Yes/No before removing the file) plus **Open download folder** in the right-click menu.
+  asks Yes/No before removing the file; Ctrl/Cmd-click selects multiple rows without playing
+  them, and **Delete N selected** / **Clean all** beside the filter ask Yes/No before removing
+  the selected files or every completed download) plus **Open download folder** in the
+  right-click menu.
   Rows in other lists show a **QUEUED**, percentage or **LOCAL** download badge. They play from
   the file, so also offline
   (and logged out). Playlist and channel headers have **Download all** (the active Videos,
-  Shorts or Live tab); the full list resolves in the background, skips videos already
-  downloaded or queued, keeps playlist/channel batch progress in the manager, and reports a
-  summary. Batch downloads for a playlist or channel go into a folder named after it. Queued,
+  Shorts or Live tab), and a playlist's right-click menu has **Download playlist**; the full
+  list resolves in the background, skips videos already downloaded or queued, keeps
+  playlist/channel batch progress in the manager, and reports a summary. Batch downloads for a playlist or channel go into a folder named after it. Queued,
   active, failed and cancelled jobs are kept for the current session; completed files remain in
   `downloads.json`. The tab shows once there is a job or completed download (Settings → Downloads
   hides it). Videos with a downloaded file play from that file even
