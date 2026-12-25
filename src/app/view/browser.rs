@@ -1,5 +1,8 @@
 use super::*;
 
+/// Fixed height of one download queue row, shared by the virtualized list and its renderer.
+const JOB_ROW_H: f32 = 80.;
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct WatchState {
     position: f64,
@@ -402,16 +405,20 @@ impl GpuTube {
 
     /// Active, queued and failed/cancelled jobs, plus per-playlist/channel batch progress.
     fn render_download_jobs(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let jobs: Vec<Download> = self.downloads.jobs.iter().filter(|j| j.state != DownloadState::Completed).cloned().collect();
+        let jobs: Arc<[Download]> = self
+            .downloads
+            .jobs
+            .iter()
+            .filter(|j| j.state != DownloadState::Completed)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into();
         if jobs.is_empty() {
             return None;
         }
         let mut panel = div()
-            .id("download-queue")
             .flex()
             .flex_col()
-            .max_h(px(300.))
-            .overflow_y_scroll()
             .border_b_1()
             .border_color(themed(BORDER));
         let batches = self.downloads.batch_summaries();
@@ -445,7 +452,11 @@ impl GpuTube {
                             .gap_2()
                             .text_xs()
                             .child(svg().path(icons::path("download")).size(px(12.)).text_color(themed(MUTED)))
-                            .child(div().text_color(themed(TEXT)).truncate().child(batch.label))
+                            .child(div().text_color(themed(TEXT)).truncate().child(if batch.kind == DownloadKind::Audio {
+                                format!("{} · Audio only", batch.label)
+                            } else {
+                                batch.label
+                            }))
                             .child(div().flex_none().text_color(themed(MUTED)).child(status))
                     })),
             );
@@ -462,113 +473,137 @@ impl GpuTube {
                 .child("DOWNLOAD QUEUE")
                 .child("Session only"),
         );
-        for (i, job) in jobs.iter().enumerate() {
-            let thumb = self.video_thumb(&job.video, 64., 36., px(4.), cx);
-            let id = job.video.id.clone();
-            let mut actions = div().flex().flex_none().items_center().gap_1();
-            match job.state {
-                DownloadState::Queued | DownloadState::Downloading => {
-                    let cancel_id = id.clone();
-                    actions = actions.child(
-                        self.download_job_button(("download-cancel", i), "close", "Cancel download")
+        let scrollbars = self.settings.scrollbars;
+        let rows = jobs.clone();
+        panel = panel.child(
+            div()
+                .h(px((jobs.len() as f32 * JOB_ROW_H).min(240.)))
+                .w_full()
+                .child(
+                    uniform_list(
+                        "download-jobs",
+                        jobs.len(),
+                        cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                            range.map(|i| this.download_job_row(&rows[i], i, cx)).collect()
+                        }),
+                    )
+                    .size_full()
+                    .scrollbar(scrollbars),
+                ),
+        );
+        Some(panel.into_any_element())
+    }
+
+    fn download_job_row(&mut self, job: &Download, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        let thumb = self.video_thumb(&job.video, 64., 36., px(4.), cx);
+        let id = job.video.id.clone();
+        let mut actions = div().flex().flex_none().items_center().gap_1();
+        match job.state {
+            DownloadState::Queued | DownloadState::Downloading => {
+                let cancel_id = id.clone();
+                actions = actions.child(
+                    self.download_job_button(("download-cancel", i), "close", "Cancel download")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.cancel_download(&cancel_id, cx);
+                        })),
+                );
+            }
+            DownloadState::Failed | DownloadState::Cancelled => {
+                let retry_id = id.clone();
+                let remove_id = id.clone();
+                actions = actions
+                    .child(
+                        self.download_job_button(("download-retry", i), "refresh", "Retry download")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.cancel_download(&cancel_id, cx);
+                                this.retry_download(&retry_id, cx);
+                            })),
+                    )
+                    .child(
+                        self.download_job_button(("download-remove", i), "trash", "Remove from queue")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.remove_download_job(&remove_id, cx);
                             })),
                     );
-                }
-                DownloadState::Failed | DownloadState::Cancelled => {
-                    let retry_id = id.clone();
-                    let remove_id = id.clone();
-                    actions = actions
-                        .child(
-                            self.download_job_button(("download-retry", i), "refresh", "Retry download")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.retry_download(&retry_id, cx);
-                                })),
-                        )
-                        .child(
-                            self.download_job_button(("download-remove", i), "trash", "Remove from queue")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.remove_download_job(&remove_id, cx);
-                                })),
-                        );
-                }
-                DownloadState::Completed => {}
             }
-            let status = job.status();
-            let batch = job.batch.as_ref().map(|b| format!("{} · {}/{}", b.label, b.index, b.total));
-            let mut meta = Vec::new();
-            if let Some(batch) = batch {
-                meta.push(batch);
-            }
-            if let Some(detail) = &job.detail {
-                meta.push(detail.clone());
-            }
-            let meta = meta.join(" · ");
-            let progress = (job.progress / 100.).clamp(0., 1.);
-            let bar_color = match job.state {
-                DownloadState::Failed => themed(ERROR),
-                DownloadState::Downloading | DownloadState::Completed => themed(ACCENT_TEXT),
-                _ => themed(MUTED),
-            };
-            panel = panel.child(
+            DownloadState::Completed => {}
+        }
+        let status = job.status();
+        let batch = job.batch.as_ref().map(|b| format!("{} · {}/{}", b.label, b.index, b.total));
+        let mut meta = Vec::new();
+        if let Some(batch) = batch {
+            meta.push(batch);
+        }
+        if job.kind == DownloadKind::Audio {
+            meta.push("Audio only".into());
+        }
+        if let Some(detail) = &job.detail {
+            meta.push(detail.clone());
+        }
+        let meta = meta.join(" · ");
+        let progress = (job.progress / 100.).clamp(0., 1.);
+        let bar_color = match job.state {
+            DownloadState::Failed => themed(ERROR),
+            DownloadState::Downloading | DownloadState::Completed => themed(ACCENT_TEXT),
+            _ => themed(MUTED),
+        };
+        div()
+            .h(px(JOB_ROW_H))
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap_1()
+            .px_3()
+            .border_b_1()
+            .border_color(themed(BORDER))
+            .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_1()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(themed(BORDER))
+                    .items_center()
+                    .gap_2()
+                    .child(thumb)
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(thumb)
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.))
+                            .child(div().text_sm().text_color(themed(TEXT)).truncate().child(job.video.title.clone()))
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(px(2.))
-                                    .child(div().text_sm().text_color(themed(TEXT)).truncate().child(job.video.title.clone()))
-                                    .child(
-                                        div()
-                                            .id(("download-status", i))
-                                            .text_xs()
-                                            .text_color(if matches!(job.state, DownloadState::Failed) { themed(ERROR) } else { themed(MUTED) })
-                                            .truncate()
-                                            .tooltip(tip(status.clone()))
-                                            .child(status),
-                                    )
-                                    .when_some((!meta.is_empty()).then_some(meta), |d, meta| {
-                                        d.child(div().text_size(px(10.)).text_color(themed(MUTED)).truncate().child(meta))
-                                    }),
+                                    .id(("download-status", i))
+                                    .text_xs()
+                                    .text_color(if matches!(job.state, DownloadState::Failed) { themed(ERROR) } else { themed(MUTED) })
+                                    .truncate()
+                                    .tooltip(tip(status.clone()))
+                                    .child(status),
                             )
-                            .child(actions),
+                            .when_some((!meta.is_empty()).then_some(meta), |d, meta| {
+                                d.child(div().text_size(px(10.)).text_color(themed(MUTED)).truncate().child(meta))
+                            }),
                     )
+                    .child(actions),
+            )
+            .child(
+                div()
+                    .h(px(4.))
+                    .w_full()
+                    .rounded_full()
+                    .bg(themed(BORDER))
                     .child(
                         div()
-                            .h(px(4.))
-                            .w_full()
+                            .h_full()
                             .rounded_full()
-                            .bg(themed(BORDER))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .rounded_full()
-                                    .bg(bar_color)
-                                    .w(relative(if job.state == DownloadState::Queued { 0. } else { progress })),
-                            ),
+                            .bg(bar_color)
+                            .w(relative(if job.state == DownloadState::Queued { 0. } else { progress })),
                     ),
-            );
-        }
-        Some(panel.into_any_element())
+            )
+            .into_any_element()
     }
 
     /// The Watch later tab: fetched the first time it is shown.
@@ -1501,7 +1536,13 @@ impl GpuTube {
             let download_button = can_download_all.then(|| {
                 self.icon_chip("download-all", "download", false, "Download all videos in this list").on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.download_all(tab, cx);
+                    this.download_all(tab, DownloadKind::Video, cx);
+                })
+            });
+            let download_audio_button = can_download_all.then(|| {
+                self.icon_chip("download-all-audio", "music", false, "Download audio only for this list").on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.download_all(tab, DownloadKind::Audio, cx);
                 })
             });
             let queue_button = (tab == Tab::Playlists).then(|| {
@@ -1574,6 +1615,7 @@ impl GpuTube {
                         .children(flag_chips)
                         .children(groups_button)
                         .children(sub_button)
+                        .children(download_audio_button)
                         .children(download_button)
                         .children(queue_button)
                         .children(play_button)

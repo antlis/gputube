@@ -410,6 +410,8 @@ pub(crate) struct GpuTube {
     pub(crate) confirm_delete_download: Option<Vec<String>>,
     /// Downloaded videos Ctrl/Cmd-clicked in the Downloads tab for bulk deletion.
     pub(crate) downloads_selected: HashSet<String>,
+    /// A background file-deletion batch is running.
+    downloads_deleting: bool,
     /// What the playlist field is for, the text typed in it; and the field's focus.
     pub(crate) playlist_edit: Option<(playlist_edit::PlaylistEdit, String)>,
     pub(crate) playlist_edit_focus: FocusHandle,
@@ -785,6 +787,7 @@ impl GpuTube {
             confirm_delete_playlist: None,
             confirm_delete_download: None,
             downloads_selected: HashSet::new(),
+            downloads_deleting: false,
             playlist_edit: None,
             playlist_edit_focus: cx.focus_handle(),
             confirm_clear_watched: false,

@@ -277,9 +277,11 @@ stay saved on this device whichever mode you choose.
   Rows in other lists show a **QUEUED**, percentage or **LOCAL** download badge. They play from
   the file, so also offline
   (and logged out). Playlist and channel headers have **Download all** (the active Videos,
-  Shorts or Live tab), and a playlist's right-click menu has **Download playlist**; the full
+  Shorts or Live tab) and a music button for audio-only downloads; video right-click menus,
+  the playlist right-click menu and Ctrl+K offer **Download audio only** as well; the full
   list resolves in the background, skips videos already downloaded or queued, keeps
-  playlist/channel batch progress in the manager, and reports a summary. Batch downloads for a playlist or channel go into a folder named after it. Queued,
+  playlist/channel batch progress in the manager, and reports a summary. Audio-only jobs use
+  the same queue and folders but save only the audio stream (m4a when available). Batch downloads for a playlist or channel go into a folder named after it. Queued,
   active, failed and cancelled jobs are kept for the current session; completed files remain in
   `downloads.json`. The tab shows once there is a job or completed download (Settings → Downloads
   hides it). Videos with a downloaded file play from that file even

@@ -317,10 +317,12 @@ class Session:
             fake.write_text("""#!/bin/sh
 dir="."
 url=""
+audio=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -P) dir="$2"; shift 2 ;;
-    -o|-f|--print|--progress-template) shift 2 ;;
+    -f) case "$2" in bestaudio*) audio=1 ;; esac; shift 2 ;;
+    -o|--print|--progress-template) shift 2 ;;
     -*) shift ;;
     *) url="$1"; shift ;;
   esac
@@ -333,7 +335,8 @@ sleep 1.5
 echo 'PROGRESS  65.0% |2726297|4194304|NA|1.0MiB/s|00:02'
 sleep 1.5
 echo 'PROGRESS 100.0% |4194304|4194304|NA|1.0MiB/s|00:00'
-out="$dir/fixture-$id.mp4"
+if [ "$audio" = 1 ]; then ext=m4a; else ext=mp4; fi
+out="$dir/fixture-$id.$ext"
 printf 'fixture' > "$out"
 echo "FILE $out"
 """)
@@ -877,9 +880,10 @@ def exercise_theme(session, theme, palette, screenshots, compact):
     bounds = wait(lambda: find_menu_bounds(session.capture()), timeout=8)
     menu_top, menu_left = bounds
     shot("history-menu")
-    # Row-menu height: title, browser, download, both copy actions, separate-window, open-in-new-tab
-    # and Up next rows precede Remove from history (36 px rows after the 32 px title and menu padding).
-    session.click_client(menu_left + 120, menu_top + 326)
+    # Row-menu height: title, browser, download, download-audio, both copy actions, separate-window,
+    # open-in-new-tab and Up next rows precede Remove from history (36 px rows after the 32 px title
+    # and menu padding).
+    session.click_client(menu_left + 120, menu_top + 362)
     wait(lambda: row_has(session.capture(), palette["SELECTED"], 1), timeout=8)
     shot("history-removed")
     session.key("ctrl+z")
@@ -1918,6 +1922,9 @@ def run_downloads_case(theme, root, out_dir):
                 def downloaded_files():
                     return sorted((root / "HOME/Downloads").glob("**/fixture-*.mp4"))
 
+                def downloaded_audio():
+                    return sorted((root / "HOME/Downloads").glob("**/fixture-*.m4a"))
+
                 def library_entries():
                     p = root / "XDG_DATA_HOME/gputube/downloads.json"
                     try:
@@ -1950,10 +1957,8 @@ def run_downloads_case(theme, root, out_dir):
                         if not modal_visible():
                             return
 
-                def delete_download_from_menu():
-                    session.right_click(150, 110)
-                    time.sleep(0.4)
-                    # The fourth clickable row is Delete downloaded file; find row bands by hover color.
+                def click_menu_row(index):
+                    # Find clickable rows by their hover color; menu row positions vary by settings.
                     x = 420
 
                     def hovered_band(y):
@@ -1975,15 +1980,21 @@ def run_downloads_case(theme, root, out_dir):
                         return (top, bottom) if bottom - top >= 12 else None
 
                     bands, y = [], 70
-                    while len(bands) < 4 and y < 360:
+                    while len(bands) <= index and y < 520:
                         band = hovered_band(y)
                         if band:
                             bands.append(band)
                             y = band[1] + 8
                         else:
                             y += 6
-                    assert len(bands) >= 4, f"{label}: video menu rows not found ({len(bands)})"
-                    session.click_client(x, (bands[3][0] + bands[3][1]) // 2)
+                    assert len(bands) > index, f"{label}: video menu rows not found ({len(bands)})"
+                    session.click_client(x, (bands[index][0] + bands[index][1]) // 2)
+
+                def delete_download_from_menu():
+                    session.right_click(150, 110)
+                    time.sleep(0.4)
+                    # The fourth clickable row is Delete downloaded file.
+                    click_menu_row(3)
 
                 time.sleep(0.8)
                 lw = int(session.w * 0.45)
@@ -2057,6 +2068,39 @@ def run_downloads_case(theme, root, out_dir):
                 confirm_delete()
                 wait(lambda: len(downloaded_files()) == 0 and len(library_entries()) == 0, timeout=4)
                 screenshots.append(session.save(f"{label}-cleaned.png"))
+
+                # Single-video Download audio only: fifth menu row saves an m4a directly in Downloads.
+                session.key("1")
+                time.sleep(0.4)
+                session.right_click(150, 164)
+                time.sleep(0.4)
+                click_menu_row(4)
+                wait(lambda: len(downloaded_audio()) == 1 and len(library_entries()) == 1, timeout=10)
+                assert downloaded_audio()[0].parent.name == "Downloads", \
+                    f"{label}: single audio download was not saved in Downloads"
+                assert str(library_entries()[0].get("path", "")).endswith(".m4a"), \
+                    f"{label}: single audio download was not m4a"
+                session.key("3")
+                time.sleep(0.4)
+                session.click_client(lw - 51, 76)  # Clean all
+                confirm_delete()
+                wait(lambda: len(downloaded_audio()) == 0 and len(library_entries()) == 0, timeout=4)
+
+                # Audio-only for a playlist: the header music button saves m4a files in the folder.
+                session.key("1")
+                time.sleep(0.4)
+                session.click_client(lw - 124, 64)  # Download audio only
+                wait(toast_visible, timeout=4)
+                session.key("3")
+                time.sleep(0.4)
+                screenshots.append(session.save(f"{label}-audio-queue.png"))
+                wait(lambda: len(downloaded_audio()) == 3 and len(library_entries()) == 3, timeout=16)
+                assert all(p.parent.name == "Download Playlist" for p in downloaded_audio()), \
+                    f"{label}: audio batch was not saved in the playlist folder"
+                assert all(str(entry.get("path", "")).endswith(".m4a") for entry in library_entries()), \
+                    f"{label}: audio downloads were not saved as m4a"
+                assert not downloaded_files(), f"{label}: audio-only download wrote video files"
+                screenshots.append(session.save(f"{label}-audio-completed.png"))
 
                 # Completed videos carry the LOCAL badge in other lists too.
                 session.key("2")  # History

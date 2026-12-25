@@ -11,9 +11,10 @@ impl GpuTube {
         let column_right = if self.left_collapsed || self.right_collapsed { content_x + content_w } else { content_x + self.column_fraction() * content_w };
         let left = f32::from(pos.x).min(column_right - MENU_W - 8.).max(content_x + 8.);
         let content_bottom = content_y + content_h;
-        let top = f32::from(pos.y).min(content_bottom - 48. - 28. - 36. * (targets.len() + 10) as f32).max(content_y + 8.);
+        let top = f32::from(pos.y).min(content_bottom - 48. - 28. - 36. * (targets.len() + 11) as f32).max(content_y + 8.);
         let play_group = group.clone();
         let download_group = group.clone();
+        let download_audio_group = group.clone();
         let (rename, describe, delete) = (group.clone(), group.clone(), group.clone());
         let local = self.local_data();
         // Watch later and Liked videos can't be renamed, deleted or changed in this way.
@@ -102,7 +103,12 @@ impl GpuTube {
                             d.child(
                                 row("playlist-menu-download")
                                     .child("Download playlist")
-                                    .on_click(cx.listener(move |this, _, _, cx| this.download_playlist(download_group.clone(), cx))),
+                                    .on_click(cx.listener(move |this, _, _, cx| this.download_playlist(download_group.clone(), DownloadKind::Video, cx))),
+                            )
+                            .child(
+                                row("playlist-menu-download-audio")
+                                    .child("Download audio only")
+                                    .on_click(cx.listener(move |this, _, _, cx| this.download_playlist(download_audio_group.clone(), DownloadKind::Audio, cx))),
                             )
                         })
                         .children(rows)
@@ -448,7 +454,7 @@ impl GpuTube {
         let share_rows = flag(self.settings.share_button) + flag(self.settings.share_time_button);
         let action_rows = 3.
             + flag(self.settings.browser_button)
-            + flag(show_download)
+            + flag(show_download) * 2.
             + flag(downloaded) * 2.
             + share_rows
             + flag(self.menu_history)
@@ -738,10 +744,17 @@ impl GpuTube {
                         )
                     } else {
                         let v_download = video.clone();
+                        let v_download_audio = video.clone();
                         d.child(
                             row("video-menu-download", Some("download"), "Download".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
                                 this.close_video_menu(cx);
                                 this.download(v_download.clone(), cx);
+                            }),
+                        )
+                        .child(
+                            row("video-menu-download-audio", Some("music"), "Download audio only".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
+                                this.close_video_menu(cx);
+                                this.download_audio(v_download_audio.clone(), cx);
                             }),
                         )
                     }

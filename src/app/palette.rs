@@ -29,6 +29,7 @@ pub(crate) enum JumpAction {
     SaveToPlaylist,
     ToggleQueue,
     Download,
+    DownloadAudio,
     PlaySeparate,
     Like,
     Dislike,
@@ -934,6 +935,7 @@ impl GpuTube {
             let downloaded = self.library.iter().any(|s| s.video.id == video.id);
             if self.settings.download_button && !downloaded && !self.downloads.is_busy_or_done(&video.id) {
                 push_jump(&mut items, &mut seen, action("download", "download", "Download", JumpAction::Download));
+                push_jump(&mut items, &mut seen, action("download-audio", "music", "Download audio only", JumpAction::DownloadAudio));
             }
             push_jump(&mut items, &mut seen, action("separate", "pip", "Play in separate window", JumpAction::PlaySeparate));
             if !self.local_data() && let Some(st) = self.current_status() {
@@ -1200,6 +1202,11 @@ impl GpuTube {
                 JumpAction::Download => {
                     if let Some(video) = self.current.clone() {
                         self.download(video, cx);
+                    }
+                }
+                JumpAction::DownloadAudio => {
+                    if let Some(video) = self.current.clone() {
+                        self.download_audio(video, cx);
                     }
                 }
                 JumpAction::PlaySeparate => {

@@ -8,6 +8,9 @@ struct DownloadSink {
     result: Option<Result<String, String>>,
 }
 
+/// Audio-only format; m4a needs no ffmpeg post-processing. Falls back to any audio-only stream.
+const AUDIO_FORMAT: &str = "bestaudio[ext=m4a]/bestaudio";
+
 /// Folder name for a playlist/channel batch; safe as one path component and never empty.
 fn batch_dir_name(label: &str) -> String {
     let cleaned: String = label
@@ -30,9 +33,19 @@ impl GpuTube {
 
     /// Queue `video` with yt-dlp in the background, using the player's quality settings.
     pub(crate) fn download(&mut self, video: Video, cx: &mut Context<Self>) {
+        self.download_kind(video, DownloadKind::Video, cx);
+    }
+
+    /// Queue an audio-only download for `video`.
+    pub(crate) fn download_audio(&mut self, video: Video, cx: &mut Context<Self>) {
+        self.download_kind(video, DownloadKind::Audio, cx);
+    }
+
+    fn download_kind(&mut self, video: Video, kind: DownloadKind, cx: &mut Context<Self>) {
         let downloaded = self.is_downloaded(&video.id);
-        if self.downloads.enqueue(video.clone(), None, downloaded) {
-            self.notice = Some(format!("Queued download: {}", video.title));
+        if self.downloads.enqueue(video.clone(), kind, None, downloaded) {
+            let what = if kind == DownloadKind::Audio { "Queued audio download" } else { "Queued download" };
+            self.notice = Some(format!("{what}: {}", video.title));
             self.pump_downloads(cx);
         }
         cx.notify();
@@ -40,13 +53,13 @@ impl GpuTube {
 
     /// Queue the active playlist/channel list. Server lists are resolved completely in the
     /// background first; a local playlist is already in memory.
-    pub(crate) fn download_all(&mut self, tab: Tab, cx: &mut Context<Self>) {
+    pub(crate) fn download_all(&mut self, tab: Tab, kind: DownloadKind, cx: &mut Context<Self>) {
         let Some(group) = self.browser_ref(tab).open.clone() else { return };
         let label = group.title.clone();
         if tab == Tab::Playlists && self.local_data() {
             if let Some(p) = self.local_playlists.get(&group.id) {
                 let videos = p.videos.clone();
-                self.enqueue_download_batch(videos, label, cx);
+                self.enqueue_download_batch(videos, label, kind, cx);
                 return;
             }
         }
@@ -62,25 +75,25 @@ impl GpuTube {
             ),
             _ => group.url.clone(),
         };
-        self.fetch_download_batch(label, url, tab == Tab::Subscriptions, cx);
+        self.fetch_download_batch(label, url, tab == Tab::Subscriptions, kind, cx);
     }
 
     /// Right-click Download playlist: queue every video in the playlist.
-    pub(crate) fn download_playlist(&mut self, group: Group, cx: &mut Context<Self>) {
+    pub(crate) fn download_playlist(&mut self, group: Group, kind: DownloadKind, cx: &mut Context<Self>) {
         self.close_playlist_menu();
         let label = group.title.clone();
         if self.local_data() {
             if let Some(p) = self.local_playlists.get(&group.id) {
                 let videos = p.videos.clone();
-                self.enqueue_download_batch(videos, label, cx);
+                self.enqueue_download_batch(videos, label, kind, cx);
                 return;
             }
         }
-        self.fetch_download_batch(label, group.url.clone(), false, cx);
+        self.fetch_download_batch(label, group.url.clone(), false, kind, cx);
     }
 
     /// Resolve a playlist or channel list in the background, then queue it for download.
-    fn fetch_download_batch(&mut self, label: String, url: String, channel: bool, cx: &mut Context<Self>) {
+    fn fetch_download_batch(&mut self, label: String, url: String, channel: bool, kind: DownloadKind, cx: &mut Context<Self>) {
         let cfg = self.cfg.clone();
         self.notice = Some(format!("Loading {label} for download…"));
         cx.notify();
@@ -96,7 +109,7 @@ impl GpuTube {
         cx.spawn(async move |this, cx| {
             let res = task.await;
             this.update(cx, |this, cx| match res {
-                Ok(videos) => this.enqueue_download_batch(videos, label, cx),
+                Ok(videos) => this.enqueue_download_batch(videos, label, kind, cx),
                 Err(e) => {
                     this.notice = Some(format!("Couldn't list {label}: {e}"));
                     cx.notify();
@@ -108,27 +121,33 @@ impl GpuTube {
     }
 
     /// Add a batch of videos to the queue, skipping completed/queued/active duplicates.
-    pub(crate) fn enqueue_download_batch(&mut self, videos: Vec<Video>, label: String, cx: &mut Context<Self>) {
+    pub(crate) fn enqueue_download_batch(&mut self, videos: Vec<Video>, label: String, kind: DownloadKind, cx: &mut Context<Self>) {
         if videos.is_empty() {
             self.notice = Some(format!("No videos to download in {label}"));
             cx.notify();
             return;
         }
+        let downloaded: HashSet<&str> = self
+            .library
+            .iter()
+            .filter(|s| std::path::Path::new(&s.path).is_file())
+            .map(|s| s.video.id.as_str())
+            .collect();
         let mut eligible = Vec::new();
         let mut skipped = 0usize;
         for video in videos {
-            let downloaded = self.is_downloaded(&video.id);
-            if downloaded || self.downloads.is_busy_or_done(&video.id) {
+            if downloaded.contains(video.id.as_str()) || self.downloads.is_busy_or_done(&video.id) {
                 skipped += 1;
             } else {
                 eligible.push(video);
             }
         }
         let total = eligible.len();
+        let batch_id = self.downloads.fresh_batch();
         let mut added = 0usize;
         for (i, video) in eligible.into_iter().enumerate() {
-            let batch = Some(DownloadBatch { label: label.clone(), index: i + 1, total });
-            if self.downloads.enqueue(video, batch, false) {
+            let batch = Some(DownloadBatch { id: batch_id, label: label.clone(), kind, index: i + 1, total });
+            if self.downloads.enqueue(video, kind, batch, false) {
                 added += 1;
             } else {
                 skipped += 1;
@@ -151,15 +170,16 @@ impl GpuTube {
         while self.downloads.active_count() < MAX_ACTIVE {
             let Some(index) = self.downloads.next_queued() else { break };
             let batch = self.downloads.jobs.get(index).and_then(|j| j.batch.as_ref().map(|b| b.label.clone()));
-            let Some((video, attempt, cancel)) = self.downloads.mark_downloading(index) else { break };
-            self.start_download(video, batch, attempt, cancel, cx);
+            let Some((video, kind, attempt, cancel)) = self.downloads.mark_downloading(index) else { break };
+            self.start_download(video, batch, kind, attempt, cancel, cx);
         }
     }
 
-    fn start_download(&mut self, video: Video, batch: Option<String>, attempt: u64, cancel: Arc<std::sync::atomic::AtomicBool>, cx: &mut Context<Self>) {
+    fn start_download(&mut self, video: Video, batch: Option<String>, kind: DownloadKind, attempt: u64, cancel: Arc<std::sync::atomic::AtomicBool>, cx: &mut Context<Self>) {
         let base = self.download_dir();
         let dir = batch.map(|label| base.join(batch_dir_name(&label))).unwrap_or(base);
-        let (cfg, format) = (self.cfg.clone(), player::format(&self.settings));
+        let format = if kind == DownloadKind::Audio { AUDIO_FORMAT.to_string() } else { player::format(&self.settings) };
+        let cfg = self.cfg.clone();
         let (url, id) = (video.url(), video.id.clone());
         let shared = Arc::new(Mutex::new(DownloadSink::default()));
         let sink = shared.clone();
@@ -243,7 +263,7 @@ impl GpuTube {
     pub(crate) fn add_to_library(&mut self, video: Video, path: String) {
         self.library.retain(|s| s.video.id != video.id);
         self.library.insert(0, Saved { video, path });
-        let _ = store::save_data("downloads", &self.library);
+        let _ = store::save_data_queued("downloads", self.library.clone());
     }
 
     /// Forget downloads whose file is gone (deleted or moved outside the app).
@@ -254,7 +274,7 @@ impl GpuTube {
             let ids: HashSet<String> = self.library.iter().map(|s| s.video.id.clone()).collect();
             self.downloads.jobs.retain(|j| j.state != DownloadState::Completed || ids.contains(&j.video.id));
             self.downloads_selected.retain(|id| ids.contains(id));
-            let _ = store::save_data("downloads", &self.library);
+            let _ = store::save_data_queued("downloads", self.library.clone());
         }
     }
 
@@ -269,7 +289,7 @@ impl GpuTube {
 
     /// Ask before removing one downloaded file from disk.
     pub(crate) fn request_delete_download(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.library.iter().any(|s| s.video.id == id) {
+        if !self.downloads_deleting && self.library.iter().any(|s| s.video.id == id) {
             self.confirm_delete_download = Some(vec![id.to_string()]);
             cx.notify();
         }
@@ -278,7 +298,7 @@ impl GpuTube {
     /// Ask before removing the Ctrl/Cmd-clicked downloads from disk.
     pub(crate) fn request_delete_selected_downloads(&mut self, cx: &mut Context<Self>) {
         let ids = self.selected_download_ids();
-        if !ids.is_empty() {
+        if !self.downloads_deleting && !ids.is_empty() {
             self.confirm_delete_download = Some(ids);
             cx.notify();
         }
@@ -286,7 +306,7 @@ impl GpuTube {
 
     /// Ask before removing every completed download from disk.
     pub(crate) fn request_clean_all_downloads(&mut self, cx: &mut Context<Self>) {
-        if !self.library.is_empty() {
+        if !self.downloads_deleting && !self.library.is_empty() {
             self.confirm_delete_download = Some(self.library.iter().map(|s| s.video.id.clone()).collect());
             cx.notify();
         }
@@ -314,43 +334,82 @@ impl GpuTube {
         }
     }
 
-    /// Delete downloaded files and forget them; files already gone are only forgotten.
+    /// Delete downloaded files off the UI thread, then forget the ones that are gone.
     fn delete_downloads(&mut self, ids: &[String], cx: &mut Context<Self>) {
-        if ids.is_empty() {
+        if ids.is_empty() || self.downloads_deleting {
             return;
         }
-        let mut deleted = Vec::new();
+        let targets: Vec<(String, String)> = ids
+            .iter()
+            .filter_map(|id| {
+                self.library
+                    .iter()
+                    .find(|s| s.video.id == *id)
+                    .map(|s| (id.clone(), s.path.clone()))
+            })
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        self.downloads_deleting = true;
+        let task = blocking::unblock(move || {
+            targets
+                .into_iter()
+                .map(|(id, path)| {
+                    let result = match std::fs::remove_file(&path) {
+                        Ok(()) => Ok(true),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                        Err(e) => Err(e.to_string()),
+                    };
+                    (id, path, result)
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let results = task.await;
+            this.update(cx, |this, cx| this.finish_delete_downloads(results, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    fn finish_delete_downloads(&mut self, results: Vec<(String, String, Result<bool, String>)>, cx: &mut Context<Self>) {
+        self.downloads_deleting = false;
+        let total = results.len();
+        let mut deleted = 0usize;
+        let mut missing = 0usize;
+        let mut deleted_path = None;
         let mut removed = HashSet::new();
         let mut errors = Vec::new();
-        let mut missing = 0usize;
-        for id in ids {
-            let Some(i) = self.library.iter().position(|s| s.video.id == *id) else { continue };
-            let path = self.library[i].path.clone();
-            match std::fs::remove_file(&path) {
-                Ok(()) => deleted.push(path),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing += 1,
+        for (id, path, result) in results {
+            match result {
+                Ok(true) => {
+                    deleted += 1;
+                    deleted_path.get_or_insert(path);
+                }
+                Ok(false) => missing += 1,
                 Err(e) => {
                     errors.push((path, e));
                     continue;
                 }
             }
-            self.library.remove(i);
-            self.downloads.jobs.retain(|j| j.video.id != *id);
-            removed.insert(id.clone());
+            self.downloads.jobs.retain(|j| j.video.id != id);
+            removed.insert(id);
         }
+        self.library.retain(|s| !removed.contains(&s.video.id));
         self.downloads_selected.retain(|id| !removed.contains(id));
         if !removed.is_empty() {
-            let _ = store::save_data("downloads", &self.library);
+            let _ = store::save_data_queued("downloads", self.library.clone());
         }
-        let gone = deleted.len() + missing;
+        let gone = deleted + missing;
         self.notice = Some(if let Some((path, e)) = errors.first() {
-            if ids.len() == 1 {
+            if total == 1 {
                 format!("Couldn't delete {path}: {e}")
             } else {
-                format!("Deleted {gone} of {}; couldn't delete {path}: {e}", ids.len())
+                format!("Deleted {gone} of {total}; couldn't delete {path}: {e}")
             }
-        } else if gone == 1 && deleted.len() == 1 {
-            format!("Deleted {}", deleted[0])
+        } else if gone == 1 && deleted == 1 {
+            format!("Deleted {}", deleted_path.unwrap_or_default())
         } else if gone == 1 {
             "Removed from Downloads".into()
         } else {
