@@ -385,10 +385,15 @@ impl Saved {
         (self.video.id.clone(), self.kind)
     }
 
+    /// Whether the saved file is still a regular file (not a missing path or a directory).
+    pub(crate) fn present(&self) -> bool {
+        std::path::Path::new(&self.path).is_file()
+    }
+
     /// The library, without entries whose file was deleted or moved outside the app.
     pub(crate) fn load() -> Vec<Saved> {
         let mut list: Vec<Saved> = store::load_data("downloads").unwrap_or_default();
-        list.retain(|s| std::path::Path::new(&s.path).exists());
+        list.retain(Saved::present);
         list
     }
 }

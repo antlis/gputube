@@ -602,13 +602,16 @@ impl GpuTube {
         downloads.restore_failed(
             failed
                 .into_iter()
-                .filter(|f| !library.iter().any(|s| s.video.id == f.video.id && s.kind == f.kind))
+                .filter(|f| !library.iter().any(|s| s.video.id == f.video.id && s.kind == f.kind && s.present()))
                 .collect(),
         );
-        let downloads_present: HashMap<String, u8> = library.iter().fold(HashMap::new(), |mut map, saved| {
-            *map.entry(saved.video.id.clone()).or_insert(0) |= saved.kind.bit();
-            map
-        });
+        let downloads_present: HashMap<String, u8> = library
+            .iter()
+            .filter(|saved| saved.present())
+            .fold(HashMap::new(), |mut map, saved| {
+                *map.entry(saved.video.id.clone()).or_insert(0) |= saved.kind.bit();
+                map
+            });
         let local_playlists = store::LocalPlaylists::load();
         let mut local_subs = store::local_subscriptions();
         let deduped_local_subs = dedupe_subscriptions(&mut local_subs);

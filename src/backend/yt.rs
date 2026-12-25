@@ -1699,6 +1699,42 @@ fn should_fallback_download(err: &str) -> bool {
     .any(|needle| e.contains(needle))
 }
 
+/// Transport and server failures that should get a fresh attempt with bounded backoff.
+fn is_transient_download_error(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    if let Some(rest) = e.split("http error ").nth(1) {
+        let code: String = rest.trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();
+        if code.parse::<u16>().is_ok_and(|code| (500..=599).contains(&code)) {
+            return true;
+        }
+    }
+    [
+        "timed out",
+        "timeout",
+        "connection reset",
+        "connection refused",
+        "connection aborted",
+        "connection closed",
+        "remote end closed",
+        "network is unreachable",
+        "failed to resolve",
+        "temporary failure",
+        "resolve host",
+        "name resolution",
+        "name or service not known",
+        "nodename nor servname",
+        "no such host",
+        "getaddrinfo",
+        "broken pipe",
+        "unexpected eof",
+        "ssl",
+        "tls handshake",
+    ]
+    .iter()
+    .any(|needle| e.contains(needle))
+}
+
+#[derive(Clone, Copy)]
 enum DownloadSource<'a> {
     Client { name: &'a str, url: &'a str },
     Info(&'a std::path::Path),
@@ -1858,6 +1894,74 @@ fn direct_info_from_answer(bytes: &[u8], video_id: &str, title: &str) -> Option<
     serde_json::to_vec(&value).ok()
 }
 
+const DOWNLOAD_TRANSIENT_RETRIES: usize = 2;
+
+fn wait_download_retry(cancel: &std::sync::atomic::AtomicBool, retry: usize) -> bool {
+    let delay_ms = match retry {
+        0 => 300,
+        1 => 900,
+        _ => return true,
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(delay_ms);
+    while std::time::Instant::now() < deadline {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    !cancel.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Write fallback info to a private, exclusively created file in the per-session runtime folder.
+fn write_private_download_info(info: &[u8]) -> Option<std::path::PathBuf> {
+    use std::io::Write;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    for _ in 0..8 {
+        let path = crate::platform::paths::runtime_dir().join(format!(
+            "gputube-download-{}-{}.json",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        match crate::platform::fs::private_file().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                if file.write_all(info).is_ok() {
+                    return Some(path);
+                }
+                let _ = std::fs::remove_file(&path);
+                return None;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+fn run_yt_dlp_with_retries(
+    cfg: &Config,
+    format: &str,
+    dir: &std::path::Path,
+    cancel: &Arc<std::sync::atomic::AtomicBool>,
+    source: DownloadSource<'_>,
+    progress: &mut impl FnMut(DownloadProgress),
+) -> Result<String, String> {
+    let mut last = String::new();
+    for retry in 0..=DOWNLOAD_TRANSIENT_RETRIES {
+        match run_yt_dlp(cfg, format, dir, cancel.clone(), source, progress) {
+            Ok(file) => return Ok(file),
+            Err(e) if cancel.load(std::sync::atomic::Ordering::Relaxed) => return Err(e),
+            Err(e) if retry < DOWNLOAD_TRANSIENT_RETRIES && is_transient_download_error(&e) => {
+                last = e;
+                if !wait_download_retry(cancel, retry) {
+                    return Err("Cancelled".into());
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last)
+}
+
 /// Download a video into `dir`, reporting progress (0–100) as yt-dlp prints it.
 /// `cancel` is polled by a watcher thread so an active yt-dlp process is killed promptly.
 /// Returns the final file path.
@@ -1870,15 +1974,17 @@ pub fn download(
     cancel: Arc<std::sync::atomic::AtomicBool>,
     mut progress: impl FnMut(DownloadProgress),
 ) -> Result<String, String> {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::Ordering;
     if cancel.load(Ordering::Relaxed) {
         return Err("Cancelled".into());
     }
     // Fast path: let yt-dlp extract and download normally; retry through InnerTube and another
-    // client only when YouTube bot-checks or rejects this attempt.
-    match run_yt_dlp(cfg, format, dir, cancel.clone(), DownloadSource::Client { name: "visionos", url }, &mut progress) {
+    // client only when YouTube bot-checks/rejects this attempt or a transient error survives retries.
+    let fast = run_yt_dlp_with_retries(cfg, format, dir, &cancel, DownloadSource::Client { name: "visionos", url }, &mut progress);
+    match fast {
         Ok(file) => return Ok(file),
-        Err(e) if cancel.load(Ordering::Relaxed) || !should_fallback_download(&e) => return Err(e),
+        Err(e) if cancel.load(Ordering::Relaxed)
+            || !(should_fallback_download(&e) || is_transient_download_error(&e)) => return Err(e),
         Err(_) => {}
     }
     if cancel.load(Ordering::Relaxed) {
@@ -1894,20 +2000,22 @@ pub fn download(
             let Some(info) = direct_download_info(&video_id, title, format) else {
                 break;
             };
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let path = std::env::temp_dir().join(format!("gputube-download-{}-{}.json", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-            if std::fs::write(&path, info).is_err() {
+            let Some(path) = write_private_download_info(&info) else {
                 break;
-            }
+            };
             progress(DownloadProgress { percent: 0., detail: None });
-            let result = run_yt_dlp(cfg, format, dir, cancel.clone(), DownloadSource::Info(&path), &mut progress);
+            let result = run_yt_dlp_with_retries(cfg, format, dir, &cancel, DownloadSource::Info(&path), &mut progress);
             let _ = std::fs::remove_file(&path);
             if cancel.load(Ordering::Relaxed) {
                 return Err("Cancelled".into());
             }
             match result {
                 Ok(file) => return Ok(file),
-                Err(e) if attempt == 0 && should_fallback_download(&e) => {}
+                Err(e) if attempt == 0 && (should_fallback_download(&e) || is_transient_download_error(&e)) => {
+                    if !wait_download_retry(&cancel, 0) {
+                        return Err("Cancelled".into());
+                    }
+                }
                 Err(_) => break,
             }
         }
@@ -1916,7 +2024,7 @@ pub fn download(
         return Err("Cancelled".into());
     }
     progress(DownloadProgress { percent: 0., detail: None });
-    run_yt_dlp(cfg, format, dir, cancel, DownloadSource::Client { name: "android_producer", url }, &mut progress)
+    run_yt_dlp_with_retries(cfg, format, dir, &cancel, DownloadSource::Client { name: "android_producer", url }, &mut progress)
 }
 
 #[cfg(test)]
@@ -1999,6 +2107,41 @@ mod tests {
         assert!(should_fallback_download("Requested format is not available"));
         assert!(!should_fallback_download("This live event has ended"));
         assert!(!should_fallback_download("Cancelled"));
+    }
+
+    #[test]
+    fn transport_and_server_errors_are_transient() {
+        for err in [
+            "ERROR: Unable to download webpage: timed out",
+            "Connection reset by peer",
+            "Failed to resolve host: Temporary failure in name resolution",
+            "<urlopen error [Errno -2] Name or service not known>",
+            "HTTP Error 503: Service Unavailable",
+            "Server returned HTTP Error 504: Gateway Timeout",
+            "tls handshake failed",
+        ] {
+            assert!(is_transient_download_error(err), "{err}");
+        }
+        for err in [
+            "This live event has ended",
+            "Cancelled",
+            "HTTP Error 403: Forbidden",
+            "HTTP Error 404: Not Found",
+        ] {
+            assert!(!is_transient_download_error(err), "{err}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fallback_info_temp_file_is_private_and_exclusive() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = write_private_download_info(b"{}").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let second = crate::platform::fs::private_file().write(true).create_new(true).open(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(mode, 0o600);
+        assert!(second.is_err());
     }
 
     #[test]

@@ -115,6 +115,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REVIEW_MARKER: '<!-- opencode-review -->'
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           review="$RUNNER_TEMP/review/review.md"
           if [ ! -s "$review" ]; then
@@ -125,6 +126,7 @@ jobs:
           perl -CSD -i -pe 's{\@([A-Za-z0-9][A-Za-z0-9-]*)}{\@\x{200b}$1}g' "$review"
           {
             printf '%s\n\n' "$REVIEW_MARKER"
+            printf 'Обновлено: %s · [run](%s)\n\n' "$(date -u '+%Y-%m-%d %H:%M UTC')" "$RUN_URL"
             cat "$review"
           } > "$RUNNER_TEMP/review/comment.md"
           jq -n --rawfile body "$RUNNER_TEMP/review/comment.md" '{body: $body}' > "$RUNNER_TEMP/review/comment.json"

@@ -270,8 +270,12 @@ impl GpuTube {
     pub(crate) fn add_to_library(&mut self, video: Video, kind: DownloadKind, path: String) {
         let id = video.id.clone();
         self.library.retain(|s| s.video.id != video.id || s.kind != kind);
-        self.library.insert(0, Saved { video, path, kind });
-        *self.downloads_present.entry(id).or_insert(0) |= kind.bit();
+        let saved = Saved { video, path, kind };
+        let present = saved.present();
+        self.library.insert(0, saved);
+        if present {
+            *self.downloads_present.entry(id).or_insert(0) |= kind.bit();
+        }
         self.library_revision = self.library_revision.wrapping_add(1);
         let _ = store::save_data_queued("downloads", self.library.clone());
     }
@@ -309,7 +313,7 @@ impl GpuTube {
                         .retain(|j| j.state != DownloadState::Completed || saved.contains(&(j.video.id.clone(), j.kind)));
                     this.downloads_selected.retain(|key| saved.contains(key));
                     this.downloads_present.clear();
-                    for saved in &this.library {
+                    for saved in this.library.iter().filter(|saved| saved.present()) {
                         *this.downloads_present.entry(saved.video.id.clone()).or_insert(0) |= saved.kind.bit();
                     }
                     this.library_revision = this.library_revision.wrapping_add(1);
@@ -506,18 +510,47 @@ impl GpuTube {
     pub(crate) fn media_path(&self, video: &Video) -> String {
         self.library
             .iter()
-            .find(|s| {
-                s.video.id == video.id
-                    && s.kind == DownloadKind::Video
-                    && std::path::Path::new(&s.path).exists()
-            })
+            .find(|s| s.video.id == video.id && s.kind == DownloadKind::Video && s.present())
             .map_or_else(|| video.url(), |s| s.path.clone())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::batch_dir_name;
+    use super::{batch_dir_name, DownloadKind, Saved, Video};
+
+    fn saved(path: String) -> Saved {
+        Saved {
+            video: Video {
+                id: "vid".into(),
+                title: "video".into(),
+                channel: None,
+                channel_url: None,
+                duration: None,
+                short: false,
+                views: None,
+                watched: None,
+                live: false,
+            },
+            path,
+            kind: DownloadKind::Video,
+        }
+    }
+
+    #[test]
+    fn saved_downloads_require_a_regular_file() {
+        let root = std::env::temp_dir().join(format!("gputube-saved-present-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("video.mp4");
+        let dir = root.join("folder");
+        std::fs::write(&file, b"x").unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        assert!(saved(file.to_string_lossy().into_owned()).present());
+        assert!(!saved(dir.to_string_lossy().into_owned()).present());
+        assert!(!saved(root.join("missing").to_string_lossy().into_owned()).present());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn batch_dir_names_are_single_safe_path_components() {

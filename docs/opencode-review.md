@@ -23,8 +23,9 @@ repository.
    step (for example `async/concurrency bugs` instead of `UI-thread blocking`).
 
 Each review is posted as one sticky pull-request comment. Pushing another commit or re-running the
-workflow updates that comment and removes duplicate older review comments. Findings include links
-to the changed lines and short code snippets.
+workflow updates that comment and removes duplicate older review comments. The comment body shows
+the update time and links to the workflow run so an in-place update is visible. Findings include
+links to the changed lines and short code snippets.
 
 ## Triggers and non-blocking behavior
 

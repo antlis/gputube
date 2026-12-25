@@ -276,7 +276,8 @@ stay saved on this device whichever mode you choose.
   right-click menu. A draggable separator under the queue resizes the queue and completed
   panes, and **Retry N failed** retries every failed job at once; yt-dlp's visionOS client
   downloads first, and when YouTube bot-checks or rejects it the job retries through InnerTube
-  (the app's login), then `android_producer`, with a fresh attempt for transient 403 / 429 errors.
+  (the app's login), then `android_producer`; transient network, timeout and 5xx errors retry
+  with short bounded backoff. Fallback metadata is written to a private temporary file.
   Rows in other lists show a **QUEUED**, percentage or **LOCAL** download badge. They play from
   the file, so also offline
   (and logged out). Playlist and channel headers have **Download all** (the active Videos,
