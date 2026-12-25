@@ -276,9 +276,10 @@ stay saved on this device whichever mode you choose.
   (and logged out). Playlist and channel headers have **Download all** (the active Videos,
   Shorts or Live tab); the full list resolves in the background, skips videos already
   downloaded or queued, keeps playlist/channel batch progress in the manager, and reports a
-  summary. Queued, active, failed and cancelled jobs are kept for the current session;
-  completed files remain in `downloads.json`. The tab shows once there is a job or completed
-  download (Settings → Downloads hides it). Videos with a downloaded file play from that file even
+  summary. Batch downloads for a playlist or channel go into a folder named after it. Queued,
+  active, failed and cancelled jobs are kept for the current session; completed files remain in
+  `downloads.json`. The tab shows once there is a job or completed download (Settings → Downloads
+  hides it). Videos with a downloaded file play from that file even
   when opened from History, a playlist or recommendations. A deleted or moved-outside file drops
   off the list.
 - **Comments tab** under the player, off by default (Settings → Browsing): fetched only when you

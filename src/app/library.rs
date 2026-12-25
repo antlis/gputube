@@ -8,6 +8,17 @@ struct DownloadSink {
     result: Option<Result<String, String>>,
 }
 
+/// Folder name for a playlist/channel batch; safe as one path component and never empty.
+fn batch_dir_name(label: &str) -> String {
+    let cleaned: String = label
+        .chars()
+        .map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
+        .take(120)
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.').trim();
+    if trimmed.is_empty() { "Playlist".into() } else { trimmed.to_string() }
+}
+
 impl GpuTube {
     fn download_dir(&self) -> PathBuf {
         let home = dirs::home_dir().unwrap_or_default();
@@ -119,19 +130,25 @@ impl GpuTube {
         const MAX_ACTIVE: usize = 2;
         while self.downloads.active_count() < MAX_ACTIVE {
             let Some(index) = self.downloads.next_queued() else { break };
+            let batch = self.downloads.jobs.get(index).and_then(|j| j.batch.as_ref().map(|b| b.label.clone()));
             let Some((video, attempt, cancel)) = self.downloads.mark_downloading(index) else { break };
-            self.start_download(video, attempt, cancel, cx);
+            self.start_download(video, batch, attempt, cancel, cx);
         }
     }
 
-    fn start_download(&mut self, video: Video, attempt: u64, cancel: Arc<std::sync::atomic::AtomicBool>, cx: &mut Context<Self>) {
-        let dir = self.download_dir();
+    fn start_download(&mut self, video: Video, batch: Option<String>, attempt: u64, cancel: Arc<std::sync::atomic::AtomicBool>, cx: &mut Context<Self>) {
+        let base = self.download_dir();
+        let dir = batch.map(|label| base.join(batch_dir_name(&label))).unwrap_or(base);
         let (cfg, format) = (self.cfg.clone(), player::format(&self.settings));
         let (url, id) = (video.url(), video.id.clone());
         let shared = Arc::new(Mutex::new(DownloadSink::default()));
         let sink = shared.clone();
         let cancel_worker = cancel.clone();
         blocking::unblock(move || {
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                sink.lock().unwrap().result = Some(Err(format!("cannot create {}: {e}", dir.display())));
+                return;
+            }
             let res = yt::download(&cfg, &url, &format, &dir, cancel_worker, |p| {
                 let mut sink = sink.lock().unwrap();
                 sink.progress = p.percent;
@@ -288,5 +305,20 @@ impl GpuTube {
             .iter()
             .find(|s| s.video.id == video.id && std::path::Path::new(&s.path).exists())
             .map_or_else(|| video.url(), |s| s.path.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::batch_dir_name;
+
+    #[test]
+    fn batch_dir_names_are_single_safe_path_components() {
+        assert_eq!(batch_dir_name("100 Seconds of Code"), "100 Seconds of Code");
+        assert_eq!(batch_dir_name("a/b:c\\d"), "a_b_c_d");
+        assert_eq!(batch_dir_name("../a"), "_a");
+        assert_eq!(batch_dir_name("..."), "Playlist");
+        assert_eq!(batch_dir_name("   "), "Playlist");
+        assert!(batch_dir_name(&"x".repeat(300)).chars().count() <= 120);
     }
 }

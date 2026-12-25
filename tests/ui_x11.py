@@ -1916,7 +1916,7 @@ def run_downloads_case(theme, root, out_dir):
         with session:
             try:
                 def downloaded_files():
-                    return sorted((root / "HOME/Downloads").glob("fixture-*.mp4"))
+                    return sorted((root / "HOME/Downloads").glob("**/fixture-*.mp4"))
 
                 def library_entries():
                     p = root / "XDG_DATA_HOME/gputube/downloads.json"
@@ -1958,6 +1958,8 @@ def run_downloads_case(theme, root, out_dir):
                 # Retry the cancelled job and let the whole batch finish.
                 session.click_client(lw - 48, 187)
                 wait(lambda: len(downloaded_files()) == 3 and len(library_entries()) == 3, timeout=16)
+                assert all(p.parent.name == "Download Playlist" for p in downloaded_files()), \
+                    f"{label}: batch downloads were not saved in the playlist folder"
                 time.sleep(0.3)
                 screenshots.append(session.save(f"{label}-completed.png"))
 

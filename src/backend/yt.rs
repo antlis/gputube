@@ -1686,7 +1686,7 @@ fn parse_download_progress(line: &str) -> Option<DownloadProgress> {
 /// `cancel` is polled by a watcher thread so an active yt-dlp process is killed promptly.
 /// Returns the final file path.
 pub fn download(
-    _cfg: &Config,
+    cfg: &Config,
     url: &str,
     format: &str,
     dir: &std::path::Path,
@@ -1697,10 +1697,12 @@ pub fn download(
     if cancel.load(Ordering::Relaxed) {
         return Err("Cancelled".into());
     }
-    let mut child = tools::ytdlp()
-        .env("PYCRYPTODOME_DISABLE_GMP", "1")
+    let mut cmd = tools::ytdlp();
+    cmd.env("PYCRYPTODOME_DISABLE_GMP", "1")
         // --print implies --quiet, which would hide progress; --progress brings it back.
         .args(["--no-update", "--no-warnings", "--newline", "--progress", "--no-playlist", "-f", format])
+        // visionOS still returns direct formats when web/Android downloads hit 403 or a bot check.
+        .args(["--extractor-args", "youtube:player_client=visionos"])
         .args([
             "--progress-template",
             "download:PROGRESS %(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._speed_str)s|%(progress._eta_str)s",
@@ -1708,7 +1710,12 @@ pub fn download(
         .args(["--print", "after_move:FILE %(filepath)s"])
         .arg("-P")
         .arg(dir)
-        .args(["-o", "%(title)s [%(id)s].%(ext)s"])
+        .args(["-o", "%(title)s [%(id)s].%(ext)s"]);
+    if let Some(proxy) = crate::backend::proxy::url() {
+        cmd.args(["--proxy", &proxy]);
+    }
+    cmd.args(cfg.cookie_args());
+    let mut child = cmd
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
