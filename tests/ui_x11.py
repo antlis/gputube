@@ -1950,6 +1950,41 @@ def run_downloads_case(theme, root, out_dir):
                         if not modal_visible():
                             return
 
+                def delete_download_from_menu():
+                    session.right_click(150, 110)
+                    time.sleep(0.4)
+                    # The fourth clickable row is Delete downloaded file; find row bands by hover color.
+                    x = 420
+
+                    def hovered_band(y):
+                        session.move_client(x, y)
+                        time.sleep(0.12)
+                        data = session.capture()
+
+                        def row(yy):
+                            r, g, b = session.png(data, x, yy)
+                            return near((r, g, b), palette["BORDER"], 6)
+
+                        if not row(y):
+                            return None
+                        top = bottom = y
+                        while top > 0 and row(top - 1):
+                            top -= 1
+                        while bottom + 1 < session.h and row(bottom + 1):
+                            bottom += 1
+                        return (top, bottom) if bottom - top >= 12 else None
+
+                    bands, y = [], 70
+                    while len(bands) < 4 and y < 360:
+                        band = hovered_band(y)
+                        if band:
+                            bands.append(band)
+                            y = band[1] + 8
+                        else:
+                            y += 6
+                    assert len(bands) >= 4, f"{label}: video menu rows not found ({len(bands)})"
+                    session.click_client(x, (bands[3][0] + bands[3][1]) // 2)
+
                 time.sleep(0.8)
                 lw = int(session.w * 0.45)
                 session.right_click(150, 153)  # Download Playlist in the playlist context menu
@@ -1994,17 +2029,13 @@ def run_downloads_case(theme, root, out_dir):
                 # Delete asks for Yes/No confirmation; Esc keeps the file, Yes removes it.
                 session.key("3")
                 time.sleep(0.5)
-                session.right_click(150, 110)
-                time.sleep(0.4)
-                session.click_client(250, 222)
+                delete_download_from_menu()
                 wait(modal_visible, timeout=4)
                 assert len(downloaded_files()) == 3, f"{label}: delete row removed file before confirmation"
                 session.key("Escape")
                 wait(lambda: not modal_visible(), timeout=4)
                 assert len(downloaded_files()) == 3, f"{label}: Esc still deleted the file"
-                session.right_click(150, 110)
-                time.sleep(0.4)
-                session.click_client(250, 222)
+                delete_download_from_menu()
                 confirm_delete()
                 wait(lambda: len(downloaded_files()) == 2 and len(library_entries()) == 2, timeout=4)
                 screenshots.append(session.save(f"{label}-deleted.png"))
