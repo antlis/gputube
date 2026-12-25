@@ -706,7 +706,10 @@ fn build_mode(video_id: &str, resp: &Value, c: Choice, ua: &str, audio_pick: Opt
     }
     let (video, audio) = pick(&fmts, c, audio_pick)?;
     let headers = json!({ "User-Agent": ua, "Origin": ORIGIN, "Referer": format!("{ORIGIN}/") });
-    let title = details["title"].as_str().filter(|t| !t.is_empty() && *t != video_id);
+    let title = details["title"]
+        .as_str()
+        .filter(|t| !t.is_empty() && *t != video_id)
+        .unwrap_or(video_id);
     let post_live_dvr = details["isPostLiveDvr"].as_bool() == Some(true);
     let live_status = if !live_ok {
         "not_live"
@@ -719,7 +722,7 @@ fn build_mode(video_id: &str, resp: &Value, c: Choice, ua: &str, audio_pick: Opt
     let mut out = json!({
         "id": video_id,
         "title": title,
-        "channel": details["author"].as_str(),
+        "channel": details["author"].as_str().unwrap_or(""),
         "channel_url": details["channelId"].as_str().map(|id| format!("{ORIGIN}/channel/{id}")),
         "view_count": details["viewCount"].as_str().and_then(|n| n.parse::<u64>().ok()),
         "duration": duration,
@@ -1033,6 +1036,23 @@ mod tests {
         let v: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(v["live_status"], "is_live");
         assert_eq!(v["is_live"], true);
+    }
+
+    #[test]
+    fn direct_answer_keeps_string_metadata_for_mpv() {
+        let resp = json!({
+            "playabilityStatus": { "status": "OK" },
+            "videoDetails": { "channelId": "UCx", "lengthSeconds": "120" },
+            "streamingData": { "adaptiveFormats": [
+                { "itag": 137, "mimeType": "video/mp4; codecs=\"avc1\"", "width": 1920, "height": 1080, "fps": 30, "bitrate": 2500000, "url": "https://example/137" },
+                { "itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a\"", "bitrate": 144000, "url": "https://example/140" }
+            ] }
+        });
+        let c = Choice { audio_only: false, max_height: Some(1080), skip_av1: false, prefer_m4a: false };
+        let out = build_mode("VJXtfQFdKCs", &resp, c, VISION_UA, None, false).unwrap();
+        let v: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["title"], "VJXtfQFdKCs");
+        assert_eq!(v["channel"], "");
     }
 
     #[test]

@@ -771,7 +771,7 @@ impl GpuTube {
             };
             (label, j.status())
         });
-        let download_badge = active_download.or_else(|| downloaded.then(|| ("LOCAL".to_string(), "Stored locally — plays from your downloaded file".to_string())));
+        let download_badge = active_download;
         let (title, original) = self.shown_title(&video, cx);
         let title_tip = match &original {
             Some(o) => format!("{title}\n\nOriginal title: {o}"),
@@ -844,7 +844,31 @@ impl GpuTube {
                                 .child(fmt_duration(secs)),
                         )
                     })
-                    .when(video.live, |d| d.child(div().absolute().bottom(px(3.)).right(px(3.)).child(live_badge(false)))),
+                    .when(video.live, |d| d.child(div().absolute().bottom(px(3.)).right(px(3.)).child(live_badge(false))))
+                    .when(downloaded, |d| {
+                        d.child(
+                            div()
+                                .id(ElementId::Name(format!("local-badge-{}", video.id).into()))
+                                .absolute()
+                                .bottom(px(5.))
+                                .left(px(4.))
+                                .flex()
+                                .items_center()
+                                .gap(px(3.))
+                                .px(px(4.))
+                                .py(px(1.))
+                                .rounded(px(3.))
+                                .bg(themed(PANEL))
+                                .border_1()
+                                .border_color(themed(BORDER))
+                                .text_size(px(9.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(themed(TEXT))
+                                .child(svg().path(icons::path("download")).size(px(9.)).text_color(themed(TEXT)))
+                                .child("LOCAL")
+                                .tooltip(tip("Stored locally — plays from your downloaded file")),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -877,8 +901,7 @@ impl GpuTube {
                                     .tooltip(tip_left(title_tip)),
                             )
                             .when_some(download_badge, |d, (label, note)| {
-                                let active = self.downloads.pending_job(&video.id, DownloadKind::Video).is_some();
-                                let color = if active { themed(ACCENT_TEXT) } else { themed(MUTED) };
+                                let color = themed(ACCENT_TEXT);
                                 d.child(
                                     div()
                                         .id(ElementId::Name(format!("download-badge-{}", video.id).into()))
@@ -890,7 +913,7 @@ impl GpuTube {
                                         .py(px(1.))
                                         .rounded_full()
                                         .border_1()
-                                        .border_color(if active { themed(ACCENT_TEXT) } else { themed(BORDER) })
+                                        .border_color(color)
                                         .text_size(px(9.))
                                         .text_color(color)
                                         .child(svg().path(icons::path("download")).size(px(10.)).text_color(color))

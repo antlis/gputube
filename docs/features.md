@@ -278,8 +278,9 @@ stay saved on this device whichever mode you choose.
   downloads first, and when YouTube bot-checks or rejects it the job retries through InnerTube
   (the app's login), then `android_producer`; transient network, timeout and 5xx errors retry
   with short bounded backoff. Fallback metadata is written to a private temporary file.
-  Rows in other lists show a **QUEUED**, percentage or **LOCAL** download badge. They play from
-  the file, so also offline
+  Rows in other lists show a **LOCAL** badge on the thumbnail of downloaded videos, while
+  queued/active rows show **QUEUED** or a percentage beside the title. Downloaded videos play
+  from the file, so also offline
   (and logged out). Playlist and channel headers have **Download all** (the active Videos,
   Shorts or Live tab) and a music button for audio-only downloads; video right-click menus,
   the playlist right-click menu and Ctrl+K offer **Download audio only** as well; the full

@@ -2023,6 +2023,13 @@ def run_downloads_case(theme, root, out_dir):
                 time.sleep(0.3)
                 screenshots.append(session.save(f"{label}-completed.png"))
 
+                # Completed video downloads carry LOCAL on their thumbnails in other lists too.
+                session.key("2")  # History
+                time.sleep(0.5)
+                screenshots.append(session.save(f"{label}-history-video-local.png"))
+                session.key("3")  # Back to Downloads
+                time.sleep(0.4)
+
                 # Triggering the same batch again skips downloaded videos and adds no jobs.
                 session.key("1")
                 time.sleep(0.4)
@@ -2102,7 +2109,7 @@ def run_downloads_case(theme, root, out_dir):
                 assert not downloaded_files(), f"{label}: audio-only download wrote video files"
                 screenshots.append(session.save(f"{label}-audio-completed.png"))
 
-                # Completed videos carry the LOCAL badge in other lists too.
+                # Audio-only downloads leave History's video rows without a video LOCAL badge.
                 session.key("2")  # History
                 time.sleep(0.5)
                 screenshots.append(session.save(f"{label}-history-local.png"))
