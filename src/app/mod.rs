@@ -414,6 +414,14 @@ pub(crate) struct GpuTube {
     pub(crate) downloads_selected: HashSet<DownloadKey>,
     /// A background file-deletion batch is running.
     downloads_deleting: bool,
+    /// Downloads being deleted now; new jobs for these keys wait until the deletion finishes.
+    downloads_deleting_keys: HashSet<DownloadKey>,
+    /// Cached filtered Downloads list, rebuilt only when the library, filter or Shorts setting changes.
+    pub(crate) downloads_view: Arc<[Video]>,
+    pub(crate) downloads_view_kinds: Arc<[DownloadKind]>,
+    downloads_view_revision: u64,
+    downloads_view_filter: String,
+    downloads_view_shorts: bool,
     /// A background download-library file check is running.
     library_pruning: bool,
     /// The download library and saved failed jobs are still loading from disk.
@@ -801,6 +809,12 @@ impl GpuTube {
             confirm_clear_downloads: false,
             downloads_selected: HashSet::new(),
             downloads_deleting: false,
+            downloads_deleting_keys: HashSet::new(),
+            downloads_view: Arc::new([]),
+            downloads_view_kinds: Arc::new([]),
+            downloads_view_revision: 0,
+            downloads_view_filter: String::new(),
+            downloads_view_shorts: false,
             library_pruning: false,
             library_loading: true,
             library_revision: 0,

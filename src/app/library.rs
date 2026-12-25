@@ -111,6 +111,11 @@ impl GpuTube {
     }
 
     fn download_kind(&mut self, video: Video, kind: DownloadKind, cx: &mut Context<Self>) {
+        if self.downloads_deleting_keys.iter().any(|(id, k)| id == &video.id && *k == kind) {
+            self.notice = Some("That download is being deleted; try again once it finishes.".into());
+            cx.notify();
+            return;
+        }
         let downloaded = self.is_downloaded_kind(&video.id, kind);
         if self.downloads.enqueue(video.clone(), kind, None, downloaded) {
             self.persist_failed_downloads();
@@ -202,6 +207,12 @@ impl GpuTube {
             .iter()
             .filter(|(_, bits)| **bits & kind.bit() != 0)
             .map(|(id, _)| id.as_str())
+            .chain(
+                self.downloads_deleting_keys
+                    .iter()
+                    .filter(|(_, k)| *k == kind)
+                    .map(|(id, _)| id.as_str()),
+            )
             .collect();
         let (added, skipped) = self.downloads.enqueue_batch(videos, &downloaded, &label, kind);
         self.persist_failed_downloads();
@@ -549,6 +560,7 @@ impl GpuTube {
             return;
         }
         self.downloads_deleting = true;
+        self.downloads_deleting_keys = targets.iter().map(|(key, _)| key.clone()).collect();
         let task = blocking::unblock(move || {
             targets
                 .into_iter()
@@ -572,17 +584,18 @@ impl GpuTube {
 
     fn finish_delete_downloads(&mut self, results: Vec<(DownloadKey, String, Result<bool, String>)>, cx: &mut Context<Self>) {
         self.downloads_deleting = false;
+        self.downloads_deleting_keys.clear();
         let total = results.len();
         let mut deleted = 0usize;
         let mut missing = 0usize;
         let mut deleted_path = None;
-        let mut removed = HashSet::new();
+        let mut gone = Vec::new();
         let mut errors = Vec::new();
         for (key, path, result) in results {
             match result {
                 Ok(true) => {
                     deleted += 1;
-                    deleted_path.get_or_insert(path);
+                    deleted_path.get_or_insert(path.clone());
                 }
                 Ok(false) => missing += 1,
                 Err(e) => {
@@ -590,19 +603,25 @@ impl GpuTube {
                     continue;
                 }
             }
-            self.downloads.jobs.retain(|j| j.video.id != key.0 || j.kind != key.1);
-            removed.insert(key);
+            self.downloads.remove_completed(&key.0, key.1, &path);
+            gone.push((key, path));
         }
-        self.library.retain(|s| !removed.contains(&s.key()));
+        let gone_set: HashSet<(&str, DownloadKind, &str)> = gone
+            .iter()
+            .map(|((id, kind), path)| (id.as_str(), *kind, path.as_str()))
+            .collect();
+        let removed: HashSet<DownloadKey> = self
+            .library
+            .iter()
+            .filter(|s| gone_set.contains(&(s.video.id.as_str(), s.kind, s.path.as_str())))
+            .map(Saved::key)
+            .collect();
+        self.library.retain(|s| !gone_set.contains(&(s.video.id.as_str(), s.kind, s.path.as_str())));
         self.downloads_selected.retain(|key| !removed.contains(key));
         if !removed.is_empty() {
-            for (id, kind) in &removed {
-                if let Some(bits) = self.downloads_present.get_mut(id) {
-                    *bits &= !kind.bit();
-                }
-                if self.downloads_present.get(id) == Some(&0) {
-                    self.downloads_present.remove(id);
-                }
+            self.downloads_present.clear();
+            for saved in &self.library {
+                *self.downloads_present.entry(saved.video.id.clone()).or_insert(0) |= saved.kind.bit();
             }
             self.library_revision = self.library_revision.wrapping_add(1);
             self.save_library();
@@ -657,6 +676,23 @@ impl GpuTube {
             .iter()
             .find(|s| s.video.id == video.id && s.kind == DownloadKind::Video && self.is_downloaded(&video.id))
             .map_or_else(|| video.url(), |s| s.path.clone())
+    }
+
+    /// Check the local file once at playback time; a missing file is forgotten and streaming is used.
+    pub(crate) fn playback_media_path(&mut self, video: &Video) -> String {
+        let Some(saved) = self
+            .library
+            .iter()
+            .find(|s| s.video.id == video.id && s.kind == DownloadKind::Video && self.is_downloaded(&video.id))
+            .cloned()
+        else {
+            return video.url();
+        };
+        if saved.present() {
+            return saved.path;
+        }
+        self.forget_downloads(&[saved.key()]);
+        video.url()
     }
 }
 

@@ -337,14 +337,29 @@ impl GpuTube {
 
     /// The Downloads tab: active/queued jobs at the top, completed downloads below.
     pub(crate) fn render_downloads(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let mut videos = Vec::with_capacity(self.library.len());
-        let mut kinds = Vec::with_capacity(self.library.len());
-        for saved in &self.library {
-            if self.video_matches(&saved.video) {
+        let filter = self.list_filter.clone();
+        let shorts = self.settings.shorts;
+        if self.downloads_view_revision != self.library_revision
+            || self.downloads_view_filter != filter
+            || self.downloads_view_shorts != shorts
+        {
+            let mut videos = Vec::with_capacity(self.library.len());
+            let mut kinds = Vec::with_capacity(self.library.len());
+            for saved in &self.library {
+                if (!shorts && saved.video.short) || !self.video_matches(&saved.video) {
+                    continue;
+                }
                 videos.push(saved.video.clone());
                 kinds.push(saved.kind);
             }
+            self.downloads_view = videos.into();
+            self.downloads_view_kinds = kinds.into();
+            self.downloads_view_revision = self.library_revision;
+            self.downloads_view_filter = filter;
+            self.downloads_view_shorts = shorts;
         }
+        let videos = self.downloads_view.clone();
+        let kinds = self.downloads_view_kinds.clone();
         let filtering = !self.list_filter.trim().is_empty();
         let queue = self.render_download_jobs(cx);
         let body = if videos.is_empty() && filtering {
@@ -354,9 +369,9 @@ impl GpuTube {
         } else if videos.is_empty() {
             self.status("No downloads yet. Use Download in a video's right-click menu.")
         } else {
-            self.video_list("downloads", &videos, Some(0), Some(&kinds), cx)
+            self.render_download_list(videos, kinds, cx)
         };
-        let selected = self.selected_download_keys().len();
+        let selected = self.downloads_selected.len();
         let has_downloads = !self.library.is_empty();
         let bar = div()
             .flex()
@@ -401,6 +416,33 @@ impl GpuTube {
             .children(queue)
             .child(div().flex().flex_col().flex_1().min_h_0().child(body))
             .into_any_element()
+    }
+
+    fn render_download_list(&self, videos: Arc<[Video]>, kinds: Arc<[DownloadKind]>, cx: &mut Context<Self>) -> AnyElement {
+        let watched: Arc<HashSet<String>> = Arc::new(self.watched_ids().into_iter().map(str::to_string).collect());
+        let watch_by_id = self.history_watch_map();
+        let scrollbars = self.settings.scrollbars;
+        uniform_list(
+            "downloads",
+            videos.len(),
+            cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                range
+                    .map(|i| {
+                        let video = videos[i].clone();
+                        let kind = kinds[i];
+                        let selected = this.vim_selected(i)
+                            || this.downloads_selected.contains(&(video.id.clone(), kind));
+                        let watch = watch_by_id.get(&video.id).copied().unwrap_or_default();
+                        let dim = watched.contains(&video.id);
+                        this.video_row(i, video, videos.clone(), dim, false, selected, true, Some(kind), None, false, false, watch, cx)
+                    })
+                    .collect()
+            }),
+        )
+        .flex_1()
+        .scrollbar(scrollbars)
+        .tracked(self.vim_scroll.clone())
+        .into_any_element()
     }
 
     fn download_job_button(&self, id: (&'static str, usize), icon: &'static str, tooltip: &'static str) -> Stateful<gpui::Div> {

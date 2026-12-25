@@ -603,6 +603,18 @@ impl DownloadQueue {
         true
     }
 
+    /// Remove the completed job for exactly this file, leaving any newer job for the same key.
+    pub(crate) fn remove_completed(&mut self, id: &str, kind: DownloadKind, path: &str) -> bool {
+        let before = self.jobs.len();
+        self.jobs.retain(|j| {
+            !(j.video.id == id
+                && j.kind == kind
+                && j.state == DownloadState::Completed
+                && j.result.as_ref().and_then(|r| r.as_ref().ok()).is_some_and(|p| p.as_str() == path))
+        });
+        self.jobs.len() != before
+    }
+
     /// Queue a whole playlist/channel batch with one pass over existing jobs.
     pub(crate) fn enqueue_batch(&mut self, videos: Vec<Video>, downloaded: &HashSet<&str>, label: &str, kind: DownloadKind) -> (usize, usize) {
         let busy: HashSet<(String, DownloadKind)> = self
@@ -989,6 +1001,21 @@ mod tests {
         assert_eq!((batches[1].index, batches[1].total), (2, 2));
         assert_eq!(batches[0].id, batches[1].id);
         assert!(queue.jobs.iter().all(|j| j.state == DownloadState::Queued && j.kind == DownloadKind::Video));
+    }
+
+    #[test]
+    fn removing_a_completed_download_leaves_other_jobs_alone() {
+        let mut queue = DownloadQueue::default();
+        assert!(queue.enqueue(download_video("a"), DownloadKind::Video, None, false));
+        let (_, _, attempt, _) = queue.mark_downloading(0).unwrap();
+        assert!(matches!(queue.finish("a", attempt, Ok("/tmp/old.mp4".into())), DownloadFinish::Completed(_, _, _)));
+        assert!(!queue.remove_completed("a", DownloadKind::Video, "/tmp/new.mp4"));
+        assert_eq!(queue.jobs.len(), 1);
+        assert!(queue.remove_completed("a", DownloadKind::Video, "/tmp/old.mp4"));
+        assert!(queue.jobs.is_empty());
+        assert!(queue.enqueue(download_video("b"), DownloadKind::Video, None, false));
+        assert!(!queue.remove_completed("b", DownloadKind::Video, "/tmp/b.mp4"));
+        assert_eq!(queue.jobs.len(), 1);
     }
 
     #[test]
