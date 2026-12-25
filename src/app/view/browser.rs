@@ -754,7 +754,7 @@ impl GpuTube {
             .join("  ·  ");
         let thumb = self.video_thumb(&video, THUMB_W, THUMB_H, px(THUMB_RADIUS), cx);
         let downloaded = self.is_downloaded(&video.id);
-        let active_download = self.downloads.pending_job(&video.id).map(|j| {
+        let active_download = self.downloads.pending_job(&video.id, DownloadKind::Video).map(|j| {
             let label = match j.state {
                 DownloadState::Queued => "QUEUED".to_string(),
                 _ if j.cancel_requested => "CANCELLING".to_string(),
@@ -868,7 +868,7 @@ impl GpuTube {
                                     .tooltip(tip_left(title_tip)),
                             )
                             .when_some(download_badge, |d, (label, note)| {
-                                let active = self.downloads.pending_job(&video.id).is_some();
+                                let active = self.downloads.pending_job(&video.id, DownloadKind::Video).is_some();
                                 let color = if active { themed(ACCENT_TEXT) } else { themed(MUTED) };
                                 d.child(
                                     div()

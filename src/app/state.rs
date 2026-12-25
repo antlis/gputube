@@ -413,6 +413,15 @@ pub(crate) enum DownloadKind {
     Audio,
 }
 
+impl DownloadKind {
+    pub(crate) fn bit(self) -> u8 {
+        match self {
+            DownloadKind::Video => 1,
+            DownloadKind::Audio => 2,
+        }
+    }
+}
+
 /// Identifies one saved download: the video and whether it is the video or audio file.
 pub(crate) type DownloadKey = (String, DownloadKind);
 
@@ -522,11 +531,11 @@ impl DownloadQueue {
         self.next_batch
     }
 
-    pub(crate) fn pending_job(&self, id: &str) -> Option<&Download> {
+    pub(crate) fn pending_job(&self, id: &str, kind: DownloadKind) -> Option<&Download> {
         self.jobs
             .iter()
-            .find(|j| j.video.id == id && j.state == DownloadState::Downloading)
-            .or_else(|| self.jobs.iter().find(|j| j.video.id == id && j.state == DownloadState::Queued))
+            .find(|j| j.video.id == id && j.kind == kind && j.state == DownloadState::Downloading)
+            .or_else(|| self.jobs.iter().find(|j| j.video.id == id && j.kind == kind && j.state == DownloadState::Queued))
     }
 
     pub(crate) fn active_label(&self, id: &str, kind: DownloadKind) -> Option<String> {
@@ -961,7 +970,7 @@ mod tests {
         assert_eq!(audio_job(&queue).state, DownloadState::Queued);
         assert!(matches!(queue.finish("b", attempt_b, Ok("/tmp/b.mp4".into())), DownloadFinish::Completed(_, DownloadKind::Video, _)));
         assert_eq!(queue.jobs.iter().find(|j| j.video.id == "b").unwrap().state, DownloadState::Completed);
-        assert_eq!(queue.pending_job("a").unwrap().kind, DownloadKind::Video);
+        assert_eq!(queue.pending_job("a", DownloadKind::Video).unwrap().kind, DownloadKind::Video);
         assert!(queue.is_busy_or_done("a", DownloadKind::Video));
         assert!(queue.is_busy_or_done("a", DownloadKind::Audio));
         assert!(queue.has_visible_jobs());

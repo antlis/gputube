@@ -582,6 +582,8 @@ pub(crate) struct GpuTube {
     pub(crate) downloads: DownloadQueue,
     /// Videos saved with Download, newest first: the Downloads tab (stored as `downloads.json`).
     pub(crate) library: Vec<Saved>,
+    /// Which library entries' files are currently present, refreshed when the library changes.
+    pub(crate) downloads_present: HashMap<String, u8>,
     pub(crate) ticks: u32,
     pub(crate) _poll: Task<()>,
     pub(crate) wake_poll: async_channel::Sender<()>,
@@ -595,6 +597,10 @@ impl GpuTube {
         let nav_pos = nav.len().checked_sub(1);
         let settings = Settings::load();
         let library = Saved::load();
+        let downloads_present: HashMap<String, u8> = library.iter().fold(HashMap::new(), |mut map, saved| {
+            *map.entry(saved.video.id.clone()).or_insert(0) |= saved.kind.bit();
+            map
+        });
         let local_playlists = store::LocalPlaylists::load();
         let mut local_subs = store::local_subscriptions();
         let deduped_local_subs = dedupe_subscriptions(&mut local_subs);
@@ -946,6 +952,7 @@ impl GpuTube {
             notice_seen: None,
             downloads: DownloadQueue::default(),
             library,
+            downloads_present,
             ticks: 0,
             _poll: poll,
             wake_poll,

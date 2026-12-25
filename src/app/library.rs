@@ -217,6 +217,7 @@ impl GpuTube {
 
     pub(crate) fn cancel_download(&mut self, attempt: u64, cx: &mut Context<Self>) {
         if self.downloads.cancel(attempt) {
+            self.pump_downloads(cx);
             cx.notify();
         }
     }
@@ -249,8 +250,10 @@ impl GpuTube {
 
     /// A finished download goes to the top of the library (replacing an older copy).
     pub(crate) fn add_to_library(&mut self, video: Video, kind: DownloadKind, path: String) {
+        let id = video.id.clone();
         self.library.retain(|s| s.video.id != video.id || s.kind != kind);
         self.library.insert(0, Saved { video, path, kind });
+        *self.downloads_present.entry(id).or_insert(0) |= kind.bit();
         self.library_revision = self.library_revision.wrapping_add(1);
         let _ = store::save_data_queued("downloads", self.library.clone());
     }
@@ -287,6 +290,10 @@ impl GpuTube {
                         .jobs
                         .retain(|j| j.state != DownloadState::Completed || saved.contains(&(j.video.id.clone(), j.kind)));
                     this.downloads_selected.retain(|key| saved.contains(key));
+                    this.downloads_present.clear();
+                    for saved in &this.library {
+                        *this.downloads_present.entry(saved.video.id.clone()).or_insert(0) |= saved.kind.bit();
+                    }
                     this.library_revision = this.library_revision.wrapping_add(1);
                     let _ = store::save_data_queued("downloads", this.library.clone());
                     cx.notify();
@@ -417,6 +424,14 @@ impl GpuTube {
         self.library.retain(|s| !removed.contains(&s.key()));
         self.downloads_selected.retain(|key| !removed.contains(key));
         if !removed.is_empty() {
+            for (id, kind) in &removed {
+                if let Some(bits) = self.downloads_present.get_mut(id) {
+                    *bits &= !kind.bit();
+                }
+                if self.downloads_present.get(id) == Some(&0) {
+                    self.downloads_present.remove(id);
+                }
+            }
             self.library_revision = self.library_revision.wrapping_add(1);
             let _ = store::save_data_queued("downloads", self.library.clone());
         }
@@ -454,16 +469,14 @@ impl GpuTube {
         }
     }
 
-    /// Whether a downloaded file is present; video is preferred over audio.
+    /// Whether this video's downloaded video file is present.
     pub(crate) fn is_downloaded(&self, id: &str) -> bool {
-        self.library.iter().any(|s| s.video.id == id && std::path::Path::new(&s.path).is_file())
+        self.is_downloaded_kind(id, DownloadKind::Video)
     }
 
     /// Whether this video's download of `kind` is present.
     pub(crate) fn is_downloaded_kind(&self, id: &str, kind: DownloadKind) -> bool {
-        self.library
-            .iter()
-            .any(|s| s.video.id == id && s.kind == kind && std::path::Path::new(&s.path).is_file())
+        self.downloads_present.get(id).is_some_and(|bits| bits & kind.bit() != 0)
     }
 
     /// What mpv plays for `video`: its downloaded video file when there is one, else its page.
