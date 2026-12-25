@@ -4,6 +4,13 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## Unreleased
+
+- **Live stream buffering**: direct InnerTube playback now detects live / post-live DVR responses and routes them through the adaptive Android HLS retry instead of a fixed 1080p60 ~5 Mbps direct stream; the HLS variant probe also handles combined live formats (not only split video/audio formats), so slow links step down based on measured segment speed. Finished live replays that still carry YouTube's low-latency flag are treated as ordinary videos, so they play from the beginning once YouTube publishes the replay.
+- **Live badge and row hover polish**: the player's LIVE badge now sits at the end of the title instead of in a separate row below it (and a leading red-circle emoji is dropped from live titles), while row hover quick-actions (Up next / Watch later) only cover the buttons themselves so hovering nearby no longer blocks scrolling the list.
+- **Live cookie retry review fixes**: anonymous retry now applies only to live-format failures, preserves the original error/status if all fallbacks fail, strips all credential flags, and avoids noisy retries for unrelated failures.
+- **Transcript and Chapters polish**: clicking or pressing Enter on a transcript line seeks without closing the In this video panel; when the video has no chapters, the Chapters tab is no longer shown.
+
 ## 0.63.0 - 2026-12-25
 
 - **Docked pickers and layout animations**: **In this video** (Chapters / Transcript) and **Save to playlist** now open in their own right-hand column on wide windows instead of over the video; the video, title/actions, comments, recommendations and Up next stay visible in the left main column while the browsing column (History / Playlists / Settings tabs and list) collapses to a narrow arrow rail. Clicking the rail expands the browsing column and closes the picker; the In this video button toggles its picker open and closed; closing with Escape or selection also restores the layout and returns focus. Narrow windows keep the overlay picker. Column collapse/expand, pane resize, picker open/close, vertical tab-strip hover reveal and Cinematic layout changes animate smoothly without the native video covering adjacent panels; Settings → Appearance adds **Animations** (on by default) and **Reduce motion** skips layout animations along with optional fades.

@@ -258,13 +258,12 @@ impl GpuTube {
                                 cx,
                             )),
                     )
-                    .on_click_hinted(&this.hint_reg(), cx, move |this, _, window, cx| {
+                    .on_click_hinted(&this.hint_reg(), cx, move |this, _, _window, cx| {
                         // Pressed to drag-select rather than to seek (the selection is
                         // still up: the root's press handler runs after this one).
                         if this.text_sel.as_ref().is_some_and(|sel| !sel.range().is_empty()) {
                             return;
                         }
-                        this.close_picker(window, cx);
                         this.seek_link(start, cx)
                     })
                     .into_any_element()

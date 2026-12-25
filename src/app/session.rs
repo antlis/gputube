@@ -230,7 +230,6 @@ impl GpuTube {
                 ChapterTab::Transcript => {
                     if let Some((start, _)) = self.transcript_lines().first() {
                         let start = *start;
-                        self.close_picker(window, cx);
                         self.seek_link(start, cx);
                     }
                 }

@@ -521,6 +521,16 @@ fn with_android_client(args: &[String]) -> Vec<String> {
 /// `run`, its output kept instead of printed: the exit code, output and stderr text.
 #[cfg(unix)]
 fn captured(args: &[String], err: &File) -> Option<(i32, Vec<u8>, String)> {
+    captured_with(args, Some(err))
+}
+
+#[cfg(unix)]
+fn captured_quiet(args: &[String]) -> Option<(i32, Vec<u8>, String)> {
+    captured_with(args, None)
+}
+
+#[cfg(unix)]
+fn captured_with(args: &[String], log: Option<&File>) -> Option<(i32, Vec<u8>, String)> {
     std::fs::create_dir_all(dir()).ok()?;
     let stamp = format!("quick-{}-{:x}", std::process::id(), SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok()?.as_nanos());
     let open = |suffix: &str| -> Option<File> {
@@ -540,8 +550,9 @@ fn captured(args: &[String], err: &File) -> Option<(i32, Vec<u8>, String)> {
     stderr_capture.seek(SeekFrom::Start(0)).ok()?;
     stderr_capture.read_to_end(&mut err_bytes).ok()?;
     // Keep mpv's log exactly as before.
-    let mut log = err;
-    let _ = log.write_all(&err_bytes);
+    if let Some(mut log) = log {
+        let _ = log.write_all(&err_bytes);
+    }
     let err_text = String::from_utf8_lossy(&err_bytes).into_owned();
     Some((code, out, err_text))
 }
@@ -604,16 +615,33 @@ fn for_mpv(json: Vec<u8>) -> Vec<u8> {
 /// before every segment. Probe the top variant's next segment and keep the best height that fits
 /// with some headroom, leaving audio and non-HLS formats alone.
 fn tune_live(json: Vec<u8>) -> Vec<u8> {
+    tune_live_with(json, probe_hls)
+}
+
+fn tune_live_with(json: Vec<u8>, probe: impl Fn(&serde_json::Value) -> Option<u64>) -> Vec<u8> {
     let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&json) else { return json };
     if v["live_status"].as_str() != Some("is_live") || v["is_live"].as_bool() != Some(true) {
         return json;
     }
-    let Some(req) = v["requested_formats"].as_array().cloned() else { return json };
-    let Some(video) = req.iter().find(|f| f["height"].as_u64().is_some()) else { return json };
+    let split = v["requested_formats"].as_array().is_some();
+    let video = if split {
+        v["requested_formats"].as_array().and_then(|req| req.iter().find(|f| f["height"].as_u64().is_some()).cloned())
+    } else {
+        let id = v["format_id"].as_str();
+        v["formats"]
+            .as_array()
+            .and_then(|formats| formats.iter().find(|f| id.is_some() && f["format_id"].as_str() == id).cloned())
+            .or_else(|| v["height"].as_u64().map(|_| v.clone()))
+    };
+    let Some(video) = video else { return json };
     let max_h = video["height"].as_u64().unwrap_or(0);
-    // An explicit per-video quality pick wins over the automatic live probe.
-    let picked = v["id"].as_str().is_some_and(|id| !id.is_empty() && crate::backend::store::Settings::load().quality_override.contains_key(id));
-    if picked || max_h <= 480 {
+    if max_h > 0 {
+        // An explicit per-video quality pick wins over the automatic live probe.
+        let picked = v["id"].as_str().is_some_and(|id| !id.is_empty() && crate::backend::store::Settings::load().quality_override.contains_key(id));
+        if picked || max_h <= 480 {
+            return json;
+        }
+    } else {
         return json;
     }
     let mut candidates: Vec<serde_json::Value> = v["formats"]
@@ -633,7 +661,7 @@ fn tune_live(json: Vec<u8>) -> Vec<u8> {
         return json;
     }
     // A failed probe means a slow or flaky link: step down to the lowest variant.
-    let speed = probe_hls(&candidates[0]);
+    let speed = probe(&candidates[0]);
     let chosen = match speed {
         Some(bps) => {
             let budget = (bps as f64 * 0.7) as u64;
@@ -649,15 +677,22 @@ fn tune_live(json: Vec<u8>) -> Vec<u8> {
     if chosen["format_id"] == video["format_id"] {
         return json;
     }
-    let mut requested = vec![chosen.clone()];
-    if let Some(audio) = req.iter().find(|f| f["vcodec"].as_str() == Some("none")) {
-        requested.push(audio.clone());
+    let audio = if split {
+        v["requested_formats"].as_array().and_then(|req| req.iter().find(|f| f["vcodec"].as_str() == Some("none")).cloned())
+    } else {
+        None
+    };
+    if split {
+        let mut requested = vec![chosen.clone()];
+        if let Some(audio) = audio.clone() {
+            requested.push(audio);
+        }
+        v["requested_formats"] = serde_json::Value::Array(requested);
     }
     let vid = chosen["format_id"].as_str().unwrap_or("").to_string();
-    let aid = requested.get(1).and_then(|a| a["format_id"].as_str()).unwrap_or("");
+    let aid = audio.as_ref().and_then(|a| a["format_id"].as_str()).unwrap_or("");
     let format_id = if aid.is_empty() { vid } else { format!("{vid}+{aid}") };
-    v["requested_formats"] = serde_json::Value::Array(requested);
-    for key in ["url", "ext", "protocol", "vcodec", "width", "height", "fps", "tbr"] {
+    for key in ["url", "manifest_url", "ext", "protocol", "vcodec", "acodec", "width", "height", "fps", "tbr", "http_headers"] {
         if let Some(val) = chosen.get(key) {
             v[key] = val.clone();
         }
@@ -702,18 +737,46 @@ fn probe_hls(format: &serde_json::Value) -> Option<u64> {
     (total > 0 && secs > 0.02).then(|| (total as f64 * 8.0 / secs) as u64)
 }
 
-/// Remove the app/browser cookie flags before `--` for an anonymous retry.
+/// Remove cookie and other credential flags before `--` for an anonymous retry.
 #[cfg(unix)]
 fn without_cookies(args: &[String]) -> Vec<String> {
+    const VALUE_FLAGS: &[&str] = &[
+        "--cookies",
+        "--cookies-from-browser",
+        "--username",
+        "-u",
+        "--password",
+        "-p",
+        "--twofactor",
+        "-2",
+        "--netrc-location",
+        "--netrc-cmd",
+        "--video-password",
+        "--ap-mso",
+        "--ap-username",
+        "--ap-password",
+        "--client-certificate",
+        "--client-certificate-key",
+        "--client-certificate-password",
+    ];
+    const BOOLEAN_FLAGS: &[&str] = &["--netrc", "-n", "--ap-list-mso"];
     let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
     let mut out = Vec::with_capacity(args.len());
     let mut i = 0;
     while i < args.len() {
-        if i < end && matches!(args[i].as_str(), "--cookies" | "--cookies-from-browser") {
+        if i < end && VALUE_FLAGS.contains(&args[i].as_str()) {
             i += if i + 1 < args.len() && args[i + 1] != "--" { 2 } else { 1 };
             continue;
         }
-        if i < end && (args[i].starts_with("--cookies=") || args[i].starts_with("--cookies-from-browser=")) {
+        if i < end && BOOLEAN_FLAGS.contains(&args[i].as_str()) {
+            i += 1;
+            continue;
+        }
+        if i < end
+            && VALUE_FLAGS
+                .iter()
+                .any(|flag| args[i].strip_prefix(flag).is_some_and(|rest| rest.starts_with('=')))
+        {
             i += 1;
             continue;
         }
@@ -724,20 +787,38 @@ fn without_cookies(args: &[String]) -> Vec<String> {
 }
 
 /// A cookie-authenticated yt-dlp lookup can report no formats for a public live stream that
-/// anonymous yt-dlp still resolves; retry only for that failure shape.
+/// anonymous yt-dlp still resolves; retry only for that failure shape, and treat a bare
+/// "no formats" error as live only when the caller already identified a live stream.
 #[cfg(unix)]
-fn live_cookie_retry_needed(error: &str) -> bool {
+fn live_cookie_retry_needed(error: &str, live_hint: bool) -> bool {
     let lower = error.to_ascii_lowercase();
-    lower.contains("no video formats") || lower.contains("requested format is not available") || lower.contains("live")
+    lower.contains("this live event")
+        || lower.contains("live stream")
+        || (live_hint && lower.contains("no video formats found"))
+}
+
+#[cfg(unix)]
+fn single_video_fallback_args(fast: &[String], error: &str, live_hint: bool) -> Vec<Vec<String>> {
+    if !live_cookie_retry_needed(error, live_hint) {
+        return Vec::new();
+    }
+    let anonymous = without_cookies(fast);
+    let mut out = vec![with_android_client(fast)];
+    if anonymous.as_slice() != fast {
+        out.push(with_android_client(&anonymous));
+        out.push(anonymous);
+    }
+    out
 }
 
 #[cfg(unix)]
 fn retry_anonymous_capture(
     fast: &[String],
     answer: Option<(i32, Vec<u8>, String)>,
-    stderr: &File,
+    _stderr: &File,
+    live_hint: bool,
 ) -> Option<(i32, Vec<u8>, String)> {
-    let failed_live = answer.as_ref().is_some_and(|(code, _, error)| *code != 0 && *code != 127 && live_cookie_retry_needed(error));
+    let failed_live = answer.as_ref().is_some_and(|(code, _, error)| *code != 0 && *code != 127 && live_cookie_retry_needed(error, live_hint));
     if !failed_live {
         return answer;
     }
@@ -745,9 +826,9 @@ fn retry_anonymous_capture(
     if anonymous.as_slice() == fast {
         return answer;
     }
-    captured(&with_android_client(&anonymous), stderr)
+    captured_quiet(&with_android_client(&anonymous))
         .filter(|(code, _, _)| *code == 0)
-        .or_else(|| captured(&anonymous, stderr).filter(|(code, _, _)| *code == 0))
+        .or_else(|| captured_quiet(&anonymous).filter(|(code, _, _)| *code == 0))
         .or(answer)
 }
 
@@ -756,7 +837,7 @@ fn retry_anonymous_capture(
 pub fn run_shim() -> ! {
     let args = with_app_cookies(std::env::args().skip(1).collect());
     let stdout = File::from(std::io::stdout().as_fd().try_clone_to_owned().expect("stdout"));
-    let stderr = err_file();
+    let mut stderr = err_file();
     let started = std::time::Instant::now();
     let ask = request(&args);
     let log = |how: &str| {
@@ -796,6 +877,7 @@ pub fn run_shim() -> ! {
         finish(if (&stdout).write_all(&for_mpv(data)).is_ok() { 0 } else { 1 }, None);
     }
     let mut json = answer_path.as_ref().filter(|p| fresh(p)).and_then(|p| std::fs::read(p).ok());
+    let mut direct_live: Option<Option<Vec<u8>>> = None;
     if json.is_some() {
         if args.iter().any(|a| a == "--mark-watched") {
             // The ping a fresh run would have sent; nobody waits for it (nor for its output).
@@ -811,10 +893,14 @@ pub fn run_shim() -> ! {
         log("kept answer");
     } else if let Some((id, format)) = &ask {
         if std::env::var_os(RELAY_ENV).is_none() && std::env::var_os(DIRECT_TRIED).is_none() {
-            if let Some(fast) = crate::backend::stream::resolve(id, format) {
-                if let Some(path) = &answer_path { keep(path, &fast); }
-                log("fast lookup");
-                json = Some(fast);
+            match crate::backend::stream::lookup(id, format) {
+                crate::backend::stream::Lookup::Answer(fast) => {
+                    if let Some(path) = &answer_path { keep(path, &fast); }
+                    log("fast lookup");
+                    json = Some(fast);
+                }
+                crate::backend::stream::Lookup::Live(fallback) => direct_live = Some(fallback),
+                crate::backend::stream::Lookup::Unavailable => {}
             }
         }
     }
@@ -832,7 +918,7 @@ pub fn run_shim() -> ! {
             answer = captured(&with_android_client(&fast), &stderr).filter(|(code, _, _)| *code == 0).or(answer);
         }
         if ask.is_some() {
-            answer = retry_anonymous_capture(&fast, answer, &stderr);
+            answer = retry_anonymous_capture(&fast, answer, &stderr, direct_live.is_some());
         }
         let (code, json, err_text) = answer.unwrap_or((1, Vec::new(), String::new()));
         log("full lookup");
@@ -842,17 +928,31 @@ pub fn run_shim() -> ! {
     // Everything else, and a single video that is not the ordinary kind (live, premiere, odd):
     // exactly what was asked.
     if ask.is_some() {
-        let mut answer = captured(&fast, &stderr);
-        if answer.as_ref().is_none_or(|(code, _, _)| *code != 0) && jar.is_some() {
-            answer = captured(&args, &stderr);
-            if answer.as_ref().is_some_and(|(code, _, _)| *code == 0) {
-                crate::backend::account::forget_kept();
+        let live_detected = direct_live.is_some();
+        let mut answer = if live_detected {
+            captured_quiet(&with_android_client(&fast))
+        } else {
+            captured(&fast, &stderr)
+        };
+        if !live_detected {
+            if answer.as_ref().is_none_or(|(code, _, _)| *code != 0) && jar.is_some() {
+                answer = captured(&args, &stderr);
+                if answer.as_ref().is_some_and(|(code, _, _)| *code == 0) {
+                    crate::backend::account::forget_kept();
+                }
+            }
+            if answer.as_ref().is_none_or(|(code, _, _)| *code != 0) {
+                answer = captured(&with_android_client(&fast), &stderr).filter(|(code, _, _)| *code == 0).or(answer);
             }
         }
-        if answer.as_ref().is_none_or(|(code, _, _)| *code != 0) {
-            answer = captured(&with_android_client(&fast), &stderr).filter(|(code, _, _)| *code == 0).or(answer);
+        if live_detected && answer.as_ref().is_none_or(|(code, _, _)| *code != 0) {
+            if let Some(fallback) = direct_live.as_ref().and_then(|f| f.clone()) {
+                answer = Some((0, fallback, String::new()));
+            } else if let Some((_, _, err_text)) = &answer {
+                let _ = stderr.write_all(err_text.as_bytes());
+            }
         }
-        answer = retry_anonymous_capture(&fast, answer, &stderr);
+        answer = retry_anonymous_capture(&fast, answer, &stderr, live_detected);
         let (code, json, err_text) = answer.unwrap_or((1, Vec::new(), String::new()));
         log("full lookup");
         if code == 127 {
@@ -867,34 +967,40 @@ pub fn run_shim() -> ! {
         finish(if (&stdout).write_all(&for_mpv(json)).is_ok() { code } else { 1 }, Some(&err_text));
     }
     let single_video = ask.is_none() && args.iter().rev().find_map(|a| yt::parse_video_link(a)).is_some();
-    let mut code = run(&fast, &stdout, &stderr);
-    // Kept cookies YouTube no longer takes: once more with the browser's own. Only for a single
-    // video, whose failed run printed nothing (a list may have printed half of itself).
-    if code != 0 && jar.is_some() {
-        if ask.is_some() {
-            code = run(&args, &stdout, &stderr);
-            // The browser's own cookies worked: the kept ones were the problem.
-            if code == 0 {
-                crate::backend::account::forget_kept();
-            }
-        } else {
-            // Not rerun (it may have printed half a list), but the next run shouldn't use them.
+    if single_video {
+        let (mut code, mut data, mut err_text) = captured_quiet(&fast).unwrap_or_else(|| {
+            let code = run(&fast, &stdout, &stderr);
+            (code, Vec::new(), String::new())
+        });
+        if code != 0 && jar.is_some() {
+            // The kept cookies may be stale; the next lookup should use the browser's own.
             crate::backend::account::forget_kept();
         }
-    }
-    if single_video && code != 0 && code != 127 {
-        // Long-running live streams whose default clients find no formats still answer the
-        // Android client (single-video lookups such as opening a link and metadata requests).
-        code = run(&with_android_client(&fast), &stdout, &stderr);
-    }
-    if single_video && code != 0 && code != 127 {
-        let anonymous = without_cookies(&fast);
-        if anonymous.as_slice() != fast {
-            code = run(&with_android_client(&anonymous), &stdout, &stderr);
-            if code != 0 {
-                code = run(&anonymous, &stdout, &stderr);
+        if code != 0 && code != 127 {
+            for args in single_video_fallback_args(&fast, &err_text, false) {
+                if let Some((fallback_code, fallback_data, fallback_err)) = captured_quiet(&args)
+                    && fallback_code == 0
+                {
+                    code = 0;
+                    data = fallback_data;
+                    err_text = fallback_err;
+                    break;
+                }
             }
         }
+        if code == 127 {
+            eprintln!("gputube: cannot run yt-dlp");
+        }
+        if !err_text.is_empty() {
+            let _ = stderr.write_all(err_text.as_bytes());
+        }
+        log("full lookup");
+        done(if (&stdout).write_all(&for_mpv(data)).is_ok() { code } else { 1 });
+    }
+    let code = run(&fast, &stdout, &stderr);
+    if code != 0 && jar.is_some() {
+        // Not rerun (it may have printed half a list), but the next run shouldn't use them.
+        crate::backend::account::forget_kept();
     }
     if code == 127 {
         eprintln!("gputube: cannot run yt-dlp");
@@ -1035,16 +1141,28 @@ fn kept_cookies(args: &[String]) -> (Vec<String>, Option<PathBuf>) {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn live_cookie_error_retries_without_cookies() {
-        assert!(live_cookie_retry_needed("ERROR: [youtube] x: No video formats found!"));
-        assert!(live_cookie_retry_needed("Requested format is not available"));
-        assert!(live_cookie_retry_needed("This live event will begin in 5 minutes"));
-        assert!(!live_cookie_retry_needed("HTTP Error 403: Forbidden"));
-        let args: Vec<String> = ["--no-update", "--cookies-from-browser", "brave", "--cookies", "/tmp/c.txt", "--cookies=x", "--cookies-from-browser=firefox", "--format", "best", "--", "https://www.youtube.com/watch?v=live"]
-            .into_iter()
-            .map(String::from)
-            .collect();
+        assert!(live_cookie_retry_needed("ERROR: [youtube] x: No video formats found!", true));
+        assert!(!live_cookie_retry_needed("ERROR: [youtube] x: No video formats found!", false));
+        assert!(live_cookie_retry_needed("This live event will begin in 5 minutes", false));
+        assert!(live_cookie_retry_needed("Premieres in 2 hours: live stream", false));
+        assert!(!live_cookie_retry_needed("Requested format is not available", true));
+        assert!(!live_cookie_retry_needed("ERROR: [youtube] live123: HTTP Error 403", true));
+        assert!(!live_cookie_retry_needed("HTTP Error 403: Forbidden", true));
+        let args: Vec<String> = [
+            "--no-update", "--cookies-from-browser", "brave", "--cookies", "/tmp/c.txt", "--cookies=x",
+            "--cookies-from-browser=firefox", "--username", "u", "-u", "du", "--password=p", "-p", "dp",
+            "-2", "123456", "--twofactor", "654321", "--netrc", "-n", "--netrc-location", "/tmp/n",
+            "--netrc-cmd", "printf secret", "--netrc-cmd=printf secret", "--video-password", "v",
+            "--video-password=vp", "--ap-username", "apu", "--ap-password=app", "--ap-mso", "mso",
+            "--ap-list-mso", "--client-certificate", "cert", "--client-certificate-key=key",
+            "--client-certificate-password", "pw", "--format", "best", "--", "https://www.youtube.com/watch?v=live",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
         assert_eq!(
             without_cookies(&args),
             ["--no-update", "--format", "best", "--", "https://www.youtube.com/watch?v=live"]
@@ -1054,6 +1172,54 @@ mod tests {
         );
         let clean: Vec<String> = ["--format", "best", "--", "url"].into_iter().map(String::from).collect();
         assert_eq!(without_cookies(&clean), clean);
+        assert!(single_video_fallback_args(&args, "HTTP Error 403", true).is_empty());
+        assert!(single_video_fallback_args(&args, "No video formats found!", false).is_empty());
+        let fallbacks = single_video_fallback_args(&args, "No video formats found!", true);
+        assert_eq!(fallbacks.len(), 3);
+        assert!(fallbacks[0].contains(&"--cookies".to_string()));
+        assert!(!fallbacks[1].contains(&"--cookies".to_string()));
+        assert_eq!(fallbacks[2], without_cookies(&args));
+    }
+
+    #[test]
+    fn live_hls_adapts_combined_and_split_formats() {
+        let formats = serde_json::json!([
+            {"format_id": "301", "height": 1080, "protocol": "m3u8_native", "vcodec": "avc1", "url": "https://hls/301.m3u8", "tbr": 5552.6},
+            {"format_id": "300", "height": 720, "protocol": "m3u8_native", "vcodec": "avc1", "url": "https://hls/300.m3u8", "tbr": 2922.2},
+            {"format_id": "94", "height": 480, "protocol": "m3u8_native", "vcodec": "avc1", "url": "https://hls/94.m3u8", "tbr": 1282.5}
+        ]);
+        let combined = serde_json::json!({
+            "live_status": "is_live",
+            "is_live": true,
+            "format_id": "301",
+            "height": 1080,
+            "url": "https://hls/301.m3u8",
+            "formats": formats.clone(),
+        });
+        let slow = tune_live_with(serde_json::to_vec(&combined).unwrap(), |_| Some(3_000_000));
+        let slow: serde_json::Value = serde_json::from_slice(&slow).unwrap();
+        assert_eq!(slow["format_id"], "94");
+        assert_eq!(slow["url"], "https://hls/94.m3u8");
+        assert!(slow.get("requested_formats").is_none());
+        let fast = tune_live_with(serde_json::to_vec(&combined).unwrap(), |_| Some(10_000_000));
+        let fast: serde_json::Value = serde_json::from_slice(&fast).unwrap();
+        assert_eq!(fast["format_id"], "301");
+
+        let split = serde_json::json!({
+            "live_status": "is_live",
+            "is_live": true,
+            "format_id": "301+251",
+            "requested_formats": [
+                {"format_id": "301", "height": 1080, "protocol": "m3u8_native", "vcodec": "avc1", "url": "https://hls/301.m3u8", "tbr": 5552.6},
+                {"format_id": "251", "height": 0, "protocol": "m3u8_native", "vcodec": "none", "acodec": "opus", "url": "https://hls/251.m3u8"}
+            ],
+            "formats": formats.clone(),
+        });
+        let tuned = tune_live_with(serde_json::to_vec(&split).unwrap(), |_| Some(3_000_000));
+        let tuned: serde_json::Value = serde_json::from_slice(&tuned).unwrap();
+        assert_eq!(tuned["format_id"], "94+251");
+        assert_eq!(tuned["requested_formats"][0]["format_id"], "94");
+        assert_eq!(tuned["requested_formats"][1]["format_id"], "251");
     }
 
     #[test]

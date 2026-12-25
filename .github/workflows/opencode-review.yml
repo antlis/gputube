@@ -71,7 +71,7 @@ jobs:
             }
           }
           JSON
-          if opencode run --standalone --model "${OPENCODE_MODEL:-opencode-go/deepseek-v4.1-flash}" \
+          if opencode run --standalone --model "${OPENCODE_MODEL:-opencode-go/gpt-5.6-luna}" \
             --agent reviewer --file pr.diff \
             "Review the attached pull request diff. Focus on correctness, regressions, concurrency and UI-thread blocking, and security. For every finding, cite the changed new-file line as a Markdown link [path:line](https://github.com/${REPOSITORY}/blob/${HEAD_SHA}/path#Lline) and include a short fenced code snippet of the cited lines. Only link files and lines present in the diff." > review.md; then
             # Strip leaked model control tokens instead of discarding the review.
