@@ -335,6 +335,7 @@ impl GpuTube {
     pub(crate) fn request_delete_download(&mut self, id: &str, kind: DownloadKind, cx: &mut Context<Self>) {
         if !self.downloads_deleting && self.library.iter().any(|s| s.video.id == id && s.kind == kind) {
             self.confirm_delete_download = Some(vec![(id.to_string(), kind)]);
+            self.sync_embed();
             cx.notify();
         }
     }
@@ -344,6 +345,7 @@ impl GpuTube {
         let keys = self.selected_download_keys();
         if !self.downloads_deleting && !keys.is_empty() {
             self.confirm_delete_download = Some(keys);
+            self.sync_embed();
             cx.notify();
         }
     }
@@ -352,6 +354,7 @@ impl GpuTube {
     pub(crate) fn request_clean_all_downloads(&mut self, cx: &mut Context<Self>) {
         if !self.downloads_deleting && !self.library.is_empty() {
             self.confirm_delete_download = Some(self.library.iter().map(Saved::key).collect());
+            self.sync_embed();
             cx.notify();
         }
     }
@@ -370,11 +373,13 @@ impl GpuTube {
 
     pub(crate) fn approve_delete_download(&mut self, cx: &mut Context<Self>) {
         let keys = self.confirm_delete_download.take().unwrap_or_default();
+        self.sync_embed();
         self.delete_downloads(&keys, cx);
     }
 
     pub(crate) fn cancel_delete_download(&mut self, cx: &mut Context<Self>) {
         if self.confirm_delete_download.take().is_some() {
+            self.sync_embed();
             cx.notify();
         }
     }

@@ -274,9 +274,9 @@ stay saved on this device whichever mode you choose.
   them, and **Delete N selected** / **Clean all** beside the filter ask Yes/No before removing
   the selected files or every completed download) plus **Open download folder** in the
   right-click menu. A draggable separator under the queue resizes the queue and completed
-  panes, and **Retry N failed** retries every failed job at once; downloads resolve through
-  InnerTube (the app's login) when yt-dlp is bot-checked, and transient HTTP 403 / 429
-  data errors retry automatically.
+  panes, and **Retry N failed** retries every failed job at once; yt-dlp's visionOS client
+  downloads first, and when YouTube bot-checks or rejects it the job retries through InnerTube
+  (the app's login), then `android_producer`, with a fresh attempt for transient 403 / 429 errors.
   Rows in other lists show a **QUEUED**, percentage or **LOCAL** download badge. They play from
   the file, so also offline
   (and logged out). Playlist and channel headers have **Download all** (the active Videos,

@@ -1682,15 +1682,35 @@ fn parse_download_progress(line: &str) -> Option<DownloadProgress> {
     Some(DownloadProgress { percent: percent.clamp(0., 100.), detail: (!parts.is_empty()).then(|| parts.join(" · ")) })
 }
 
-/// Whether a yt-dlp download failure is worth retrying through another player client.
+/// Whether a yt-dlp download failure is worth retrying through another player client or InnerTube.
 fn should_fallback_download(err: &str) -> bool {
     let e = err.to_ascii_lowercase();
-    ["403", "forbidden", "429", "too many requests", "not a bot", "sign in to confirm"].iter().any(|needle| e.contains(needle))
+    [
+        "403",
+        "forbidden",
+        "429",
+        "too many requests",
+        "not a bot",
+        "sign in to confirm",
+        "no video formats found",
+        "requested format is not available",
+    ]
+    .iter()
+    .any(|needle| e.contains(needle))
 }
 
 enum DownloadSource<'a> {
     Client { name: &'a str, url: &'a str },
     Info(&'a std::path::Path),
+}
+
+/// Removes a download attempt's private temp directory once the attempt has ended.
+struct TempDir(std::path::PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn run_yt_dlp(
@@ -1714,9 +1734,21 @@ fn run_yt_dlp(
             "download:PROGRESS %(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._speed_str)s|%(progress._eta_str)s",
         ])
         .args(["--print", "after_move:FILE %(filepath)s"])
-        .arg("-P")
-        .arg(dir)
         .args(["-o", "%(title)s [%(id)s].%(ext)s"]);
+    static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let temp = dir.join(format!(
+        ".gputube-tmp-{}-{}",
+        std::process::id(),
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+    ));
+    if let Err(e) = std::fs::create_dir_all(&temp) {
+        return Err(format!("cannot create {}: {e}", temp.display()));
+    }
+    let _temp = TempDir(temp.clone());
+    // Each attempt gets its own temp path so fallback never resumes partial data from the
+    // failed source; yt-dlp moves finished files from temp into the download folder.
+    cmd.arg("-P").arg(dir)
+        .arg("--paths").arg(format!("temp:{}", temp.display()));
     if let Some(proxy) = crate::backend::proxy::url() {
         cmd.args(["--proxy", &proxy]);
     }
@@ -1842,6 +1874,16 @@ pub fn download(
     if cancel.load(Ordering::Relaxed) {
         return Err("Cancelled".into());
     }
+    // Fast path: let yt-dlp extract and download normally; retry through InnerTube and another
+    // client only when YouTube bot-checks or rejects this attempt.
+    match run_yt_dlp(cfg, format, dir, cancel.clone(), DownloadSource::Client { name: "visionos", url }, &mut progress) {
+        Ok(file) => return Ok(file),
+        Err(e) if cancel.load(Ordering::Relaxed) || !should_fallback_download(&e) => return Err(e),
+        Err(_) => {}
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
     // InnerTube answers with direct formats even when YouTube bot-checks yt-dlp or blocks the
     // media request. Reloading that answer in yt-dlp keeps its progress/merge/cancel machinery.
     if let Some(video_id) = parse_video_link(url).map(|l| l.id) {
@@ -1857,6 +1899,7 @@ pub fn download(
             if std::fs::write(&path, info).is_err() {
                 break;
             }
+            progress(DownloadProgress { percent: 0., detail: None });
             let result = run_yt_dlp(cfg, format, dir, cancel.clone(), DownloadSource::Info(&path), &mut progress);
             let _ = std::fs::remove_file(&path);
             if cancel.load(Ordering::Relaxed) {
@@ -1869,13 +1912,11 @@ pub fn download(
             }
         }
     }
-    let result = run_yt_dlp(cfg, format, dir, cancel.clone(), DownloadSource::Client { name: "visionos", url }, &mut progress);
-    match result {
-        Err(e) if !cancel.load(Ordering::Relaxed) && should_fallback_download(&e) => {
-            run_yt_dlp(cfg, format, dir, cancel, DownloadSource::Client { name: "android_producer", url }, &mut progress)
-        }
-        other => other,
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled".into());
     }
+    progress(DownloadProgress { percent: 0., detail: None });
+    run_yt_dlp(cfg, format, dir, cancel, DownloadSource::Client { name: "android_producer", url }, &mut progress)
 }
 
 #[cfg(test)]
@@ -1954,6 +1995,8 @@ mod tests {
         assert!(should_fallback_download("unable to download video data: HTTP Error 403: Forbidden"));
         assert!(should_fallback_download("HTTP Error 429"));
         assert!(should_fallback_download("Sign in to confirm you’re not a bot."));
+        assert!(should_fallback_download("ERROR: [youtube] x: No video formats found"));
+        assert!(should_fallback_download("Requested format is not available"));
         assert!(!should_fallback_download("This live event has ended"));
         assert!(!should_fallback_download("Cancelled"));
     }
