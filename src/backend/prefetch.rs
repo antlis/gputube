@@ -740,27 +740,42 @@ fn probe_hls(format: &serde_json::Value) -> Option<u64> {
 /// Remove cookie and other credential flags before `--` for an anonymous retry.
 #[cfg(unix)]
 fn without_cookies(args: &[String]) -> Vec<String> {
+    const VALUE_FLAGS: &[&str] = &[
+        "--cookies",
+        "--cookies-from-browser",
+        "--username",
+        "-u",
+        "--password",
+        "-p",
+        "--twofactor",
+        "-2",
+        "--netrc-location",
+        "--netrc-cmd",
+        "--video-password",
+        "--ap-mso",
+        "--ap-username",
+        "--ap-password",
+        "--client-certificate",
+        "--client-certificate-key",
+        "--client-certificate-password",
+    ];
+    const BOOLEAN_FLAGS: &[&str] = &["--netrc", "-n", "--ap-list-mso"];
     let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
     let mut out = Vec::with_capacity(args.len());
     let mut i = 0;
     while i < args.len() {
-        if i < end
-            && matches!(
-                args[i].as_str(),
-                "--cookies" | "--cookies-from-browser" | "--username" | "--password" | "--netrc-location"
-            )
-        {
+        if i < end && VALUE_FLAGS.contains(&args[i].as_str()) {
             i += if i + 1 < args.len() && args[i + 1] != "--" { 2 } else { 1 };
             continue;
         }
-        if i < end && args[i] == "--netrc" {
+        if i < end && BOOLEAN_FLAGS.contains(&args[i].as_str()) {
             i += 1;
             continue;
         }
         if i < end
-            && ["--cookies=", "--cookies-from-browser=", "--username=", "--password=", "--netrc-location="]
+            && VALUE_FLAGS
                 .iter()
-                .any(|prefix| args[i].starts_with(prefix))
+                .any(|flag| args[i].strip_prefix(flag).is_some_and(|rest| rest.starts_with('=')))
         {
             i += 1;
             continue;
@@ -772,16 +787,19 @@ fn without_cookies(args: &[String]) -> Vec<String> {
 }
 
 /// A cookie-authenticated yt-dlp lookup can report no formats for a public live stream that
-/// anonymous yt-dlp still resolves; retry only for that failure shape.
+/// anonymous yt-dlp still resolves; retry only for that failure shape, and treat a bare
+/// "no formats" error as live only when the caller already identified a live stream.
 #[cfg(unix)]
-fn live_cookie_retry_needed(error: &str) -> bool {
+fn live_cookie_retry_needed(error: &str, live_hint: bool) -> bool {
     let lower = error.to_ascii_lowercase();
-    lower.contains("no video formats found") || lower.contains("this live event") || lower.contains("live stream")
+    lower.contains("this live event")
+        || lower.contains("live stream")
+        || (live_hint && lower.contains("no video formats found"))
 }
 
 #[cfg(unix)]
-fn single_video_fallback_args(fast: &[String], error: &str) -> Vec<Vec<String>> {
-    if !live_cookie_retry_needed(error) {
+fn single_video_fallback_args(fast: &[String], error: &str, live_hint: bool) -> Vec<Vec<String>> {
+    if !live_cookie_retry_needed(error, live_hint) {
         return Vec::new();
     }
     let anonymous = without_cookies(fast);
@@ -798,8 +816,9 @@ fn retry_anonymous_capture(
     fast: &[String],
     answer: Option<(i32, Vec<u8>, String)>,
     _stderr: &File,
+    live_hint: bool,
 ) -> Option<(i32, Vec<u8>, String)> {
-    let failed_live = answer.as_ref().is_some_and(|(code, _, error)| *code != 0 && *code != 127 && live_cookie_retry_needed(error));
+    let failed_live = answer.as_ref().is_some_and(|(code, _, error)| *code != 0 && *code != 127 && live_cookie_retry_needed(error, live_hint));
     if !failed_live {
         return answer;
     }
@@ -899,7 +918,7 @@ pub fn run_shim() -> ! {
             answer = captured(&with_android_client(&fast), &stderr).filter(|(code, _, _)| *code == 0).or(answer);
         }
         if ask.is_some() {
-            answer = retry_anonymous_capture(&fast, answer, &stderr);
+            answer = retry_anonymous_capture(&fast, answer, &stderr, direct_live.is_some());
         }
         let (code, json, err_text) = answer.unwrap_or((1, Vec::new(), String::new()));
         log("full lookup");
@@ -933,7 +952,7 @@ pub fn run_shim() -> ! {
                 let _ = stderr.write_all(err_text.as_bytes());
             }
         }
-        answer = retry_anonymous_capture(&fast, answer, &stderr);
+        answer = retry_anonymous_capture(&fast, answer, &stderr, live_detected);
         let (code, json, err_text) = answer.unwrap_or((1, Vec::new(), String::new()));
         log("full lookup");
         if code == 127 {
@@ -958,7 +977,7 @@ pub fn run_shim() -> ! {
             crate::backend::account::forget_kept();
         }
         if code != 0 && code != 127 {
-            for args in single_video_fallback_args(&fast, &err_text) {
+            for args in single_video_fallback_args(&fast, &err_text, false) {
                 if let Some((fallback_code, fallback_data, fallback_err)) = captured_quiet(&args)
                     && fallback_code == 0
                 {
@@ -1125,16 +1144,25 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn live_cookie_error_retries_without_cookies() {
-        assert!(live_cookie_retry_needed("ERROR: [youtube] x: No video formats found!"));
-        assert!(live_cookie_retry_needed("This live event will begin in 5 minutes"));
-        assert!(live_cookie_retry_needed("Premieres in 2 hours: live stream"));
-        assert!(!live_cookie_retry_needed("Requested format is not available"));
-        assert!(!live_cookie_retry_needed("ERROR: [youtube] live123: HTTP Error 403"));
-        assert!(!live_cookie_retry_needed("HTTP Error 403: Forbidden"));
-        let args: Vec<String> = ["--no-update", "--cookies-from-browser", "brave", "--cookies", "/tmp/c.txt", "--cookies=x", "--cookies-from-browser=firefox", "--username", "u", "--password=p", "--netrc", "--netrc-location", "/tmp/n", "--format", "best", "--", "https://www.youtube.com/watch?v=live"]
-            .into_iter()
-            .map(String::from)
-            .collect();
+        assert!(live_cookie_retry_needed("ERROR: [youtube] x: No video formats found!", true));
+        assert!(!live_cookie_retry_needed("ERROR: [youtube] x: No video formats found!", false));
+        assert!(live_cookie_retry_needed("This live event will begin in 5 minutes", false));
+        assert!(live_cookie_retry_needed("Premieres in 2 hours: live stream", false));
+        assert!(!live_cookie_retry_needed("Requested format is not available", true));
+        assert!(!live_cookie_retry_needed("ERROR: [youtube] live123: HTTP Error 403", true));
+        assert!(!live_cookie_retry_needed("HTTP Error 403: Forbidden", true));
+        let args: Vec<String> = [
+            "--no-update", "--cookies-from-browser", "brave", "--cookies", "/tmp/c.txt", "--cookies=x",
+            "--cookies-from-browser=firefox", "--username", "u", "-u", "du", "--password=p", "-p", "dp",
+            "-2", "123456", "--twofactor", "654321", "--netrc", "-n", "--netrc-location", "/tmp/n",
+            "--netrc-cmd", "printf secret", "--netrc-cmd=printf secret", "--video-password", "v",
+            "--video-password=vp", "--ap-username", "apu", "--ap-password=app", "--ap-mso", "mso",
+            "--ap-list-mso", "--client-certificate", "cert", "--client-certificate-key=key",
+            "--client-certificate-password", "pw", "--format", "best", "--", "https://www.youtube.com/watch?v=live",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
         assert_eq!(
             without_cookies(&args),
             ["--no-update", "--format", "best", "--", "https://www.youtube.com/watch?v=live"]
@@ -1144,8 +1172,9 @@ mod tests {
         );
         let clean: Vec<String> = ["--format", "best", "--", "url"].into_iter().map(String::from).collect();
         assert_eq!(without_cookies(&clean), clean);
-        assert!(single_video_fallback_args(&args, "HTTP Error 403").is_empty());
-        let fallbacks = single_video_fallback_args(&args, "No video formats found!");
+        assert!(single_video_fallback_args(&args, "HTTP Error 403", true).is_empty());
+        assert!(single_video_fallback_args(&args, "No video formats found!", false).is_empty());
+        let fallbacks = single_video_fallback_args(&args, "No video formats found!", true);
         assert_eq!(fallbacks.len(), 3);
         assert!(fallbacks[0].contains(&"--cookies".to_string()));
         assert!(!fallbacks[1].contains(&"--cookies".to_string()));
