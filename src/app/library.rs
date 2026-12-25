@@ -38,6 +38,22 @@ fn merge_loaded_library(current: &mut Vec<Saved>, loaded: Vec<Saved>, changed: b
         *current = loaded;
     }
 }
+/// Saved entries among `videos` whose cached presence is stale because the file is gone.
+fn stale_download_keys(
+    videos: &[Video],
+    library: &[Saved],
+    downloads_present: &HashMap<String, u8>,
+    kind: DownloadKind,
+) -> Vec<DownloadKey> {
+    let ids: HashSet<&str> = videos.iter().map(|v| v.id.as_str()).collect();
+    library
+        .iter()
+        .filter(|s| s.kind == kind && ids.contains(s.video.id.as_str()))
+        .filter(|s| downloads_present.get(&s.video.id).is_some_and(|bits| bits & kind.bit() != 0))
+        .filter(|s| !s.present())
+        .map(Saved::key)
+        .collect()
+}
 
 impl GpuTube {
     /// Keep failed jobs across restarts so they can still be retried.
@@ -115,6 +131,10 @@ impl GpuTube {
             self.notice = Some("That download is being deleted; try again once it finishes.".into());
             cx.notify();
             return;
+        }
+        let stale = stale_download_keys(std::slice::from_ref(&video), &self.library, &self.downloads_present, kind);
+        if !stale.is_empty() {
+            self.forget_downloads(&stale);
         }
         let downloaded = self.is_downloaded_kind(&video.id, kind);
         if self.downloads.enqueue(video.clone(), kind, None, downloaded) {
@@ -201,6 +221,10 @@ impl GpuTube {
             self.notice = Some(format!("No videos to download in {label}"));
             cx.notify();
             return;
+        }
+        let stale = stale_download_keys(&videos, &self.library, &self.downloads_present, kind);
+        if !stale.is_empty() {
+            self.forget_downloads(&stale);
         }
         let downloaded: HashSet<&str> = self
             .downloads_present
@@ -697,8 +721,8 @@ impl GpuTube {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{batch_dir_name, merge_loaded_library, DownloadKind, Saved, Video};
+ mod tests {
+    use super::{batch_dir_name, merge_loaded_library, stale_download_keys, DownloadKind, Saved, Video};
     use crate::app::present_saved;
 
     fn saved(path: String) -> Saved {
@@ -753,6 +777,28 @@ mod tests {
         ]);
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].path, file.to_string_lossy());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stale_download_keys_checks_the_saved_file() {
+        let root = std::env::temp_dir().join(format!("gputube-stale-downloads-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let kept = root.join("kept.mp4");
+        std::fs::write(&kept, b"x").unwrap();
+        let mut gone = saved(root.join("missing.mp4").to_string_lossy().into_owned());
+        gone.video.id = "gone".into();
+        let library = vec![saved(kept.to_string_lossy().into_owned()), gone];
+        let videos = vec![
+            Video { id: "vid".into(), title: "video".into(), channel: None, channel_url: None, duration: None, short: false, views: None, watched: None, live: false },
+            Video { id: "gone".into(), title: "gone".into(), channel: None, channel_url: None, duration: None, short: false, views: None, watched: None, live: false },
+        ];
+        let mut present = std::collections::HashMap::new();
+        present.insert("vid".to_string(), DownloadKind::Video.bit());
+        present.insert("gone".to_string(), DownloadKind::Video.bit());
+        let stale = stale_download_keys(&videos, &library, &present, DownloadKind::Video);
+        assert_eq!(stale, vec![("gone".to_string(), DownloadKind::Video)]);
         let _ = std::fs::remove_dir_all(&root);
     }
 
