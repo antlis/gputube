@@ -141,9 +141,11 @@ impl GpuTube {
         let gear = self.player_menu && self.gear_menu;
         let show_save = can_save && !self.player_menu;
         let queued = self.up_next.iter().any(|v| v.id == video.id);
-        let downloaded = self.library.iter().any(|s| s.video.id == video.id);
+        let video_downloaded = self.is_downloaded_kind(&video.id, DownloadKind::Video);
+        let audio_downloaded = self.is_downloaded_kind(&video.id, DownloadKind::Audio);
+        let downloaded = video_downloaded || audio_downloaded;
         let download_progress = self.downloads.active_label(&video.id);
-        let show_download = self.settings.download_button && !downloaded;
+        let show_download = self.settings.download_button && (!video_downloaded || !audio_downloaded);
         let icon_cell = |icon: &'static str| {
             div()
                 .size(px(16.))
@@ -452,10 +454,19 @@ impl GpuTube {
         let context_rows = 2;
         let flag = |on: bool| if on { 1. } else { 0. };
         let share_rows = flag(self.settings.share_button) + flag(self.settings.share_time_button);
+        let download_actions = if show_download {
+            if download_progress.is_some() {
+                1.
+            } else {
+                flag(!video_downloaded) + flag(!audio_downloaded)
+            }
+        } else {
+            0.
+        };
         let action_rows = 3.
             + flag(self.settings.browser_button)
-            + flag(show_download) * 2.
-            + flag(downloaded) * 2.
+            + download_actions
+            + flag(downloaded)
             + share_rows
             + flag(self.menu_history)
             + flag(self.menu_playlist.is_some());
@@ -743,20 +754,26 @@ impl GpuTube {
                                 .child(status),
                         )
                     } else {
-                        let v_download = video.clone();
-                        let v_download_audio = video.clone();
-                        d.child(
-                            row("video-menu-download", Some("download"), "Download".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
-                                this.close_video_menu(cx);
-                                this.download(v_download.clone(), cx);
-                            }),
-                        )
-                        .child(
-                            row("video-menu-download-audio", Some("music"), "Download audio only".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
-                                this.close_video_menu(cx);
-                                this.download_audio(v_download_audio.clone(), cx);
-                            }),
-                        )
+                        let mut d = d;
+                        if !video_downloaded {
+                            let v_download = video.clone();
+                            d = d.child(
+                                row("video-menu-download", Some("download"), "Download".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
+                                    this.close_video_menu(cx);
+                                    this.download(v_download.clone(), cx);
+                                }),
+                            );
+                        }
+                        if !audio_downloaded {
+                            let v_download_audio = video.clone();
+                            d = d.child(
+                                row("video-menu-download-audio", Some("music"), "Download audio only".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
+                                    this.close_video_menu(cx);
+                                    this.download_audio(v_download_audio.clone(), cx);
+                                }),
+                            );
+                        }
+                        d
                     }
                 })
                 .when(downloaded, |d| {

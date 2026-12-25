@@ -1993,8 +1993,8 @@ def run_downloads_case(theme, root, out_dir):
                 def delete_download_from_menu():
                     session.right_click(150, 110)
                     time.sleep(0.4)
-                    # The fourth clickable row is Delete downloaded file.
-                    click_menu_row(3)
+                    # After a video download, Download audio only still precedes Delete downloaded file.
+                    click_menu_row(4)
 
                 time.sleep(0.8)
                 lw = int(session.w * 0.45)

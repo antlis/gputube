@@ -932,10 +932,17 @@ impl GpuTube {
                 if queued { "Remove from Up next" } else { "Add to Up next" },
                 JumpAction::ToggleQueue,
             ));
-            let downloaded = self.library.iter().any(|s| s.video.id == video.id);
-            if self.settings.download_button && !downloaded && !self.downloads.is_busy_or_done(&video.id) {
-                push_jump(&mut items, &mut seen, action("download", "download", "Download", JumpAction::Download));
-                push_jump(&mut items, &mut seen, action("download-audio", "music", "Download audio only", JumpAction::DownloadAudio));
+            if self.settings.download_button {
+                if !self.is_downloaded_kind(&video.id, DownloadKind::Video)
+                    && !self.downloads.is_busy_or_done(&video.id, DownloadKind::Video)
+                {
+                    push_jump(&mut items, &mut seen, action("download", "download", "Download", JumpAction::Download));
+                }
+                if !self.is_downloaded_kind(&video.id, DownloadKind::Audio)
+                    && !self.downloads.is_busy_or_done(&video.id, DownloadKind::Audio)
+                {
+                    push_jump(&mut items, &mut seen, action("download-audio", "music", "Download audio only", JumpAction::DownloadAudio));
+                }
             }
             push_jump(&mut items, &mut seen, action("separate", "pip", "Play in separate window", JumpAction::PlaySeparate));
             if !self.local_data() && let Some(st) = self.current_status() {

@@ -405,15 +405,16 @@ impl GpuTube {
 
     /// Active, queued and failed/cancelled jobs, plus per-playlist/channel batch progress.
     fn render_download_jobs(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let jobs: Arc<[Download]> = self
+        let rows: Arc<[usize]> = self
             .downloads
             .jobs
             .iter()
-            .filter(|j| j.state != DownloadState::Completed)
-            .cloned()
+            .enumerate()
+            .filter(|(_, j)| j.state != DownloadState::Completed)
+            .map(|(i, _)| i)
             .collect::<Vec<_>>()
             .into();
-        if jobs.is_empty() {
+        if rows.is_empty() {
             return None;
         }
         let mut panel = div()
@@ -474,17 +475,25 @@ impl GpuTube {
                 .child("Session only"),
         );
         let scrollbars = self.settings.scrollbars;
-        let rows = jobs.clone();
+        let row_count = rows.len();
         panel = panel.child(
             div()
-                .h(px((jobs.len() as f32 * JOB_ROW_H).min(240.)))
+                .h(px((row_count as f32 * JOB_ROW_H).min(240.)))
                 .w_full()
                 .child(
                     uniform_list(
                         "download-jobs",
-                        jobs.len(),
+                        row_count,
                         cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
-                            range.map(|i| this.download_job_row(&rows[i], i, cx)).collect()
+                            range
+                                .map(|i| {
+                                    let job = rows.get(i).and_then(|&idx| this.downloads.jobs.get(idx)).cloned();
+                                    job.map_or_else(
+                                        || div().into_any_element(),
+                                        |job| this.download_job_row(&job, i, cx),
+                                    )
+                                })
+                                .collect()
                         }),
                     )
                     .size_full()
@@ -496,35 +505,32 @@ impl GpuTube {
 
     fn download_job_row(&mut self, job: &Download, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let thumb = self.video_thumb(&job.video, 64., 36., px(4.), cx);
-        let id = job.video.id.clone();
+        let attempt = job.attempt;
         let mut actions = div().flex().flex_none().items_center().gap_1();
         match job.state {
             DownloadState::Queued | DownloadState::Downloading => {
-                let cancel_id = id.clone();
                 actions = actions.child(
                     self.download_job_button(("download-cancel", i), "close", "Cancel download")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.cancel_download(&cancel_id, cx);
+                            this.cancel_download(attempt, cx);
                         })),
                 );
             }
             DownloadState::Failed | DownloadState::Cancelled => {
-                let retry_id = id.clone();
-                let remove_id = id.clone();
                 actions = actions
                     .child(
                         self.download_job_button(("download-retry", i), "refresh", "Retry download")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.retry_download(&retry_id, cx);
+                                this.retry_download(attempt, cx);
                             })),
                     )
                     .child(
                         self.download_job_button(("download-remove", i), "trash", "Remove from queue")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.remove_download_job(&remove_id, cx);
+                                this.remove_download_job(attempt, cx);
                             })),
                     );
             }
@@ -740,7 +746,7 @@ impl GpuTube {
             .join("  ·  ");
         let thumb = self.video_thumb(&video, THUMB_W, THUMB_H, px(THUMB_RADIUS), cx);
         let downloaded = self.is_downloaded(&video.id);
-        let active_download = self.downloads.job(&video.id).filter(|j| j.is_pending()).map(|j| {
+        let active_download = self.downloads.pending_job(&video.id).map(|j| {
             let label = match j.state {
                 DownloadState::Queued => "QUEUED".to_string(),
                 _ if j.cancel_requested => "CANCELLING".to_string(),
@@ -854,7 +860,7 @@ impl GpuTube {
                                     .tooltip(tip_left(title_tip)),
                             )
                             .when_some(download_badge, |d, (label, note)| {
-                                let active = self.downloads.job(&video.id).is_some_and(|j| j.is_pending());
+                                let active = self.downloads.pending_job(&video.id).is_some();
                                 let color = if active { themed(ACCENT_TEXT) } else { themed(MUTED) };
                                 d.child(
                                     div()

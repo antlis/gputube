@@ -1758,6 +1758,11 @@ pub fn download(
             file = Some(f.to_string());
         }
     }
+    if cancel.load(Ordering::Relaxed) {
+        if let Ok(mut child) = child.lock() {
+            let _ = child.kill();
+        }
+    }
     stop.store(true, Ordering::Relaxed);
     let _ = watcher.join();
     let status = child.lock().expect("child lock").wait();

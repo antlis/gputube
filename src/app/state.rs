@@ -372,6 +372,8 @@ impl Connect {
 pub(crate) struct Saved {
     pub(crate) video: Video,
     pub(crate) path: String,
+    #[serde(default)]
+    pub(crate) kind: DownloadKind,
 }
 
 impl Saved {
@@ -400,8 +402,9 @@ pub(crate) enum DownloadState {
 }
 
 /// Whether a download saves the video or only its audio.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) enum DownloadKind {
+    #[default]
     Video,
     Audio,
 }
@@ -482,7 +485,7 @@ pub(crate) struct DownloadBatchSummary {
 }
 
 pub(crate) enum DownloadFinish {
-    Completed(Video, String),
+    Completed(Video, DownloadKind, String),
     Failed,
     Cancelled,
     Ignored,
@@ -512,21 +515,22 @@ impl DownloadQueue {
         self.next_batch
     }
 
-    pub(crate) fn job(&self, id: &str) -> Option<&Download> {
-        self.jobs.iter().find(|j| j.video.id == id)
+    pub(crate) fn pending_job(&self, id: &str) -> Option<&Download> {
+        self.jobs
+            .iter()
+            .find(|j| j.video.id == id && j.state == DownloadState::Downloading)
+            .or_else(|| self.jobs.iter().find(|j| j.video.id == id && j.state == DownloadState::Queued))
     }
 
     pub(crate) fn active_label(&self, id: &str) -> Option<String> {
-        let job = self.job(id)?;
-        match job.state {
-            DownloadState::Queued | DownloadState::Downloading => Some(job.status()),
-            _ => None,
-        }
+        self.pending_job(id).map(Download::status)
     }
 
-    pub(crate) fn is_busy_or_done(&self, id: &str) -> bool {
+    pub(crate) fn is_busy_or_done(&self, id: &str, kind: DownloadKind) -> bool {
         self.jobs.iter().any(|j| {
-            j.video.id == id && matches!(j.state, DownloadState::Queued | DownloadState::Downloading | DownloadState::Completed)
+            j.video.id == id
+                && j.kind == kind
+                && matches!(j.state, DownloadState::Queued | DownloadState::Downloading | DownloadState::Completed)
         })
     }
 
@@ -545,11 +549,11 @@ impl DownloadQueue {
     /// Add a video unless it is already downloaded, queued, active or completed. A failed or
     /// cancelled job for the same video is retried in place; `batch` replaces its metadata.
     pub(crate) fn enqueue(&mut self, video: Video, kind: DownloadKind, batch: Option<DownloadBatch>, downloaded: bool) -> bool {
-        if downloaded || self.is_busy_or_done(&video.id) {
+        if downloaded || self.is_busy_or_done(&video.id, kind) {
             return false;
         }
         let attempt = self.fresh_attempt();
-        if let Some(job) = self.jobs.iter_mut().find(|j| j.video.id == video.id) {
+        if let Some(job) = self.jobs.iter_mut().find(|j| j.video.id == video.id && j.kind == kind) {
             *job = Download::new(video, kind, batch, attempt);
         } else {
             self.jobs.push(Download::new(video, kind, batch, attempt));
@@ -583,8 +587,8 @@ impl DownloadQueue {
         true
     }
 
-    pub(crate) fn cancel(&mut self, id: &str) -> bool {
-        let Some(job) = self.jobs.iter_mut().find(|j| j.video.id == id) else { return false };
+    pub(crate) fn cancel(&mut self, attempt: u64) -> bool {
+        let Some(job) = self.jobs.iter_mut().find(|j| j.attempt == attempt) else { return false };
         match job.state {
             DownloadState::Queued => {
                 job.state = DownloadState::Cancelled;
@@ -600,8 +604,8 @@ impl DownloadQueue {
         }
     }
 
-    pub(crate) fn retry(&mut self, id: &str) -> bool {
-        let Some(i) = self.jobs.iter().position(|j| j.video.id == id) else { return false };
+    pub(crate) fn retry(&mut self, attempt: u64) -> bool {
+        let Some(i) = self.jobs.iter().position(|j| j.attempt == attempt) else { return false };
         if !matches!(self.jobs[i].state, DownloadState::Failed | DownloadState::Cancelled) {
             return false;
         }
@@ -613,8 +617,8 @@ impl DownloadQueue {
         true
     }
 
-    pub(crate) fn remove(&mut self, id: &str) -> bool {
-        let Some(i) = self.jobs.iter().position(|j| j.video.id == id) else { return false };
+    pub(crate) fn remove(&mut self, attempt: u64) -> bool {
+        let Some(i) = self.jobs.iter().position(|j| j.attempt == attempt) else { return false };
         if self.jobs[i].is_pending() {
             return false;
         }
@@ -640,7 +644,7 @@ impl DownloadQueue {
                 job.state = DownloadState::Completed;
                 job.progress = 100.;
                 job.result = Some(Ok(path.clone()));
-                DownloadFinish::Completed(job.video.clone(), path)
+                DownloadFinish::Completed(job.video.clone(), job.kind, path)
             }
             Err(e) => {
                 job.state = DownloadState::Failed;
@@ -856,29 +860,38 @@ mod tests {
             total,
         });
         assert!(queue.enqueue(download_video("a"), DownloadKind::Audio, batch(DownloadKind::Audio, 1, 2), false));
+        assert!(queue.enqueue(download_video("a"), DownloadKind::Video, None, false));
         assert!(!queue.enqueue(download_video("a"), DownloadKind::Video, None, false));
         assert!(!queue.enqueue(download_video("b"), DownloadKind::Video, None, true));
         assert!(queue.enqueue(download_video("b"), DownloadKind::Video, batch(DownloadKind::Video, 2, 2), false));
-        assert_eq!(queue.pending_count(), 2);
+        assert_eq!(queue.pending_count(), 3);
         let (_, kind_a, attempt_a, cancel_a) = queue.mark_downloading(0).unwrap();
         assert_eq!(kind_a, DownloadKind::Audio);
-        let (_, _, attempt_b, _) = queue.mark_downloading(1).unwrap();
+        let (_, kind_av, attempt_av, _) = queue.mark_downloading(1).unwrap();
+        assert_eq!(kind_av, DownloadKind::Video);
+        let (_, _, attempt_b, _) = queue.mark_downloading(2).unwrap();
         assert!(queue.update_progress("a", attempt_a, 42., Some("1 MiB/s".into())));
-        assert!(queue.cancel("a"));
+        assert!(queue.cancel(attempt_a));
         assert!(cancel_a.load(std::sync::atomic::Ordering::Relaxed));
         let finish = queue.finish("a", attempt_a, Err("Cancelled".into()));
         assert!(matches!(finish, DownloadFinish::Cancelled));
-        assert_eq!(queue.job("a").unwrap().state, DownloadState::Cancelled);
-        assert!(queue.retry("a"));
-        assert_eq!(queue.job("a").unwrap().state, DownloadState::Queued);
-        assert_eq!(queue.job("a").unwrap().kind, DownloadKind::Audio);
-        let (_, _, attempt_a2, _) = queue.mark_downloading(0).unwrap();
+        fn audio_job(q: &DownloadQueue) -> &Download {
+            q.jobs.iter().find(|j| j.video.id == "a" && j.kind == DownloadKind::Audio).unwrap()
+        }
+        assert_eq!(audio_job(&queue).state, DownloadState::Cancelled);
+        assert!(queue.retry(attempt_a));
+        assert_eq!(audio_job(&queue).state, DownloadState::Queued);
+        let audio_idx = queue.jobs.iter().position(|j| j.video.id == "a" && j.kind == DownloadKind::Audio).unwrap();
+        let (_, _, attempt_a2, _) = queue.mark_downloading(audio_idx).unwrap();
         assert!(matches!(queue.finish("a", attempt_a2, Err("network down".into())), DownloadFinish::Failed));
-        assert_eq!(queue.job("a").unwrap().state, DownloadState::Failed);
-        assert!(queue.retry("a"));
-        assert_eq!(queue.job("a").unwrap().state, DownloadState::Queued);
-        assert!(matches!(queue.finish("b", attempt_b, Ok("/tmp/b.mp4".into())), DownloadFinish::Completed(_, _)));
-        assert_eq!(queue.job("b").unwrap().state, DownloadState::Completed);
+        assert_eq!(audio_job(&queue).state, DownloadState::Failed);
+        assert!(queue.retry(attempt_a2));
+        assert_eq!(audio_job(&queue).state, DownloadState::Queued);
+        assert!(matches!(queue.finish("b", attempt_b, Ok("/tmp/b.mp4".into())), DownloadFinish::Completed(_, DownloadKind::Video, _)));
+        assert_eq!(queue.jobs.iter().find(|j| j.video.id == "b").unwrap().state, DownloadState::Completed);
+        assert_eq!(queue.pending_job("a").unwrap().kind, DownloadKind::Video);
+        assert!(queue.is_busy_or_done("a", DownloadKind::Video));
+        assert!(queue.is_busy_or_done("a", DownloadKind::Audio));
         assert!(queue.has_visible_jobs());
         let summary = queue.batch_summaries();
         assert_eq!(summary.len(), 2);
@@ -886,9 +899,13 @@ mod tests {
         assert_eq!((audio.completed, audio.queued, audio.total), (0, 1, 2));
         let video = summary.iter().find(|s| s.kind == DownloadKind::Video).unwrap();
         assert_eq!((video.completed, video.queued, video.total), (1, 0, 2));
-        assert!(!queue.remove("a"));
-        assert!(queue.cancel("a"));
-        assert!(queue.remove("a"));
+        assert!(!queue.remove(attempt_av));
+        assert!(queue.cancel(attempt_av));
+        assert!(matches!(queue.finish("a", attempt_av, Err("Cancelled".into())), DownloadFinish::Cancelled));
+        assert!(queue.remove(attempt_av));
+        let queued_audio = audio_job(&queue).attempt;
+        assert!(queue.cancel(queued_audio));
+        assert!(queue.remove(queued_audio));
         assert!(!queue.has_visible_jobs());
 
         let mut same_title = DownloadQueue::default();

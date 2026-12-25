@@ -42,7 +42,7 @@ impl GpuTube {
     }
 
     fn download_kind(&mut self, video: Video, kind: DownloadKind, cx: &mut Context<Self>) {
-        let downloaded = self.is_downloaded(&video.id);
+        let downloaded = self.is_downloaded_kind(&video.id, kind);
         if self.downloads.enqueue(video.clone(), kind, None, downloaded) {
             let what = if kind == DownloadKind::Audio { "Queued audio download" } else { "Queued download" };
             self.notice = Some(format!("{what}: {}", video.title));
@@ -130,13 +130,13 @@ impl GpuTube {
         let downloaded: HashSet<&str> = self
             .library
             .iter()
-            .filter(|s| std::path::Path::new(&s.path).is_file())
+            .filter(|s| s.kind == kind && std::path::Path::new(&s.path).is_file())
             .map(|s| s.video.id.as_str())
             .collect();
         let mut eligible = Vec::new();
         let mut skipped = 0usize;
         for video in videos {
-            if downloaded.contains(video.id.as_str()) || self.downloads.is_busy_or_done(&video.id) {
+            if downloaded.contains(video.id.as_str()) || self.downloads.is_busy_or_done(&video.id, kind) {
                 skipped += 1;
             } else {
                 eligible.push(video);
@@ -209,8 +209,8 @@ impl GpuTube {
                 let updated = this
                     .update(cx, |this, cx| {
                         if let Some(result) = result {
-                            if let DownloadFinish::Completed(video, path) = this.downloads.finish(&id, attempt, result) {
-                                this.add_to_library(video, path);
+                            if let DownloadFinish::Completed(video, kind, path) = this.downloads.finish(&id, attempt, result) {
+                                this.add_to_library(video, kind, path);
                             }
                             this.pump_downloads(cx);
                         } else {
@@ -227,21 +227,21 @@ impl GpuTube {
         .detach();
     }
 
-    pub(crate) fn cancel_download(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.downloads.cancel(id) {
+    pub(crate) fn cancel_download(&mut self, attempt: u64, cx: &mut Context<Self>) {
+        if self.downloads.cancel(attempt) {
             cx.notify();
         }
     }
 
-    pub(crate) fn retry_download(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.downloads.retry(id) {
+    pub(crate) fn retry_download(&mut self, attempt: u64, cx: &mut Context<Self>) {
+        if self.downloads.retry(attempt) {
             self.pump_downloads(cx);
             cx.notify();
         }
     }
 
-    pub(crate) fn remove_download_job(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.downloads.remove(id) {
+    pub(crate) fn remove_download_job(&mut self, attempt: u64, cx: &mut Context<Self>) {
+        if self.downloads.remove(attempt) {
             self.after_download_removed(cx);
         }
     }
@@ -260,9 +260,9 @@ impl GpuTube {
     }
 
     /// A finished download goes to the top of the library (replacing an older copy).
-    pub(crate) fn add_to_library(&mut self, video: Video, path: String) {
-        self.library.retain(|s| s.video.id != video.id);
-        self.library.insert(0, Saved { video, path });
+    pub(crate) fn add_to_library(&mut self, video: Video, kind: DownloadKind, path: String) {
+        self.library.retain(|s| s.video.id != video.id || s.kind != kind);
+        self.library.insert(0, Saved { video, path, kind });
         let _ = store::save_data_queued("downloads", self.library.clone());
     }
 
@@ -271,9 +271,14 @@ impl GpuTube {
         let before = self.library.len();
         self.library.retain(|s| std::path::Path::new(&s.path).exists());
         if self.library.len() != before {
-            let ids: HashSet<String> = self.library.iter().map(|s| s.video.id.clone()).collect();
-            self.downloads.jobs.retain(|j| j.state != DownloadState::Completed || ids.contains(&j.video.id));
-            self.downloads_selected.retain(|id| ids.contains(id));
+            let ids: HashSet<&str> = self.library.iter().map(|s| s.video.id.as_str()).collect();
+            let saved: HashSet<(&str, DownloadKind)> = self.library.iter().map(|s| (s.video.id.as_str(), s.kind)).collect();
+            self.downloads.jobs.retain(|j| {
+                j.state != DownloadState::Completed
+                    || !ids.contains(j.video.id.as_str())
+                    || saved.contains(&(j.video.id.as_str(), j.kind))
+            });
+            self.downloads_selected.retain(|id| ids.contains(id.as_str()));
             let _ = store::save_data_queued("downloads", self.library.clone());
         }
     }
@@ -339,14 +344,11 @@ impl GpuTube {
         if ids.is_empty() || self.downloads_deleting {
             return;
         }
-        let targets: Vec<(String, String)> = ids
+        let targets: Vec<(String, String)> = self
+            .library
             .iter()
-            .filter_map(|id| {
-                self.library
-                    .iter()
-                    .find(|s| s.video.id == *id)
-                    .map(|s| (id.clone(), s.path.clone()))
-            })
+            .filter(|s| ids.contains(&s.video.id))
+            .map(|s| (s.video.id.clone(), s.path.clone()))
             .collect();
         if targets.is_empty() {
             return;
@@ -435,9 +437,16 @@ impl GpuTube {
         }
     }
 
-    /// Whether this video's downloaded file is present.
+    /// Whether a downloaded file is present; video is preferred over audio.
     pub(crate) fn is_downloaded(&self, id: &str) -> bool {
         self.library.iter().any(|s| s.video.id == id && std::path::Path::new(&s.path).is_file())
+    }
+
+    /// Whether this video's download of `kind` is present.
+    pub(crate) fn is_downloaded_kind(&self, id: &str, kind: DownloadKind) -> bool {
+        self.library
+            .iter()
+            .any(|s| s.video.id == id && s.kind == kind && std::path::Path::new(&s.path).is_file())
     }
 
     /// The Downloads tab's videos, as the list filter narrows them.
@@ -449,7 +458,12 @@ impl GpuTube {
     pub(crate) fn media_path(&self, video: &Video) -> String {
         self.library
             .iter()
-            .find(|s| s.video.id == video.id && std::path::Path::new(&s.path).exists())
+            .find(|s| {
+                s.video.id == video.id
+                    && s.kind == DownloadKind::Video
+                    && std::path::Path::new(&s.path).exists()
+            })
+            .or_else(|| self.library.iter().find(|s| s.video.id == video.id && std::path::Path::new(&s.path).exists()))
             .map_or_else(|| video.url(), |s| s.path.clone())
     }
 }
