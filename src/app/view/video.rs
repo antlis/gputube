@@ -68,7 +68,7 @@ impl GpuTube {
             .into_iter()
             .flatten()
             .collect();
-            (video.live || !parts.is_empty()).then(|| {
+            (!parts.is_empty()).then(|| {
                 div()
                     .flex()
                     .flex_wrap()
@@ -76,8 +76,7 @@ impl GpuTube {
                     .gap_y_1()
                     .text_size(px(TEXT_META))
                     .text_color(themed(MUTED))
-                    .when(video.live, |d| d.child(div().mr_2().child(live_badge(true))))
-                    .when(!parts.is_empty(), |d| d.child(parts.join("  ·  ")))
+                    .child(parts.join("  ·  "))
             })
         };
 
@@ -91,18 +90,33 @@ impl GpuTube {
             .child({
                 // A DeArrow title, with YouTube's own under it, small.
                 let (title, original) = self.shown_title(&video, cx);
+                let display_title = if video.live {
+                    title.strip_prefix('🔴').map_or(title.clone(), |rest| rest.trim_start().to_string())
+                } else {
+                    title.clone()
+                };
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
                     .child(
                         div()
-                            .text_size(px(title_size))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .line_height(relative(1.25))
-                            .text_color(themed(TEXT))
-                            .line_clamp(2)
-                            .child(self.linked_text(format!("title-{}", video.id), title, cx)),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(title_size))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .line_height(relative(1.25))
+                                    .text_color(themed(TEXT))
+                                    .line_clamp(2)
+                                    .child(self.linked_text(format!("title-{}", video.id), display_title, cx)),
+                            )
+                            .when(video.live, |d| d.child(live_badge(true))),
                     )
                     .when_some(original, |d, o| d.child(div().text_xs().text_color(themed(MUTED)).truncate().child(format!("Original title: {o}"))))
             })

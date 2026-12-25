@@ -353,17 +353,22 @@ impl GpuTube {
     pub(crate) fn render_picker(&mut self, picker: Picker, window: &mut Window, cx: &mut Context<Self>, side_panel: bool) -> AnyElement {
         let title = self.current.as_ref().map(|v| v.title.clone()).unwrap_or_default();
         let focused = self.picker_focus.is_focused(window);
+        let chapters = self.chapter_list();
+        let has_chapters = picker == Picker::Chapters && !chapters.is_empty();
+        if picker == Picker::Chapters && !has_chapters && self.chapter_tab == ChapterTab::Chapters {
+            self.chapter_tab = ChapterTab::Transcript;
+        }
         let (heading, body) = match picker {
             Picker::Playlists => ("Save to playlist", self.playlist_picker_body(cx)),
             Picker::Chapters => (
                 "In this video",
                 match self.chapter_tab {
-                    ChapterTab::Chapters => self.render_chapters(self.chapter_list(), cx),
-                    ChapterTab::Transcript => self.render_transcript(cx),
+                    ChapterTab::Chapters if has_chapters => self.render_chapters(chapters, cx),
+                    _ => self.render_transcript(cx),
                 },
             ),
         };
-        let transcript_tab = picker == Picker::Chapters && self.chapter_tab == ChapterTab::Transcript;
+        let transcript_tab = picker == Picker::Chapters && (!has_chapters || self.chapter_tab == ChapterTab::Transcript);
         let placeholder = if transcript_tab { "Search transcript" } else { "Type to filter…" };
         let overlay = div()
             .id("picker-overlay")
@@ -409,7 +414,7 @@ impl GpuTube {
                     .line_clamp(2)
                     .child(title),
             )
-            .when(picker == Picker::Chapters, |d| {
+            .when(has_chapters, |d| {
                 d.child(
                     div()
                         .flex()

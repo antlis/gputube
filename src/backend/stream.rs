@@ -361,9 +361,22 @@ fn unlock_stream_urls(resp: &mut Value, player: &crate::backend::jsc::Player) ->
     Ok(())
 }
 
+fn live_stream_response(r: &Value) -> bool {
+    let vd = &r["videoDetails"];
+    vd["isLive"].as_bool() == Some(true)
+        || vd["isPostLiveDvr"].as_bool() == Some(true)
+        || r.pointer("/streamingData/adaptiveFormats")
+            .and_then(Value::as_array)
+            .is_some_and(|formats| {
+                formats.iter().any(|f| {
+                    f["url"].as_str().is_some_and(|u| u.contains("live=1") || u.contains("hang=1") || u.contains("noclen=1"))
+                })
+            })
+}
+
 fn playable(r: &Value) -> bool {
     r["playabilityStatus"]["status"].as_str() == Some("OK")
-        && r.pointer("/videoDetails/isLive").and_then(Value::as_bool) != Some(true)
+        && !live_stream_response(r)
         && r.pointer("/streamingData/adaptiveFormats").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
 }
 
@@ -662,7 +675,11 @@ fn storyboards(resp: &Value, duration: f64) -> Vec<Value> {
 }
 
 fn build(video_id: &str, resp: &Value, c: Choice, ua: &str, audio_pick: Option<&str>) -> Option<Vec<u8>> {
-    if !playable(resp) {
+    build_mode(video_id, resp, c, ua, audio_pick, false)
+}
+
+fn build_mode(video_id: &str, resp: &Value, c: Choice, ua: &str, audio_pick: Option<&str>, live_ok: bool) -> Option<Vec<u8>> {
+    if !live_ok && !playable(resp) {
         return None;
     }
     let details = &resp["videoDetails"];
@@ -670,10 +687,26 @@ fn build(video_id: &str, resp: &Value, c: Choice, ua: &str, audio_pick: Option<&
     if !(duration > 0.0) {
         return None;
     }
-    let fmts = formats(resp);
+    let mut fmts = formats(resp);
+    if live_ok {
+        // Direct live/DVR fallback: avoid the 1080p60 ~5 Mbps variant when a lighter stream exists.
+        const LIVE_FALLBACK_CAP: u64 = 2_500_000;
+        if fmts.iter().any(|f| !f.audio && f.bitrate > 0 && f.bitrate <= LIVE_FALLBACK_CAP) {
+            fmts.retain(|f| f.audio || (f.bitrate > 0 && f.bitrate <= LIVE_FALLBACK_CAP));
+        }
+    }
     let (video, audio) = pick(&fmts, c, audio_pick)?;
     let headers = json!({ "User-Agent": ua, "Origin": ORIGIN, "Referer": format!("{ORIGIN}/") });
     let title = details["title"].as_str().filter(|t| !t.is_empty() && *t != video_id);
+    let post_live_dvr = details["isPostLiveDvr"].as_bool() == Some(true);
+    let live_status = if !live_ok {
+        "not_live"
+    } else if post_live_dvr {
+        "was_live"
+    } else {
+        "is_live"
+    };
+    let is_live = live_ok && !post_live_dvr;
     let mut out = json!({
         "id": video_id,
         "title": title,
@@ -681,8 +714,8 @@ fn build(video_id: &str, resp: &Value, c: Choice, ua: &str, audio_pick: Option<&
         "channel_url": details["channelId"].as_str().map(|id| format!("{ORIGIN}/channel/{id}")),
         "view_count": details["viewCount"].as_str().and_then(|n| n.parse::<u64>().ok()),
         "duration": duration,
-        "live_status": "not_live",
-        "is_live": false,
+        "live_status": live_status,
+        "is_live": is_live,
         "http_headers": headers,
         "formats": storyboards(resp, duration),
         "gputube_deferred_chapters": true,
@@ -721,28 +754,54 @@ fn build(video_id: &str, resp: &Value, c: Choice, ua: &str, audio_pick: Option<&
     serde_json::to_vec(&out).ok()
 }
 
+pub(crate) enum Lookup {
+    Answer(Vec<u8>),
+    Live(Option<Vec<u8>>),
+    Unavailable,
+}
+
 /// Resolve `video_id` directly through InnerTube for `format_selector` (one of the selectors
-/// `backend::mpv::format_at` produces). A yt-dlp-shaped JSON answer on success.
-pub(crate) fn resolve(video_id: &str, format_selector: &str) -> Option<Vec<u8>> {
-    let c = choice(format_selector)?;
+/// `backend::mpv::format_at` produces). Live streams are reported separately so the yt-dlp shim
+/// can use its adaptive HLS retry instead of a fixed direct live stream.
+pub(crate) fn lookup(video_id: &str, format_selector: &str) -> Lookup {
+    let Some(c) = choice(format_selector) else { return Lookup::Unavailable };
     let audio_pick = audio_track_choice(video_id);
     let audio_pick = audio_pick.as_deref();
     if let Some(player_res) = player_response(video_id) {
+        if live_stream_response(&player_res) {
+            let fallback = build_mode(video_id, &player_res, c, VISION_UA, audio_pick, true);
+            return Lookup::Live(fallback);
+        }
         if let Some(out) = build(video_id, &player_res, c, VISION_UA, audio_pick) {
-            return Some(out);
+            return Lookup::Answer(out);
         }
     }
     // The TV client's URLs carry n/signature challenges which `backend::jsc` solves with
     // the built-in QuickJS engine when no Deno/Node is installed. Signed in, the TV client
     // also plays account-only videos; anonymous, it is a challenge-solving fallback.
-    let player = crate::backend::jsc::player().ok()?;
+    let Some(player) = crate::backend::jsc::player().ok() else { return Lookup::Unavailable };
     let token = crate::backend::oauth::access_token();
-    let mut tv = tv_player(video_id, token.as_deref(), player.sts).ok()?;
-    if !playable(&tv) {
-        return None;
+    let Some(mut tv) = tv_player(video_id, token.as_deref(), player.sts).ok() else { return Lookup::Unavailable };
+    if live_stream_response(&tv) {
+        return Lookup::Live(build_mode(video_id, &tv, c, TV_UA, audio_pick, true));
     }
-    unlock_stream_urls(&mut tv, &player).ok()?;
-    build(video_id, &tv, c, TV_UA, audio_pick)
+    if !playable(&tv) {
+        return Lookup::Unavailable;
+    }
+    if unlock_stream_urls(&mut tv, &player).is_err() {
+        return Lookup::Unavailable;
+    }
+    match build(video_id, &tv, c, TV_UA, audio_pick) {
+        Some(out) => Lookup::Answer(out),
+        None => Lookup::Unavailable,
+    }
+}
+
+pub(crate) fn resolve(video_id: &str, format_selector: &str) -> Option<Vec<u8>> {
+    match lookup(video_id, format_selector) {
+        Lookup::Answer(out) => Some(out),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -904,6 +963,60 @@ mod tests {
         assert!(list[0]["fragments"].as_array().unwrap().len() >= 1);
         assert!(list[0]["url"].as_str().unwrap().contains("storyboard3_L2"));
         assert!(list[2]["url"].as_str().unwrap().contains("storyboard3_L0"));
+    }
+
+    #[test]
+    fn live_and_live_dvr_responses_fall_back_to_ytdlp() {
+        let mut resp = json!({
+            "playabilityStatus": { "status": "OK" },
+            "videoDetails": { "isLiveContent": true, "isLowLatencyLiveStream": true, "isPostLiveDvr": true, "lengthSeconds": "22823" },
+            "streamingData": { "adaptiveFormats": [
+                { "itag": 299, "url": "https://example.test/videoplayback?live=1&hang=1&noclen=1" }
+            ] }
+        });
+        assert!(!playable(&resp));
+        resp["videoDetails"]["isLowLatencyLiveStream"] = json!(false);
+        resp["videoDetails"]["isPostLiveDvr"] = json!(false);
+        assert!(!playable(&resp));
+        resp["streamingData"]["adaptiveFormats"][0]["url"] = json!("https://example.test/videoplayback?id=normal");
+        assert!(playable(&resp));
+        // A finished live replay keeps isLowLatencyLiveStream but is ordinary VOD.
+        let replay = json!({
+            "playabilityStatus": { "status": "OK" },
+            "videoDetails": { "isLiveContent": true, "isLowLatencyLiveStream": true, "lengthSeconds": "22823" },
+            "streamingData": { "adaptiveFormats": [
+                { "itag": 299, "url": "https://example.test/videoplayback?id=normal" }
+            ] }
+        });
+        assert!(playable(&replay));
+    }
+
+    #[test]
+    fn direct_live_fallback_caps_the_high_bitrate_variant() {
+        let resp = json!({
+            "playabilityStatus": { "status": "OK" },
+            "videoDetails": {
+                "title": "Live", "author": "Channel", "channelId": "UCx", "lengthSeconds": "120",
+                "isLiveContent": true, "isPostLiveDvr": true
+            },
+            "streamingData": { "adaptiveFormats": [
+                { "itag": 299, "mimeType": "video/mp4; codecs=\"avc1\"", "width": 1920, "height": 1080, "fps": 60, "bitrate": 5144200, "url": "https://example/299?live=1" },
+                { "itag": 399, "mimeType": "video/mp4; codecs=\"avc1\"", "width": 1920, "height": 1080, "fps": 30, "bitrate": 2056000, "url": "https://example/399?live=1" },
+                { "itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a\"", "bitrate": 144000, "url": "https://example/140?live=1" }
+            ] }
+        });
+        let c = Choice { audio_only: false, max_height: Some(1080), skip_av1: false };
+        let out = build_mode("DF5NvZXFlQM", &resp, c, VISION_UA, None, true).unwrap();
+        let v: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["format_id"], "399+140");
+        assert_eq!(v["live_status"], "was_live");
+        assert_eq!(v["is_live"], false);
+        let mut active = resp.clone();
+        active["videoDetails"]["isPostLiveDvr"] = json!(false);
+        let out = build_mode("DF5NvZXFlQM", &active, c, VISION_UA, None, true).unwrap();
+        let v: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["live_status"], "is_live");
+        assert_eq!(v["is_live"], true);
     }
 
     #[test]
