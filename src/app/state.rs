@@ -529,8 +529,11 @@ impl DownloadQueue {
             .or_else(|| self.jobs.iter().find(|j| j.video.id == id && j.state == DownloadState::Queued))
     }
 
-    pub(crate) fn active_label(&self, id: &str) -> Option<String> {
-        self.pending_job(id).map(Download::status)
+    pub(crate) fn active_label(&self, id: &str, kind: DownloadKind) -> Option<String> {
+        self.jobs
+            .iter()
+            .find(|j| j.video.id == id && j.kind == kind && j.is_pending())
+            .map(Download::status)
     }
 
     pub(crate) fn is_busy_or_done(&self, id: &str, kind: DownloadKind) -> bool {

@@ -354,10 +354,11 @@ impl GpuTube {
         if keys.is_empty() || self.downloads_deleting {
             return;
         }
+        let key_set: HashSet<(&str, DownloadKind)> = keys.iter().map(|(id, kind)| (id.as_str(), *kind)).collect();
         let targets: Vec<(DownloadKey, String)> = self
             .library
             .iter()
-            .filter(|s| keys.contains(&s.key()))
+            .filter(|s| key_set.contains(&(s.video.id.as_str(), s.kind)))
             .map(|s| (s.key(), s.path.clone()))
             .collect();
         if targets.is_empty() {

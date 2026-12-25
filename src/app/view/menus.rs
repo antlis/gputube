@@ -144,8 +144,11 @@ impl GpuTube {
         let video_downloaded = self.is_downloaded_kind(&video.id, DownloadKind::Video);
         let audio_downloaded = self.is_downloaded_kind(&video.id, DownloadKind::Audio);
         let downloaded = video_downloaded || audio_downloaded;
-        let download_progress = self.downloads.active_label(&video.id);
-        let show_download = self.settings.download_button && (!video_downloaded || !audio_downloaded);
+        let video_progress = self.downloads.active_label(&video.id, DownloadKind::Video);
+        let audio_progress = self.downloads.active_label(&video.id, DownloadKind::Audio);
+        let show_video_download = !video_downloaded || video_progress.is_some();
+        let show_audio_download = !audio_downloaded || audio_progress.is_some();
+        let show_download = self.settings.download_button && (show_video_download || show_audio_download);
         let icon_cell = |icon: &'static str| {
             div()
                 .size(px(16.))
@@ -455,11 +458,7 @@ impl GpuTube {
         let flag = |on: bool| if on { 1. } else { 0. };
         let share_rows = flag(self.settings.share_button) + flag(self.settings.share_time_button);
         let download_actions = if show_download {
-            if download_progress.is_some() {
-                1.
-            } else {
-                flag(!video_downloaded) + flag(!audio_downloaded)
-            }
+            flag(show_video_download) + flag(show_audio_download)
         } else {
             0.
         };
@@ -741,23 +740,23 @@ impl GpuTube {
                     )
                 })
                 .when(show_download, |d| {
-                    if let Some(status) = download_progress {
-                        d.child(
-                            div()
-                                .id("video-menu-download")
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .px_3()
-                                .py_2()
-                                .text_sm()
-                                .text_color(themed(MUTED))
-                                .child(icon_cell("download"))
-                                .child(status),
-                        )
-                    } else {
-                        let mut d = d;
-                        if !video_downloaded {
+                    let mut d = d;
+                    if show_video_download {
+                        if let Some(status) = video_progress {
+                            d = d.child(
+                                div()
+                                    .id("video-menu-download")
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .px_3()
+                                    .py_2()
+                                    .text_sm()
+                                    .text_color(themed(MUTED))
+                                    .child(icon_cell("download"))
+                                    .child(status),
+                            );
+                        } else {
                             let v_download = video.clone();
                             d = d.child(
                                 row("video-menu-download", Some("download"), "Download".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
@@ -766,7 +765,23 @@ impl GpuTube {
                                 }),
                             );
                         }
-                        if !audio_downloaded {
+                    }
+                    if show_audio_download {
+                        if let Some(status) = audio_progress {
+                            d = d.child(
+                                div()
+                                    .id("video-menu-download-audio")
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .px_3()
+                                    .py_2()
+                                    .text_sm()
+                                    .text_color(themed(MUTED))
+                                    .child(icon_cell("music"))
+                                    .child(status),
+                            );
+                        } else {
                             let v_download_audio = video.clone();
                             d = d.child(
                                 row("video-menu-download-audio", Some("music"), "Download audio only".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
@@ -775,8 +790,8 @@ impl GpuTube {
                                 }),
                             );
                         }
-                        d
                     }
+                    d
                 })
                 .when(video_downloaded, |d| {
                     let id = video.id.clone();
