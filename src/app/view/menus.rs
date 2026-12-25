@@ -463,11 +463,12 @@ impl GpuTube {
             0.
         };
         let delete_rows = flag(video_downloaded) + flag(audio_downloaded);
+        let folder_rows = delete_rows;
         let action_rows = 3.
             + flag(self.settings.browser_button)
             + download_actions
             + delete_rows
-            + flag(downloaded)
+            + folder_rows
             + share_rows
             + flag(self.menu_history)
             + flag(self.menu_playlist.is_some());
@@ -813,12 +814,23 @@ impl GpuTube {
                         }),
                     )
                 })
-                .when(downloaded, |d| {
+                .when(video_downloaded, |d| {
                     let id = video.id.clone();
+                    let label = if audio_downloaded { "Open video download folder" } else { "Open download folder" };
                     d.child(
-                        row("video-menu-download-folder", Some("folder"), "Open download folder".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
+                        row("video-menu-download-folder", Some("folder"), label.into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
                             this.close_video_menu(cx);
-                            this.open_download_folder(&id, cx);
+                            this.open_download_folder(&id, DownloadKind::Video, cx);
+                        }),
+                    )
+                })
+                .when(audio_downloaded, |d| {
+                    let id = video.id.clone();
+                    let label = if video_downloaded { "Open audio download folder" } else { "Open download folder" };
+                    d.child(
+                        row("video-menu-download-folder-audio", Some("folder"), label.into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
+                            this.close_video_menu(cx);
+                            this.open_download_folder(&id, DownloadKind::Audio, cx);
                         }),
                     )
                 })

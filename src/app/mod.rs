@@ -414,6 +414,8 @@ pub(crate) struct GpuTube {
     downloads_deleting: bool,
     /// A background download-library file check is running.
     library_pruning: bool,
+    /// Incremented whenever the download library changes; stale prune results are discarded.
+    library_revision: u64,
     /// What the playlist field is for, the text typed in it; and the field's focus.
     pub(crate) playlist_edit: Option<(playlist_edit::PlaylistEdit, String)>,
     pub(crate) playlist_edit_focus: FocusHandle,
@@ -791,6 +793,7 @@ impl GpuTube {
             downloads_selected: HashSet::new(),
             downloads_deleting: false,
             library_pruning: false,
+            library_revision: 0,
             playlist_edit: None,
             playlist_edit_focus: cx.focus_handle(),
             confirm_clear_watched: false,

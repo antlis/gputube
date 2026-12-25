@@ -251,6 +251,7 @@ impl GpuTube {
     pub(crate) fn add_to_library(&mut self, video: Video, kind: DownloadKind, path: String) {
         self.library.retain(|s| s.video.id != video.id || s.kind != kind);
         self.library.insert(0, Saved { video, path, kind });
+        self.library_revision = self.library_revision.wrapping_add(1);
         let _ = store::save_data_queued("downloads", self.library.clone());
     }
 
@@ -260,6 +261,7 @@ impl GpuTube {
             return;
         }
         self.library_pruning = true;
+        let revision = self.library_revision;
         let entries: Vec<(DownloadKey, String)> = self.library.iter().map(|s| (s.key(), s.path.clone())).collect();
         let task = blocking::unblock(move || {
             entries
@@ -271,18 +273,21 @@ impl GpuTube {
             let gone = task.await;
             this.update(cx, |this, cx| {
                 this.library_pruning = false;
+                if this.library_revision != revision {
+                    this.prune_library(cx);
+                    return;
+                }
+                let gone: HashSet<(&str, DownloadKind, &str)> =
+                    gone.iter().map(|((id, kind), path)| (id.as_str(), *kind, path.as_str())).collect();
                 let before = this.library.len();
-                this.library.retain(|s| {
-                    !gone.iter().any(|(key, path)| {
-                        key == &s.key() && path == &s.path && !std::path::Path::new(path).is_file()
-                    })
-                });
+                this.library.retain(|s| !gone.contains(&(s.video.id.as_str(), s.kind, s.path.as_str())));
                 if this.library.len() != before {
                     let saved: HashSet<DownloadKey> = this.library.iter().map(Saved::key).collect();
                     this.downloads
                         .jobs
                         .retain(|j| j.state != DownloadState::Completed || saved.contains(&(j.video.id.clone(), j.kind)));
                     this.downloads_selected.retain(|key| saved.contains(key));
+                    this.library_revision = this.library_revision.wrapping_add(1);
                     let _ = store::save_data_queued("downloads", this.library.clone());
                     cx.notify();
                 }
@@ -412,6 +417,7 @@ impl GpuTube {
         self.library.retain(|s| !removed.contains(&s.key()));
         self.downloads_selected.retain(|key| !removed.contains(key));
         if !removed.is_empty() {
+            self.library_revision = self.library_revision.wrapping_add(1);
             let _ = store::save_data_queued("downloads", self.library.clone());
         }
         let gone = deleted + missing;
@@ -435,9 +441,9 @@ impl GpuTube {
         }
     }
 
-    /// Open the folder holding a completed download.
-    pub(crate) fn open_download_folder(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(saved) = self.library.iter().find(|s| s.video.id == id) else { return };
+    /// Open the folder holding a completed download of `kind`.
+    pub(crate) fn open_download_folder(&mut self, id: &str, kind: DownloadKind, cx: &mut Context<Self>) {
+        let Some(saved) = self.library.iter().find(|s| s.video.id == id && s.kind == kind) else { return };
         let dir = std::path::Path::new(&saved.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         if dir.is_empty() {
             return;
@@ -460,7 +466,7 @@ impl GpuTube {
             .any(|s| s.video.id == id && s.kind == kind && std::path::Path::new(&s.path).is_file())
     }
 
-    /// What mpv plays for `video`: its downloaded file when there is one, else its page.
+    /// What mpv plays for `video`: its downloaded video file when there is one, else its page.
     pub(crate) fn media_path(&self, video: &Video) -> String {
         self.library
             .iter()
@@ -469,7 +475,6 @@ impl GpuTube {
                     && s.kind == DownloadKind::Video
                     && std::path::Path::new(&s.path).exists()
             })
-            .or_else(|| self.library.iter().find(|s| s.video.id == video.id && std::path::Path::new(&s.path).exists()))
             .map_or_else(|| video.url(), |s| s.path.clone())
     }
 }
