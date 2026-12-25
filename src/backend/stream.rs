@@ -783,6 +783,9 @@ pub(crate) fn lookup(video_id: &str, format_selector: &str) -> Lookup {
     let token = crate::backend::oauth::access_token();
     let Some(mut tv) = tv_player(video_id, token.as_deref(), player.sts).ok() else { return Lookup::Unavailable };
     if live_stream_response(&tv) {
+        if unlock_stream_urls(&mut tv, &player).is_err() {
+            return Lookup::Live(None);
+        }
         return Lookup::Live(build_mode(video_id, &tv, c, TV_UA, audio_pick, true));
     }
     if !playable(&tv) {
