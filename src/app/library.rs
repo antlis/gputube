@@ -655,7 +655,7 @@ impl GpuTube {
     pub(crate) fn media_path(&self, video: &Video) -> String {
         self.library
             .iter()
-            .find(|s| s.video.id == video.id && s.kind == DownloadKind::Video && s.present())
+            .find(|s| s.video.id == video.id && s.kind == DownloadKind::Video && self.is_downloaded(&video.id))
             .map_or_else(|| video.url(), |s| s.path.clone())
     }
 }
@@ -663,6 +663,7 @@ impl GpuTube {
 #[cfg(test)]
 mod tests {
     use super::{batch_dir_name, merge_loaded_library, DownloadKind, Saved, Video};
+    use crate::app::present_saved;
 
     fn saved(path: String) -> Saved {
         Saved {
@@ -709,9 +710,13 @@ mod tests {
         let dir = root.join("folder");
         std::fs::write(&file, b"x").unwrap();
         std::fs::create_dir(&dir).unwrap();
-        assert!(saved(file.to_string_lossy().into_owned()).present());
-        assert!(!saved(dir.to_string_lossy().into_owned()).present());
-        assert!(!saved(root.join("missing").to_string_lossy().into_owned()).present());
+        let kept = present_saved(vec![
+            saved(file.to_string_lossy().into_owned()),
+            saved(dir.to_string_lossy().into_owned()),
+            saved(root.join("missing").to_string_lossy().into_owned()),
+        ]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].path, file.to_string_lossy());
         let _ = std::fs::remove_dir_all(&root);
     }
 

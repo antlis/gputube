@@ -706,8 +706,9 @@ impl Account {
         }
     }
 
-    /// Follow a list's continuation pages. Stops at `limit`, at the end, or at a page that adds
-    /// nothing new; a failed later page keeps what arrived.
+    /// Follow a list's continuation pages. Stops at `limit`, at the end, at a page that adds
+    /// nothing new, at a repeated token, or at the page safety cap; a failed later page keeps
+    /// what arrived.
     fn paged<T>(
         &self,
         tv: bool,
@@ -718,7 +719,10 @@ impl Account {
         key: impl Fn(&T) -> &String,
         on: &mut dyn FnMut(T),
     ) -> Result<usize, String> {
+        const MAX_PAGES: usize = 1000;
         let mut seen = std::collections::HashSet::new();
+        let mut tokens = std::collections::HashSet::new();
+        let mut pages = 1;
         loop {
             let before = seen.len();
             for v in collect(&resp) {
@@ -729,14 +733,17 @@ impl Account {
             if seen.len() >= limit || seen.len() == before {
                 break;
             }
-            let Some(token) = continuation_token(&resp) else { break };
+            let Some(token) = next_page_token(&resp, &mut tokens, pages, MAX_PAGES) else { break };
             let page = if tv {
                 self.account_post(endpoint, json!({ "continuation": token }))
             } else {
                 self.post(endpoint, json!({ "continuation": token }))
             };
             match page {
-                Ok(next) => resp = next,
+                Ok(next) => {
+                    resp = next;
+                    pages += 1;
+                }
                 Err(_) if !seen.is_empty() => break,
                 Err(e) => return Err(e),
             }
@@ -920,6 +927,20 @@ impl Account {
         }
         Ok(entries.len())
     }
+}
+
+/// The next continuation token, or None at the end, after a repeated token, or at the page cap.
+fn next_page_token(
+    page: &Value,
+    tokens: &mut std::collections::HashSet<String>,
+    pages: usize,
+    max_pages: usize,
+) -> Option<String> {
+    if pages >= max_pages {
+        return None;
+    }
+    let token = continuation_token(page)?;
+    tokens.insert(token.clone()).then_some(token)
 }
 
 /// A string at `path` inside the JSON, if there.
@@ -2186,6 +2207,19 @@ mod tests {
             "header": { "chips": [{ "chipViewModel": { "continuationCommand": { "token": "chip" } } }] }
         });
         assert_eq!(continuation_token(&page).as_deref(), Some("more"));
+    }
+
+    #[test]
+    fn pagination_stops_on_repeated_tokens_and_the_page_cap() {
+        let page = |token: &str| json!({
+            "contents": { "continuationItemRenderer": { "continuationEndpoint": { "continuationCommand": { "token": token } } } }
+        });
+        let mut tokens = std::collections::HashSet::new();
+        assert_eq!(next_page_token(&page("next"), &mut tokens, 1, 100).as_deref(), Some("next"));
+        assert_eq!(next_page_token(&page("next"), &mut tokens, 2, 100), None);
+        assert_eq!(next_page_token(&page("other"), &mut tokens, 2, 100).as_deref(), Some("other"));
+        let mut fresh = std::collections::HashSet::new();
+        assert_eq!(next_page_token(&page("next"), &mut fresh, 100, 100), None);
     }
 
     #[test]

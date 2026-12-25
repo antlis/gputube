@@ -380,6 +380,11 @@ pub(crate) struct Saved {
     pub(crate) kind: DownloadKind,
 }
 
+/// Keep only persisted entries whose saved file is still a regular file.
+pub(crate) fn present_saved(saved: Vec<Saved>) -> Vec<Saved> {
+    saved.into_iter().filter(Saved::present).collect()
+}
+
 impl Saved {
     pub(crate) fn key(&self) -> DownloadKey {
         (self.video.id.clone(), self.kind)
@@ -390,9 +395,10 @@ impl Saved {
         std::path::Path::new(&self.path).is_file()
     }
 
-    /// The persisted library; `prune_library` validates files off the UI thread.
+    /// The persisted library, filtered to files that still exist. Runs off the UI thread;
+    /// `prune_library` rechecks files later.
     pub(crate) fn load() -> Vec<Saved> {
-        store::load_data("downloads").unwrap_or_default()
+        present_saved(store::load_data("downloads").unwrap_or_default())
     }
 }
 
