@@ -508,11 +508,7 @@ impl GpuTube {
     pub(crate) fn media_path(&self, video: &Video) -> String {
         self.library
             .iter()
-            .find(|s| {
-                s.video.id == video.id
-                    && s.kind == DownloadKind::Video
-                    && self.is_downloaded_kind(&video.id, DownloadKind::Video)
-            })
+            .find(|s| s.video.id == video.id && s.kind == DownloadKind::Video && s.present())
             .map_or_else(|| video.url(), |s| s.path.clone())
     }
 }

@@ -337,14 +337,14 @@ impl GpuTube {
 
     /// The Downloads tab: active/queued jobs at the top, completed downloads below.
     pub(crate) fn render_downloads(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let entries: Vec<(Video, DownloadKind)> = self
-            .library
-            .iter()
-            .filter(|s| self.video_matches(&s.video))
-            .map(|s| (s.video.clone(), s.kind))
-            .collect();
-        let videos: Vec<Video> = entries.iter().map(|(v, _)| v.clone()).collect();
-        let kinds: Vec<DownloadKind> = entries.iter().map(|(_, k)| *k).collect();
+        let mut videos = Vec::with_capacity(self.library.len());
+        let mut kinds = Vec::with_capacity(self.library.len());
+        for saved in &self.library {
+            if self.video_matches(&saved.video) {
+                videos.push(saved.video.clone());
+                kinds.push(saved.kind);
+            }
+        }
         let filtering = !self.list_filter.trim().is_empty();
         let queue = self.render_download_jobs(cx);
         let body = if videos.is_empty() && filtering {
