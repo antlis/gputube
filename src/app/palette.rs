@@ -29,6 +29,7 @@ pub(crate) enum JumpAction {
     SaveToPlaylist,
     ToggleQueue,
     Download,
+    DownloadAudio,
     PlaySeparate,
     Like,
     Dislike,
@@ -471,6 +472,9 @@ impl GpuTube {
     /// Ctrl+K: open (or close) the quick-jump palette. Captured before focused fields can
     /// consume the key.
     pub(crate) fn capture_shortcut(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.download_confirm_open() {
+            return;
+        }
         let k = &ev.keystroke;
         if k.key == "k" && (k.modifiers.control || k.modifiers.platform) && !k.modifiers.alt {
             cx.stop_propagation();
@@ -497,6 +501,7 @@ impl GpuTube {
             && !self.search_filters_open
             && self.confirm_unsub.is_none()
             && self.confirm_delete_playlist.is_none()
+            && !self.download_confirm_open()
             && self.confirm_delete_group.is_none()
             && !self.confirm_clear_watched
             && !self.editing_groups
@@ -927,9 +932,17 @@ impl GpuTube {
                 if queued { "Remove from Up next" } else { "Add to Up next" },
                 JumpAction::ToggleQueue,
             ));
-            let downloaded = self.library.iter().any(|s| s.video.id == video.id);
-            if self.settings.download_button && !downloaded && !self.downloads.contains_key(&video.id) {
-                push_jump(&mut items, &mut seen, action("download", "download", "Download", JumpAction::Download));
+            if self.settings.download_button {
+                if !self.is_downloaded_kind(&video.id, DownloadKind::Video)
+                    && !self.downloads.is_busy_or_done(&video.id, DownloadKind::Video)
+                {
+                    push_jump(&mut items, &mut seen, action("download", "download", "Download", JumpAction::Download));
+                }
+                if !self.is_downloaded_kind(&video.id, DownloadKind::Audio)
+                    && !self.downloads.is_busy_or_done(&video.id, DownloadKind::Audio)
+                {
+                    push_jump(&mut items, &mut seen, action("download-audio", "music", "Download audio only", JumpAction::DownloadAudio));
+                }
             }
             push_jump(&mut items, &mut seen, action("separate", "pip", "Play in separate window", JumpAction::PlaySeparate));
             if !self.local_data() && let Some(st) = self.current_status() {
@@ -1196,6 +1209,11 @@ impl GpuTube {
                 JumpAction::Download => {
                     if let Some(video) = self.current.clone() {
                         self.download(video, cx);
+                    }
+                }
+                JumpAction::DownloadAudio => {
+                    if let Some(video) = self.current.clone() {
+                        self.download_audio(video, cx);
                     }
                 }
                 JumpAction::PlaySeparate => {

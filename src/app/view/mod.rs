@@ -499,7 +499,7 @@ impl Render for GpuTube {
                 Lower::Recommended => self.render_recs(cx),
                 Lower::UpNext if self.up_next.is_empty() => self.status("Nothing queued. Hover a video and press + to add it."),
                 Lower::UpNext => {
-                    let list = self.video_list("up-next", &self.up_next.clone(), None, cx);
+                    let list = self.video_list("up-next", &self.up_next.clone(), None, None, cx);
                     let n = self.up_next.len();
                     let save = (self.cfg.has_auth() || self.local_data()).then(|| self.playlist_name_chip("Save as playlist", true, window, cx));
                     let cast = self.cast_available().then(|| {
@@ -772,6 +772,8 @@ impl Render for GpuTube {
             .children(kb_ring)
             .children(self.render_queue_prompt(window, cx))
             .children(self.render_quit_prompt(cx))
+            .children(self.render_clear_downloads_prompt(cx))
+            .children(self.render_delete_download_prompt(cx))
             .children(self.render_toasts(cx))
             .children(sheet)
             .children(hint_overlay)
@@ -784,7 +786,7 @@ impl Render for GpuTube {
                 // the press is down (text_press); a plain move after release must not extend.
                 this.text_drag(e.position, cx);
                 let Some(split) = this.dragging else { return };
-                if this.cinematic && !matches!(split, Split::Continue) {
+                if this.cinematic && !matches!(split, Split::Continue | Split::Downloads) {
                     this.dragging = None;
                     return;
                 }
@@ -811,6 +813,12 @@ impl Render for GpuTube {
                         let row_h = video_row_h(this.settings.compact_rows);
                         let max = (content_h - 250.).max(row_h);
                         this.settings.continue_height = (h + f32::from(e.position.y) - y).clamp(row_h, max);
+                    }
+                    Split::Downloads => {
+                        let (y, h) = this.drag_from;
+                        let row_h = DOWNLOAD_JOB_ROW_H;
+                        let max = (content_h - 250.).max(row_h);
+                        this.settings.downloads_queue_height = (h + f32::from(e.position.y) - y).clamp(row_h, max);
                     }
                 }
                 cx.notify();

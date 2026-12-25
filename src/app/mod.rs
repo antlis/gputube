@@ -406,6 +406,28 @@ pub(crate) struct GpuTube {
     pub(crate) playlist_menu: Option<(Group, gpui::Point<Pixels>, Instant)>,
     /// The playlist whose Delete in that menu waits for its second click.
     pub(crate) confirm_delete_playlist: Option<String>,
+    /// Downloaded files waiting for the delete-file Yes/No confirmation.
+    pub(crate) confirm_delete_download: Option<Vec<DownloadKey>>,
+    /// Whether the non-destructive clear-list confirmation is open.
+    pub(crate) confirm_clear_downloads: bool,
+    /// Downloaded files Ctrl/Cmd-clicked in the Downloads tab for bulk deletion.
+    pub(crate) downloads_selected: HashSet<DownloadKey>,
+    /// A background file-deletion batch is running.
+    downloads_deleting: bool,
+    /// Downloads being deleted now; new jobs for these keys wait until the deletion finishes.
+    downloads_deleting_keys: HashSet<DownloadKey>,
+    /// Cached filtered Downloads list, rebuilt only when the library, filter or Shorts setting changes.
+    pub(crate) downloads_view: Arc<[Video]>,
+    pub(crate) downloads_view_kinds: Arc<[DownloadKind]>,
+    downloads_view_revision: u64,
+    downloads_view_filter: String,
+    downloads_view_shorts: bool,
+    /// A background download-library file check is running.
+    library_pruning: bool,
+    /// The download library and saved failed jobs are still loading from disk.
+    library_loading: bool,
+    /// Incremented whenever the download library changes; stale prune results are discarded.
+    library_revision: u64,
     /// What the playlist field is for, the text typed in it; and the field's focus.
     pub(crate) playlist_edit: Option<(playlist_edit::PlaylistEdit, String)>,
     pub(crate) playlist_edit_focus: FocusHandle,
@@ -568,10 +590,12 @@ pub(crate) struct GpuTube {
     pub(crate) notice: Option<String>,
     /// The notice as last seen by `tick`, and when it appeared; it's cleared after a few seconds.
     pub(crate) notice_seen: Option<(String, std::time::Instant)>,
-    /// Downloads by video id: progress, then the saved file path or an error.
-    pub(crate) downloads: HashMap<String, Download>,
+    /// App-wide FIFO download queue and progress.
+    pub(crate) downloads: DownloadQueue,
     /// Videos saved with Download, newest first: the Downloads tab (stored as `downloads.json`).
     pub(crate) library: Vec<Saved>,
+    /// Which library entries' files are currently present, refreshed when the library changes.
+    pub(crate) downloads_present: HashMap<String, u8>,
     pub(crate) ticks: u32,
     pub(crate) _poll: Task<()>,
     pub(crate) wake_poll: async_channel::Sender<()>,
@@ -584,7 +608,9 @@ impl GpuTube {
         let nav: Vec<Video> = history.items.iter().take(50).rev().map(|w| w.video.clone()).collect();
         let nav_pos = nav.len().checked_sub(1);
         let settings = Settings::load();
-        let library = Saved::load();
+        let downloads = DownloadQueue::default();
+        let library = Vec::new();
+        let downloads_present: HashMap<String, u8> = HashMap::new();
         let local_playlists = store::LocalPlaylists::load();
         let mut local_subs = store::local_subscriptions();
         let deduped_local_subs = dedupe_subscriptions(&mut local_subs);
@@ -616,7 +642,7 @@ impl GpuTube {
         });
         // Logged out: no account tabs, no restored video — the anonymous home takes over.
         let restore = cfg.has_auth().then(|| history.last()).flatten().map(|w| w.video.clone());
-        let tab = layout::startup_tab(&settings, settings.local_only, cfg.has_auth(), settings.downloads_tab && !library.is_empty());
+        let tab = layout::startup_tab(&settings, settings.local_only, cfg.has_auth(), settings.downloads_tab);
         // Refresh the feed every few minutes while some channel has notifications on.
         let notify_poll = cx.spawn(async move |this, cx| {
             loop {
@@ -779,6 +805,19 @@ impl GpuTube {
             video_menu: None,
             playlist_menu: None,
             confirm_delete_playlist: None,
+            confirm_delete_download: None,
+            confirm_clear_downloads: false,
+            downloads_selected: HashSet::new(),
+            downloads_deleting: false,
+            downloads_deleting_keys: HashSet::new(),
+            downloads_view: Arc::new([]),
+            downloads_view_kinds: Arc::new([]),
+            downloads_view_revision: 0,
+            downloads_view_filter: String::new(),
+            downloads_view_shorts: false,
+            library_pruning: false,
+            library_loading: true,
+            library_revision: 0,
             playlist_edit: None,
             playlist_edit_focus: cx.focus_handle(),
             confirm_clear_watched: false,
@@ -929,13 +968,27 @@ impl GpuTube {
             picker: None,
             notice: None,
             notice_seen: None,
-            downloads: HashMap::new(),
+            downloads,
             library,
+            downloads_present,
             ticks: 0,
             _poll: poll,
             wake_poll,
         };
         app.init_workspace_tabs();
+        let load_revision = app.library_revision;
+        let loaded = blocking::unblock(|| {
+            (
+                Saved::load(),
+                store::load_data::<Vec<SavedFailed>>("failed_downloads").unwrap_or_default(),
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let (library, failed) = loaded.await;
+            this.update(cx, |this, cx| this.finish_library_load(library, failed, load_revision, cx))
+                .ok();
+        })
+        .detach();
         if deduped_local_subs {
             let rx = store::save_data_queued("local_subscriptions", app.local_subs.clone());
             blocking::unblock(move || {
@@ -1021,10 +1074,6 @@ impl GpuTube {
         // controls, away from the pointer that opened it.
         if !self.menu_hovered && self.playlist_menu.as_ref().is_some_and(|m| m.2.elapsed() > Duration::from_secs(2)) {
             self.close_playlist_menu();
-            cx.notify();
-        }
-        // Re-render once when a finished download's line should disappear.
-        if self.downloads.values().any(|d| d.done_at.is_some_and(|t| (6.0..6.3).contains(&t.elapsed().as_secs_f32()))) {
             cx.notify();
         }
     }

@@ -261,9 +261,11 @@ def build_comment(results, media_urls, failures_note, run_url):
         "cross-page search and Reduce motion, Quick jump's own Settings page, Ctrl+K quick jump across tabs, Settings pages and exact setting rows, channels, configurable categories, scoped queries, aliases, recent ordering and pasted-link routing including playlist saves, with current-video copy/queue actions, "
         "a 1004-row History list, toast copy/dismiss, pre-playback right-click menus, horizontal "
         "and vertical workspace tabs with modifier-click opening, switching, closing, reopening "
-        "and the all-tabs popover, nested comment threads with sort, Load more comments/replies, "
-        "creator markers, like/dislike reactions, comment and reply posting, the cookie-login "
-        "requirement note when writes are unavailable, and inline screen-recording previews with "
+        "and the all-tabs popover, a batch download queue with thumbnails/progress/cancel/retry "
+        "and a completed manager at narrow width, LOCAL badges in History, nested comment threads "
+        "with sort, Load more comments/replies, creator markers, like/dislike reactions, comment "
+        "and reply posting, the cookie-login requirement note when writes are unavailable, and "
+        "inline screen-recording previews with "
         "full mp4 downloads for the density cases.",
         "",
     ]

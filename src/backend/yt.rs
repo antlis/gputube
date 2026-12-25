@@ -383,6 +383,13 @@ fn stream(cfg: &Config, targets: &[String], limit: usize, on: impl FnMut(Entry))
     stream_with(cfg, targets, limit, true, false, on)
 }
 
+/// Lists beyond this cap are asked for without `--playlist-end`, i.e. until exhaustion.
+const ALL_VIDEOS: usize = usize::MAX;
+
+fn playlist_end_arg(limit: usize) -> Option<String> {
+    (limit != ALL_VIDEOS).then(|| limit.to_string())
+}
+
 fn stream_with(_cfg: &Config, targets: &[String], limit: usize, flat: bool, no_playlist: bool, mut on: impl FnMut(Entry)) -> Result<(), String> {
     let mut cmd = crate::backend::prefetch::ytdlp();
     cmd.env("PYCRYPTODOME_DISABLE_GMP", "1")
@@ -393,8 +400,10 @@ fn stream_with(_cfg: &Config, targets: &[String], limit: usize, flat: bool, no_p
     if no_playlist {
         cmd.arg("--no-playlist");
     }
+    if let Some(end) = playlist_end_arg(limit) {
+        cmd.args(["--playlist-end", &end]);
+    }
     let mut child = cmd
-        .args(["--playlist-end", &limit.to_string()])
         .args(targets)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1532,7 +1541,11 @@ pub fn group_videos(cfg: &Config, url: &str, on: &mut dyn FnMut(Video)) -> Resul
     list(cfg, url, 150, on)
 }
 
-/// All of a playlist (up to YouTube's 5000): saved videos go to its end.
+/// A channel tab's full list, for batch actions such as downloading a whole channel.
+pub fn group_videos_all(cfg: &Config, url: &str, on: &mut dyn FnMut(Video)) -> Result<(), String> {
+    list(cfg, url, ALL_VIDEOS, on)
+}
+
 /// Put a video in the account's YouTube history, as watching it does (yt-dlp's `--mark-watched`
 /// sends the same playback ping the site does). Needs the login; no download happens.
 pub fn mark_watched(cfg: &Config, id: &str) -> Result<(), String> {
@@ -1560,8 +1573,9 @@ pub fn playlist_head(cfg: &Config, url: &str, n: usize, on: &mut dyn FnMut(Video
     list(cfg, url, n, on)
 }
 
+/// All of a playlist: saved videos go to its end.
 pub fn playlist_videos(cfg: &Config, url: &str, on: &mut dyn FnMut(Video)) -> Result<(), String> {
-    list(cfg, url, 5000, on)
+    list(cfg, url, ALL_VIDEOS, on)
 }
 
 pub fn playlists(cfg: &Config, on: &mut dyn FnMut(Group)) -> Result<(), String> {
@@ -1624,41 +1638,402 @@ pub fn fmt_duration(secs: f64) -> String {
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
 
-/// Download a video into `dir`, reporting progress (0–100) as yt-dlp prints it.
-/// Returns the final file path.
-pub fn download(_cfg: &Config, url: &str, format: &str, dir: &std::path::Path, mut progress: impl FnMut(f32)) -> Result<String, String> {
-    let mut child = tools::ytdlp()
-        .env("PYCRYPTODOME_DISABLE_GMP", "1")
+/// Progress from yt-dlp's progress template.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DownloadProgress {
+    pub percent: f32,
+    pub detail: Option<String>,
+}
+
+fn fmt_bytes(n: f64) -> String {
+    let units = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = n.max(0.0);
+    let mut unit = 0;
+    while value >= 1024. && unit + 1 < units.len() {
+        value /= 1024.;
+        unit += 1;
+    }
+    if unit == 0 { format!("{value:.0} {}", units[unit]) } else { format!("{value:.1} {}", units[unit]) }
+}
+
+/// Parse one `PROGRESS` line: percent|downloaded|total|estimate|speed|eta.
+fn parse_download_progress(line: &str) -> Option<DownloadProgress> {
+    let cols: Vec<&str> = line.trim().strip_prefix("PROGRESS ")?.split('|').map(str::trim).collect();
+    if cols.len() < 6 {
+        return None;
+    }
+    let num = |s: &str| s.parse::<f64>().ok().filter(|n| n.is_finite() && *n > 0.);
+    let downloaded = num(cols[1]);
+    let total = num(cols[2]).or_else(|| num(cols[3]));
+    let percent = cols[0].trim_end_matches('%').parse::<f32>().ok()
+        .or_else(|| downloaded.zip(total).map(|(d, t)| (d / t * 100.) as f32))?;
+    let clean = |s: &str| {
+        let s = s.trim();
+        (!s.is_empty() && !s.eq_ignore_ascii_case("na") && !s.eq_ignore_ascii_case("none")
+            && !s.to_ascii_lowercase().starts_with("unknown") && s != "N/A").then(|| s.to_string())
+    };
+    let mut parts = Vec::new();
+    if let Some(d) = downloaded {
+        if let Some(t) = total {
+            parts.push(format!("{} / {}", fmt_bytes(d), fmt_bytes(t)));
+        } else {
+            parts.push(fmt_bytes(d));
+        }
+    } else if let Some(t) = total {
+        parts.push(fmt_bytes(t));
+    }
+    if let Some(speed) = clean(cols[4]) {
+        parts.push(speed);
+    }
+    if let Some(eta) = clean(cols[5]) {
+        parts.push(format!("ETA {eta}"));
+    }
+    Some(DownloadProgress { percent: percent.clamp(0., 100.), detail: (!parts.is_empty()).then(|| parts.join(" · ")) })
+}
+
+/// Whether a yt-dlp download failure is worth retrying through another player client or InnerTube.
+fn should_fallback_download(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    [
+        "403",
+        "forbidden",
+        "429",
+        "too many requests",
+        "not a bot",
+        "sign in to confirm",
+        "no video formats found",
+        "requested format is not available",
+    ]
+    .iter()
+    .any(|needle| e.contains(needle))
+}
+
+/// Transport and server failures that should get a fresh attempt with bounded backoff.
+fn is_transient_download_error(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    if let Some(rest) = e.split("http error ").nth(1) {
+        let code: String = rest.trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();
+        if code.parse::<u16>().is_ok_and(|code| (500..=599).contains(&code)) {
+            return true;
+        }
+    }
+    [
+        "timed out",
+        "timeout",
+        "connection reset",
+        "connection refused",
+        "connection aborted",
+        "connection closed",
+        "remote end closed",
+        "network is unreachable",
+        "failed to resolve",
+        "temporary failure",
+        "resolve host",
+        "name resolution",
+        "name or service not known",
+        "nodename nor servname",
+        "no such host",
+        "getaddrinfo",
+        "broken pipe",
+        "unexpected eof",
+        "ssl",
+        "tls handshake",
+    ]
+    .iter()
+    .any(|needle| e.contains(needle))
+}
+
+#[derive(Clone, Copy)]
+enum DownloadSource<'a> {
+    Client { name: &'a str, url: &'a str },
+    Info(&'a std::path::Path),
+}
+
+/// Removes a download attempt's private temp directory once the attempt has ended.
+struct TempDir(std::path::PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run_yt_dlp(
+    cfg: &Config,
+    format: &str,
+    dir: &std::path::Path,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    source: DownloadSource<'_>,
+    progress: &mut impl FnMut(DownloadProgress),
+) -> Result<String, String> {
+    use std::sync::atomic::Ordering;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
+    let mut cmd = tools::ytdlp();
+    cmd.env("PYCRYPTODOME_DISABLE_GMP", "1")
         // --print implies --quiet, which would hide progress; --progress brings it back.
         .args(["--no-update", "--no-warnings", "--newline", "--progress", "--no-playlist", "-f", format])
-        .args(["--progress-template", "download:PROGRESS %(progress._percent_str)s"])
+        .args([
+            "--progress-template",
+            "download:PROGRESS %(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._speed_str)s|%(progress._eta_str)s",
+        ])
         .args(["--print", "after_move:FILE %(filepath)s"])
-        .arg("-P")
-        .arg(dir)
-        .args(["-o", "%(title)s [%(id)s].%(ext)s"])
-        .arg(url)
+        .args(["-o", "%(title)s [%(id)s].%(ext)s"]);
+    static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let temp = dir.join(format!(
+        ".gputube-tmp-{}-{}",
+        std::process::id(),
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+    ));
+    if let Err(e) = std::fs::create_dir_all(&temp) {
+        return Err(format!("cannot create {}: {e}", temp.display()));
+    }
+    let _temp = TempDir(temp.clone());
+    // Each attempt gets its own temp path so fallback never resumes partial data from the
+    // failed source; yt-dlp moves finished files from temp into the download folder.
+    cmd.arg("-P").arg(dir)
+        .arg("--paths").arg(format!("temp:{}", temp.display()));
+    if let Some(proxy) = crate::backend::proxy::url() {
+        cmd.args(["--proxy", &proxy]);
+    }
+    cmd.args(cfg.cookie_args());
+    match source {
+        DownloadSource::Client { name, url } => {
+            // visionOS still returns direct formats when web/Android downloads hit 403 or a bot check.
+            cmd.args(["--extractor-args", &format!("youtube:player_client={name}")]).arg(url);
+        }
+        DownloadSource::Info(path) => {
+            cmd.arg("--load-info-json").arg(path);
+        }
+    }
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run yt-dlp: {e}"))?;
-    let mut file = None;
-    for line in BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
-        if let Some(p) = line.strip_prefix("PROGRESS ") {
-            if let Ok(p) = p.trim().trim_end_matches('%').parse() {
-                progress(p);
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let child = Arc::new(Mutex::new(child));
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watcher = {
+        let child = child.clone();
+        let cancel = cancel.clone();
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                if cancel.load(Ordering::Relaxed) {
+                    if let Ok(mut child) = child.lock() {
+                        let _ = child.kill();
+                    }
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
+        })
+    };
+    let err_thread = std::thread::spawn(move || {
+        let mut err = String::new();
+        let _ = BufReader::new(stderr).read_to_string(&mut err);
+        err
+    });
+    let mut file = None;
+    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        if let Some(p) = parse_download_progress(&line) {
+            progress(p);
         } else if let Some(f) = line.strip_prefix("FILE ") {
             file = Some(f.to_string());
         }
     }
-    let mut err = String::new();
-    let _ = child.stderr.take().unwrap().read_to_string(&mut err);
-    let ok = child.wait().map_err(|e| e.to_string())?.success();
+    if cancel.load(Ordering::Relaxed) {
+        if let Ok(mut child) = child.lock() {
+            let _ = child.kill();
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    let _ = watcher.join();
+    let status = child.lock().expect("child lock").wait();
+    let err = err_thread.join().unwrap_or_default();
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
+    let ok = status.map(|s| s.success()).map_err(|e| e.to_string())?;
     match file {
         Some(f) if ok => Ok(f),
         _ => Err(short_error(&err)),
     }
+}
+
+/// Shape a direct InnerTube answer into the info JSON `yt-dlp --load-info-json` needs:
+/// extractor fields, a real title, and downloadable formats (not just storyboards).
+fn direct_download_info(video_id: &str, title: &str, format: &str) -> Option<Vec<u8>> {
+    let bytes = crate::backend::stream::resolve(video_id, format)?;
+    direct_info_from_answer(&bytes, video_id, title)
+}
+
+fn direct_info_from_answer(bytes: &[u8], video_id: &str, title: &str) -> Option<Vec<u8>> {
+    let mut value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let obj = value.as_object_mut()?;
+    obj.entry("extractor").or_insert_with(|| serde_json::json!("Youtube"));
+    obj.entry("extractor_key").or_insert_with(|| serde_json::json!("Youtube"));
+    let title = if title.trim().is_empty() { video_id } else { title.trim() };
+    let has_title = obj.get("title").and_then(serde_json::Value::as_str).is_some_and(|t| !t.is_empty());
+    if !has_title {
+        obj.insert("title".into(), serde_json::json!(title));
+    }
+    let formats = if let Some(requested) = obj.get("requested_formats").cloned() {
+        requested
+    } else {
+        let mut single = serde_json::Map::new();
+        for key in ["format_id", "url", "ext", "protocol", "mime_type", "width", "height", "fps", "tbr", "vcodec", "acodec", "http_headers"] {
+            if let Some(v) = obj.get(key).cloned() {
+                single.insert(key.to_string(), v);
+            }
+        }
+        if single.get("url").and_then(serde_json::Value::as_str).is_none_or(str::is_empty) {
+            return None;
+        }
+        serde_json::Value::Array(vec![serde_json::Value::Object(single)])
+    };
+    obj.insert("formats".into(), formats);
+    serde_json::to_vec(&value).ok()
+}
+
+const DOWNLOAD_TRANSIENT_RETRIES: usize = 2;
+
+fn wait_download_retry(cancel: &std::sync::atomic::AtomicBool, retry: usize) -> bool {
+    let delay_ms = match retry {
+        0 => 300,
+        1 => 900,
+        _ => return true,
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(delay_ms);
+    while std::time::Instant::now() < deadline {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    !cancel.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Write fallback info to a private, exclusively created file in the per-session runtime folder.
+fn write_private_download_info(info: &[u8]) -> Option<std::path::PathBuf> {
+    use std::io::Write;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    for _ in 0..8 {
+        let path = crate::platform::paths::runtime_dir().join(format!(
+            "gputube-download-{}-{}.json",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        match crate::platform::fs::private_file().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                if file.write_all(info).is_ok() {
+                    return Some(path);
+                }
+                let _ = std::fs::remove_file(&path);
+                return None;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+fn run_yt_dlp_with_retries(
+    cfg: &Config,
+    format: &str,
+    dir: &std::path::Path,
+    cancel: &Arc<std::sync::atomic::AtomicBool>,
+    source: DownloadSource<'_>,
+    progress: &mut impl FnMut(DownloadProgress),
+) -> Result<String, String> {
+    let mut last = String::new();
+    for retry in 0..=DOWNLOAD_TRANSIENT_RETRIES {
+        match run_yt_dlp(cfg, format, dir, cancel.clone(), source, progress) {
+            Ok(file) => return Ok(file),
+            Err(e) if cancel.load(std::sync::atomic::Ordering::Relaxed) => return Err(e),
+            Err(e) if retry < DOWNLOAD_TRANSIENT_RETRIES && is_transient_download_error(&e) => {
+                last = e;
+                if !wait_download_retry(cancel, retry) {
+                    return Err("Cancelled".into());
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last)
+}
+
+/// Download a video into `dir`, reporting progress (0–100) as yt-dlp prints it.
+/// `cancel` is polled by a watcher thread so an active yt-dlp process is killed promptly.
+/// Returns the final file path.
+pub fn download(
+    cfg: &Config,
+    url: &str,
+    title: &str,
+    format: &str,
+    dir: &std::path::Path,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    mut progress: impl FnMut(DownloadProgress),
+) -> Result<String, String> {
+    use std::sync::atomic::Ordering;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
+    // Fast path: let yt-dlp extract and download normally; retry through InnerTube and another
+    // client only when YouTube bot-checks/rejects this attempt or a transient error survives retries.
+    let fast = run_yt_dlp_with_retries(cfg, format, dir, &cancel, DownloadSource::Client { name: "visionos", url }, &mut progress);
+    match fast {
+        Ok(file) => return Ok(file),
+        Err(e) if cancel.load(Ordering::Relaxed)
+            || !(should_fallback_download(&e) || is_transient_download_error(&e)) => return Err(e),
+        Err(_) => {}
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
+    // InnerTube answers with direct formats even when YouTube bot-checks yt-dlp or blocks the
+    // media request. Reloading that answer in yt-dlp keeps its progress/merge/cancel machinery.
+    if let Some(video_id) = parse_video_link(url).map(|l| l.id) {
+        for attempt in 0..2 {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled".into());
+            }
+            let Some(info) = direct_download_info(&video_id, title, format) else {
+                break;
+            };
+            let Some(path) = write_private_download_info(&info) else {
+                break;
+            };
+            progress(DownloadProgress { percent: 0., detail: None });
+            let result = run_yt_dlp_with_retries(cfg, format, dir, &cancel, DownloadSource::Info(&path), &mut progress);
+            let _ = std::fs::remove_file(&path);
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled".into());
+            }
+            match result {
+                Ok(file) => return Ok(file),
+                Err(e) if attempt == 0 && (should_fallback_download(&e) || is_transient_download_error(&e)) => {
+                    if !wait_download_retry(&cancel, 0) {
+                        return Err("Cancelled".into());
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
+    progress(DownloadProgress { percent: 0., detail: None });
+    run_yt_dlp_with_retries(cfg, format, dir, &cancel, DownloadSource::Client { name: "android_producer", url }, &mut progress)
 }
 
 #[cfg(test)]
@@ -1719,6 +2094,100 @@ mod tests {
     #[test]
     fn the_default_params_still_ask_for_videos_only() {
         assert_eq!(SearchFilter::default().params(), "EgIQAQ==");
+    }
+
+    #[test]
+    fn all_video_lists_omit_the_playlist_end_cap() {
+        assert_eq!(playlist_end_arg(150).as_deref(), Some("150"));
+        assert_eq!(playlist_end_arg(ALL_VIDEOS), None);
+    }
+
+    #[test]
+    fn parses_download_progress_template_fields() {
+        let p = parse_download_progress("PROGRESS  42.5% |1048576|2097152|NA|1.5MiB/s|00:10").unwrap();
+        assert_eq!(p.percent, 42.5);
+        assert_eq!(p.detail.as_deref(), Some("1.0 MiB / 2.0 MiB · 1.5MiB/s · ETA 00:10"));
+        let p = parse_download_progress("PROGRESS NA|1048576|NA|2097152|NA|Unknown").unwrap();
+        assert_eq!(p.percent, 50.);
+        assert_eq!(p.detail.as_deref(), Some("1.0 MiB / 2.0 MiB"));
+        assert!(parse_download_progress("not a progress line").is_none());
+    }
+
+    #[test]
+    fn only_transient_download_errors_trigger_fallback() {
+        assert!(should_fallback_download("unable to download video data: HTTP Error 403: Forbidden"));
+        assert!(should_fallback_download("HTTP Error 429"));
+        assert!(should_fallback_download("Sign in to confirm you’re not a bot."));
+        assert!(should_fallback_download("ERROR: [youtube] x: No video formats found"));
+        assert!(should_fallback_download("Requested format is not available"));
+        assert!(!should_fallback_download("This live event has ended"));
+        assert!(!should_fallback_download("Cancelled"));
+    }
+
+    #[test]
+    fn transport_and_server_errors_are_transient() {
+        for err in [
+            "ERROR: Unable to download webpage: timed out",
+            "Connection reset by peer",
+            "Failed to resolve host: Temporary failure in name resolution",
+            "<urlopen error [Errno -2] Name or service not known>",
+            "HTTP Error 503: Service Unavailable",
+            "Server returned HTTP Error 504: Gateway Timeout",
+            "tls handshake failed",
+        ] {
+            assert!(is_transient_download_error(err), "{err}");
+        }
+        for err in [
+            "This live event has ended",
+            "Cancelled",
+            "HTTP Error 403: Forbidden",
+            "HTTP Error 404: Not Found",
+        ] {
+            assert!(!is_transient_download_error(err), "{err}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fallback_info_temp_file_is_private_and_exclusive() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = write_private_download_info(b"{}").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let second = crate::platform::fs::private_file().write(true).create_new(true).open(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(mode, 0o600);
+        assert!(second.is_err());
+    }
+
+    #[test]
+    fn shapes_direct_answers_for_yt_dlp_load_info_json() {
+        let answer = serde_json::json!({
+            "id": "x",
+            "title": null,
+            "formats": [],
+            "requested_formats": [
+                {"format_id": "137", "url": "https://google/v", "ext": "mp4", "vcodec": "avc1", "acodec": "none"},
+                {"format_id": "251", "url": "https://google/a", "ext": "webm", "vcodec": "none", "acodec": "opus"},
+            ],
+        });
+        let out = direct_info_from_answer(answer.to_string().as_bytes(), "x", "A title").unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["extractor"], "Youtube");
+        assert_eq!(v["extractor_key"], "Youtube");
+        assert_eq!(v["title"], "A title");
+        assert_eq!(v["formats"].as_array().unwrap().len(), 2);
+        assert_eq!(v["formats"][0]["url"], "https://google/v");
+
+        let audio = serde_json::json!({
+            "id": "x", "title": "Audio", "url": "https://google/a", "ext": "m4a",
+            "format_id": "140", "vcodec": "none", "acodec": "mp4a.40.2", "formats": [],
+        });
+        let out = direct_info_from_answer(audio.to_string().as_bytes(), "x", "ignored").unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["formats"].as_array().unwrap().len(), 1);
+        assert_eq!(v["formats"][0]["format_id"], "140");
+        assert_eq!(v["formats"][0]["url"], "https://google/a");
+        assert!(direct_info_from_answer(br#"{"formats":[]}"#, "x", "t").is_none());
     }
 
     #[test]

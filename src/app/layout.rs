@@ -285,6 +285,7 @@ impl GpuTube {
                     Tab::Playlists if auth || self.local_data() => (self.playlists.groups.items().len(), false),
                     Tab::History if self.history_local() => (self.history.items.len(), false),
                     Tab::History => (self.yt_history.items().len(), self.yt_history_next.is_some()),
+                    Tab::Downloads => (self.downloads.pending_count(), false),
                     _ => (0, false),
                 };
                 let label = match (tab, auth) {
@@ -297,7 +298,9 @@ impl GpuTube {
                     (Tab::Downloads, _) => "Downloads".to_string(),
                     (Tab::Search, _) => "Search".to_string(),
                 };
-                let label = if n == 0 || !st.tab_counts || compact_labels {
+                let label = if tab == Tab::Downloads && n > 0 {
+                    format!("{label} ({n})")
+                } else if n == 0 || !st.tab_counts || compact_labels {
                     label
                 } else {
                     format!("{label} ({n}{})", if more { "+" } else { "" })
@@ -509,7 +512,7 @@ impl GpuTube {
 
     /// Resize a layout split by `delta` and persist.
     pub(crate) fn resize_split(&mut self, split: Split, delta: f32, cx: &mut Context<Self>) {
-        if self.cinematic && !matches!(split, Split::Continue) {
+        if self.cinematic && !matches!(split, Split::Continue | Split::Downloads) {
             return;
         }
         match split {
@@ -524,7 +527,7 @@ impl GpuTube {
                 self.lower_full = false;
                 self.settings.player = (self.settings.player + delta).clamp(0.02, 0.9);
             }
-            Split::Continue => {}
+            Split::Continue | Split::Downloads => {}
         }
         self.settings.save();
         cx.notify();

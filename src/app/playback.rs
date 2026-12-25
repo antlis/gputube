@@ -199,7 +199,8 @@ impl GpuTube {
     /// you left it; the app's player keeps what it plays.
     pub(crate) fn play_separate(&mut self, video: &Video, cx: &mut Context<Self>) {
         let start = self.history.position(&video.id);
-        let result = player::play_separate(&self.cfg, &self.settings, &self.media_path(video), start);
+        let path = self.playback_media_path(video);
+        let result = player::play_separate(&self.cfg, &self.settings, &path, start);
         if result.is_ok() {
             // Same record as playing in the app: local history and, when signed in, YouTube's.
             self.history.touch(video);
@@ -247,7 +248,9 @@ impl GpuTube {
             && self.casting.is_none()
             && !self.lower_full
             && (!self.right_collapsed || self.picker_side)
-            // The connect screen is a GPUI overlay; a native child window would float above it.
+            // GPUI dialogs and the connect screen are overlays; a native child window would
+            // float above them.
+            && !self.download_confirm_open()
             && !self.welcome_visible()
             // Audio only: keep showing the thumbnail.
             && !self.settings.audio_only
@@ -586,7 +589,7 @@ impl GpuTube {
         self.picker_side = false;
         self.notice = None;
         // Windows has no console: a player that did not take the video has to say so on screen.
-        let url = self.media_path(&video);
+        let url = self.playback_media_path(&video);
         let url = self.player.native.as_ref().and_then(|session| session.source.clone()).unwrap_or(url);
         let req = player::PlayRequest {
             url: &url,

@@ -335,24 +335,349 @@ impl GpuTube {
         row.child(self.new_group_chip(window, cx))
     }
 
-    /// The Downloads tab: videos saved with Download, newest first, played from their files.
+    /// The Downloads tab: active/queued jobs at the top, completed downloads below.
     pub(crate) fn render_downloads(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let videos = self.library_videos();
+        let filter = self.list_filter.clone();
+        let shorts = self.settings.shorts;
+        if self.downloads_view_revision != self.library_revision
+            || self.downloads_view_filter != filter
+            || self.downloads_view_shorts != shorts
+        {
+            let mut videos = Vec::with_capacity(self.library.len());
+            let mut kinds = Vec::with_capacity(self.library.len());
+            for saved in &self.library {
+                if (!shorts && saved.video.short) || !self.video_matches(&saved.video) {
+                    continue;
+                }
+                videos.push(saved.video.clone());
+                kinds.push(saved.kind);
+            }
+            self.downloads_view = videos.into();
+            self.downloads_view_kinds = kinds.into();
+            self.downloads_view_revision = self.library_revision;
+            self.downloads_view_filter = filter;
+            self.downloads_view_shorts = shorts;
+        }
+        let videos = self.downloads_view.clone();
+        let kinds = self.downloads_view_kinds.clone();
         let filtering = !self.list_filter.trim().is_empty();
+        let queue = self.render_download_jobs(cx);
         let body = if videos.is_empty() && filtering {
             self.clear_filter_status("No downloads match this filter.", cx)
+        } else if videos.is_empty() && queue.is_some() {
+            self.status("Completed downloads appear here.")
         } else if videos.is_empty() {
             self.status("No downloads yet. Use Download in a video's right-click menu.")
         } else {
-            self.video_list("downloads", &videos, Some(0), cx)
+            self.render_download_list(videos, kinds, cx)
         };
+        let selected = self.downloads_selected.len();
+        let has_downloads = !self.library.is_empty();
+        let bar = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(themed(BORDER))
+            .child(self.filter_field("Filter downloads", window, cx).flex_1())
+            .when(selected > 0, |d| {
+                let files = if selected == 1 { "file" } else { "files" };
+                d.child(
+                    self.chip("downloads-remove-selected", format!("Remove {selected} from list"), false)
+                        .tooltip(tip("Remove from this list. Files stay on disk."))
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.remove_selected_downloads(cx)),
+                )
+                .child(
+                    self.chip("downloads-delete-selected", format!("Delete {selected} {files}"), false)
+                        .tooltip(tip("Delete selected downloaded files from disk"))
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.request_delete_selected_downloads(cx)),
+                )
+            })
+            .when(selected == 0 && has_downloads, |d| {
+                d.child(
+                    self.chip("downloads-clear-list", "Clear list", false)
+                        .tooltip(tip("Remove downloads from this list. Files stay on disk."))
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.request_clear_downloads_list(cx)),
+                )
+                .child(
+                    self.chip("downloads-clean-all", "Delete all files", false)
+                        .tooltip(tip("Delete all downloaded files from disk"))
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.request_clean_all_downloads(cx)),
+                )
+            });
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(self.filter_bar("Filter downloads", window, cx))
+            .child(bar)
+            .children(queue)
             .child(div().flex().flex_col().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    fn render_download_list(&self, videos: Arc<[Video]>, kinds: Arc<[DownloadKind]>, cx: &mut Context<Self>) -> AnyElement {
+        let watched: Arc<HashSet<String>> = Arc::new(self.watched_ids().into_iter().map(str::to_string).collect());
+        let watch_by_id = self.history_watch_map();
+        let scrollbars = self.settings.scrollbars;
+        uniform_list(
+            "downloads",
+            videos.len(),
+            cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                range
+                    .map(|i| {
+                        let video = videos[i].clone();
+                        let kind = kinds[i];
+                        let selected = this.vim_selected(i)
+                            || this.downloads_selected.contains(&(video.id.clone(), kind));
+                        let watch = watch_by_id.get(&video.id).copied().unwrap_or_default();
+                        let dim = watched.contains(&video.id);
+                        this.video_row(i, video, videos.clone(), dim, false, selected, true, Some(kind), None, false, false, watch, cx)
+                    })
+                    .collect()
+            }),
+        )
+        .flex_1()
+        .scrollbar(scrollbars)
+        .tracked(self.vim_scroll.clone())
+        .into_any_element()
+    }
+
+    fn download_job_button(&self, id: (&'static str, usize), icon: &'static str, tooltip: &'static str) -> Stateful<gpui::Div> {
+        div()
+            .id(id)
+            .flex_none()
+            .size(px(24.))
+            .rounded_md()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|d| d.bg(themed(BORDER)))
+            .child(svg().path(icons::path(icon)).size(px(14.)).text_color(themed(MUTED)))
+            .tooltip(tip(tooltip))
+    }
+
+    /// Active, queued and failed/cancelled jobs, plus per-playlist/channel batch progress.
+    fn render_download_jobs(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let rows: Arc<[usize]> = self
+            .downloads
+            .jobs
+            .iter()
+            .enumerate()
+            .filter(|(_, j)| j.state != DownloadState::Completed)
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>()
+            .into();
+        if rows.is_empty() {
+            return None;
+        }
+        let failed = self.downloads.jobs.iter().filter(|j| j.state == DownloadState::Failed).count();
+        let mut panel = div().flex().flex_col();
+        let batches = self.downloads.batch_summaries();
+        if !batches.is_empty() {
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .px_3()
+                    .py_2()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(themed(BORDER))
+                    .children(batches.into_iter().map(|batch| {
+                        let mut status = format!("{} / {} done", batch.completed, batch.total);
+                        if batch.active > 0 {
+                            status.push_str(&format!(" · {} downloading", batch.active));
+                        }
+                        if batch.queued > 0 {
+                            status.push_str(&format!(" · {} queued", batch.queued));
+                        }
+                        if batch.failed > 0 {
+                            status.push_str(&format!(" · {} failed", batch.failed));
+                        }
+                        if batch.cancelled > 0 {
+                            status.push_str(&format!(" · {} cancelled", batch.cancelled));
+                        }
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .child(svg().path(icons::path("download")).size(px(12.)).text_color(themed(MUTED)))
+                            .child(div().text_color(themed(TEXT)).truncate().child(if batch.kind == DownloadKind::Audio {
+                                format!("{} · Audio only", batch.label)
+                            } else {
+                                batch.label
+                            }))
+                            .child(div().flex_none().text_color(themed(MUTED)).child(status))
+                    })),
+            );
+        }
+        panel = panel.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px_3()
+                .py(px(4.))
+                .text_size(px(10.))
+                .text_color(themed(MUTED))
+                .child("DOWNLOAD QUEUE")
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .when(failed > 0, |d| {
+                            d.child(
+                                self.chip("downloads-retry-failed", format!("Retry {failed} failed"), false)
+                                    .tooltip(tip("Retry all failed downloads"))
+                                    .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.retry_failed_downloads(cx)),
+                            )
+                        })
+                        .child(if failed > 0 { "Failed jobs kept" } else { "Session only" }),
+                ),
+        );
+        let scrollbars = self.settings.scrollbars;
+        let row_count = rows.len();
+        let queue_h = self.settings.downloads_queue_height.min(row_count as f32 * DOWNLOAD_JOB_ROW_H).max(DOWNLOAD_JOB_ROW_H);
+        panel = panel.child(
+            div()
+                .h(px(queue_h))
+                .w_full()
+                .child(
+                    uniform_list(
+                        "download-jobs",
+                        row_count,
+                        cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                            range
+                                .map(|i| {
+                                    let job = rows.get(i).and_then(|&idx| this.downloads.jobs.get(idx)).cloned();
+                                    job.map_or_else(
+                                        || div().into_any_element(),
+                                        |job| this.download_job_row(&job, i, cx),
+                                    )
+                                })
+                                .collect()
+                        }),
+                    )
+                    .size_full()
+                    .scrollbar(scrollbars),
+                ),
+        );
+        panel = panel.child(divider("split-downloads", Split::Downloads, cx));
+        Some(panel.into_any_element())
+    }
+
+    fn download_job_row(&mut self, job: &Download, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        let thumb = self.video_thumb(&job.video, 64., 36., px(4.), cx);
+        let attempt = job.attempt;
+        let mut actions = div().flex().flex_none().items_center().gap_1();
+        match job.state {
+            DownloadState::Queued | DownloadState::Downloading => {
+                actions = actions.child(
+                    self.download_job_button(("download-cancel", i), "close", "Cancel download")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.cancel_download(attempt, cx);
+                        })),
+                );
+            }
+            DownloadState::Failed | DownloadState::Cancelled => {
+                actions = actions
+                    .child(
+                        self.download_job_button(("download-retry", i), "refresh", "Retry download")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.retry_download(attempt, cx);
+                            })),
+                    )
+                    .child(
+                        self.download_job_button(("download-remove", i), "trash", "Remove from queue")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.remove_download_job(attempt, cx);
+                            })),
+                    );
+            }
+            DownloadState::Completed => {}
+        }
+        let status = job.status();
+        let batch = job.batch.as_ref().map(|b| format!("{} · {}/{}", b.label, b.index, b.total));
+        let mut meta = Vec::new();
+        if let Some(batch) = batch {
+            meta.push(batch);
+        }
+        if job.kind == DownloadKind::Audio {
+            meta.push("Audio only".into());
+        }
+        if let Some(detail) = &job.detail {
+            meta.push(detail.clone());
+        }
+        let meta = meta.join(" · ");
+        let progress = (job.progress / 100.).clamp(0., 1.);
+        let bar_color = match job.state {
+            DownloadState::Failed => themed(ERROR),
+            DownloadState::Downloading | DownloadState::Completed => themed(ACCENT_TEXT),
+            _ => themed(MUTED),
+        };
+        div()
+            .h(px(DOWNLOAD_JOB_ROW_H))
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap_1()
+            .px_3()
+            .border_b_1()
+            .border_color(themed(BORDER))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(thumb)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.))
+                            .child(div().text_sm().text_color(themed(TEXT)).truncate().child(job.video.title.clone()))
+                            .child(
+                                div()
+                                    .id(("download-status", i))
+                                    .text_xs()
+                                    .text_color(if matches!(job.state, DownloadState::Failed) { themed(ERROR) } else { themed(MUTED) })
+                                    .truncate()
+                                    .tooltip(tip(status.clone()))
+                                    .child(status),
+                            )
+                            .when_some((!meta.is_empty()).then_some(meta), |d, meta| {
+                                d.child(div().text_size(px(10.)).text_color(themed(MUTED)).truncate().child(meta))
+                            }),
+                    )
+                    .child(actions),
+            )
+            .child(
+                div()
+                    .h(px(4.))
+                    .w_full()
+                    .rounded_full()
+                    .bg(themed(BORDER))
+                    .child(
+                        div()
+                            .h_full()
+                            .rounded_full()
+                            .bg(bar_color)
+                            .w(relative(if job.state == DownloadState::Queued { 0. } else { progress })),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -376,7 +701,7 @@ impl GpuTube {
             return p;
         }
         let v = self.watch_later.items();
-        let list = self.video_list("watch-later", v, None, cx);
+        let list = self.video_list("watch-later", v, None, None, cx);
         if !self.cfg.has_auth() && !self.local_data() {
             return list;
         }
@@ -408,6 +733,8 @@ impl GpuTube {
         watched: bool,
         in_up_next: bool,
         selected: bool,
+        in_downloads: bool,
+        download_kind: Option<DownloadKind>,
         playlist: Option<Group>,
         in_history: bool,
         in_continue: bool,
@@ -488,6 +815,16 @@ impl GpuTube {
             .collect::<Vec<_>>()
             .join("  ·  ");
         let thumb = self.video_thumb(&video, THUMB_W, THUMB_H, px(THUMB_RADIUS), cx);
+        let downloaded = self.is_downloaded(&video.id);
+        let active_download = self.downloads.pending_job(&video.id, DownloadKind::Video).map(|j| {
+            let label = match j.state {
+                DownloadState::Queued => "QUEUED".to_string(),
+                _ if j.cancel_requested => "CANCELLING".to_string(),
+                _ => format!("{:.0}%", j.progress),
+            };
+            (label, j.status())
+        });
+        let download_badge = active_download;
         let (title, original) = self.shown_title(&video, cx);
         let title_tip = match &original {
             Some(o) => format!("{title}\n\nOriginal title: {o}"),
@@ -560,7 +897,31 @@ impl GpuTube {
                                 .child(fmt_duration(secs)),
                         )
                     })
-                    .when(video.live, |d| d.child(div().absolute().bottom(px(3.)).right(px(3.)).child(live_badge(false)))),
+                    .when(video.live, |d| d.child(div().absolute().bottom(px(3.)).right(px(3.)).child(live_badge(false))))
+                    .when(downloaded, |d| {
+                        d.child(
+                            div()
+                                .id(ElementId::Name(format!("local-badge-{}", video.id).into()))
+                                .absolute()
+                                .bottom(px(5.))
+                                .left(px(4.))
+                                .flex()
+                                .items_center()
+                                .gap(px(3.))
+                                .px(px(4.))
+                                .py(px(1.))
+                                .rounded(px(3.))
+                                .bg(themed(PANEL))
+                                .border_1()
+                                .border_color(themed(BORDER))
+                                .text_size(px(9.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(themed(TEXT))
+                                .child(svg().path(icons::path("download")).size(px(9.)).text_color(themed(TEXT)))
+                                .child("LOCAL")
+                                .tooltip(tip("Stored locally — plays from your downloaded file")),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -575,14 +936,44 @@ impl GpuTube {
                     // DeArrow title).
                     .child(
                         div()
-                            .id("title")
-                            .text_size(px(TEXT_BODY))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(themed(TEXT))
-                            .when(compact, |d| d.truncate())
-                            .when(!compact, |d| d.whitespace_normal().line_clamp(2))
-                            .child(title)
-                            .tooltip(tip_left(title_tip)),
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .id("title")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .when(compact, |d| d.truncate())
+                                    .when(!compact, |d| d.whitespace_normal().line_clamp(2))
+                                    .text_size(px(TEXT_BODY))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(themed(TEXT))
+                                    .child(title)
+                                    .tooltip(tip_left(title_tip)),
+                            )
+                            .when_some(download_badge, |d, (label, note)| {
+                                let color = themed(ACCENT_TEXT);
+                                d.child(
+                                    div()
+                                        .id(ElementId::Name(format!("download-badge-{}", video.id).into()))
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(3.))
+                                        .px(px(5.))
+                                        .py(px(1.))
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(color)
+                                        .text_size(px(9.))
+                                        .text_color(color)
+                                        .child(svg().path(icons::path("download")).size(px(10.)).text_color(color))
+                                        .child(label)
+                                        .tooltip(tip(note)),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -658,7 +1049,12 @@ impl GpuTube {
             )
             .on_click_hinted(&self.hint_reg(), cx, move |this, ev, window, cx| {
                 let mods = ev.modifiers();
-                if mods.control || mods.platform {
+                if in_downloads && (mods.control || mods.platform) && download_kind.is_some() {
+                    this.toggle_download_selection(&video.id, download_kind.unwrap(), cx);
+                } else if in_downloads && !this.downloads_selected.is_empty() {
+                    this.downloads_selected.clear();
+                    this.play(video.clone(), Some(queue.clone()), cx);
+                } else if mods.control || mods.platform {
                     this.open_video_in_new_tab(video.clone(), Some(queue.clone()), window, cx);
                 } else {
                     this.play(video.clone(), Some(queue.clone()), cx);
@@ -726,7 +1122,7 @@ impl GpuTube {
                 HistoryRow::Video(i) => {
                     let selected = left.is_some_and(|o| this.vim_selected(o + i));
                     let watch = history_by_id.get(&videos[*i].id).copied().unwrap_or_default();
-                    this.video_row(("history", ix), videos[*i].clone(), queue.clone(), false, false, selected, None, true, false, watch, cx).into_any_element()
+                    this.video_row(("history", ix), videos[*i].clone(), queue.clone(), false, false, selected, false, None, None, true, false, watch, cx).into_any_element()
                 }
             }
         })).flex_1();
@@ -771,19 +1167,35 @@ impl GpuTube {
     }
 
     /// `left`: this is the left column's list, whose rows start at that index for Vim selection.
-    pub(crate) fn video_list(&self, list_id: &'static str, videos: &[Video], left: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn video_list(
+        &self,
+        list_id: &'static str,
+        videos: &[Video],
+        left: Option<usize>,
+        download_kinds: Option<&[DownloadKind]>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         // With Shorts turned off, they're hidden from every list; hidden words from all but
         // your own lists (what you put there stays).
         let own = matches!(list_id, "history" | "up-next" | "watch-later" | "downloads") || (list_id == "group" && self.tab == Tab::Playlists);
         let words = if own { Vec::new() } else { self.hide_words() };
-        let videos: Arc<[Video]> = videos.iter()
-            .filter(|v| self.settings.shorts || !v.short)
-            .filter(|v| words.is_empty() || !says_any(&v.title, &words))
-            .cloned()
-            .collect();
+        let mut kept_videos = Vec::with_capacity(videos.len());
+        let mut kept_kinds = Vec::new();
+        for (i, v) in videos.iter().enumerate() {
+            if (!self.settings.shorts && v.short) || (!words.is_empty() && says_any(&v.title, &words)) {
+                continue;
+            }
+            kept_videos.push(v.clone());
+            if let Some(kinds) = download_kinds {
+                kept_kinds.push(kinds.get(i).copied().unwrap_or(DownloadKind::Video));
+            }
+        }
+        let videos: Arc<[Video]> = kept_videos.into();
+        let kinds: Option<Arc<[DownloadKind]>> = download_kinds.map(|_| kept_kinds.into());
         let in_up_next = list_id == "up-next";
         let in_history = list_id == "history";
         let in_recs = list_id == "recs";
+        let in_downloads = list_id == "downloads";
         let row_count = videos.len();
         let playlist = if list_id == "group" && self.tab == Tab::Playlists {
             self.playlists.open.clone()
@@ -806,9 +1218,14 @@ impl GpuTube {
                 range
                     .map(|i| {
                         let seen = seen[i];
-                        let selected = left.is_some_and(|o| this.vim_selected(o + i));
+                        let kind = kinds.as_ref().map(|k| k[i]);
+                        let selected = left.is_some_and(|o| this.vim_selected(o + i))
+                            || (in_downloads
+                                && kind.is_some_and(|kind| {
+                                    this.downloads_selected.contains(&(videos[i].id.clone(), kind))
+                                }));
                         let watch = watch_by_id.get(&videos[i].id).copied().unwrap_or_default();
-                        this.video_row(i, videos[i].clone(), videos.clone(), seen, in_up_next, selected, playlist.clone(), in_history, false, watch, cx)
+                        this.video_row(i, videos[i].clone(), videos.clone(), seen, in_up_next, selected, in_downloads, kind, playlist.clone(), in_history, false, watch, cx)
                     })
                     .collect()
             }),
@@ -955,7 +1372,7 @@ impl GpuTube {
             _ => return skeleton(Rows::Videos),
         }
         let videos = self.anon.items().to_vec();
-        self.video_list(id, &videos, Some(0), cx)
+        self.video_list(id, &videos, Some(0), None, cx)
     }
 
     pub(crate) fn render_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1011,7 +1428,7 @@ impl GpuTube {
                 }
                 return match self.placeholder(&self.search, "No results.", Rows::Videos) {
                     Some(p) => p,
-                    None => self.video_list("search", &self.search.items().to_vec(), Some(0), cx),
+                    None => self.video_list("search", &self.search.items().to_vec(), Some(0), None, cx),
                 };
             }
             // Logged out: an open channel still shows through render_browser; anything
@@ -1109,7 +1526,7 @@ impl GpuTube {
                                 .map(|i| {
                                     let selected = this.vim_selected(i);
                                     let watch = history_by_id.get(&queue[i].id).copied().unwrap_or_default();
-                                    this.video_row(("continue", i), queue[i].clone(), queue.clone(), false, false, selected, None, true, true, watch, cx)
+                                    this.video_row(("continue", i), queue[i].clone(), queue.clone(), false, false, selected, false, None, None, true, true, watch, cx)
                                 })
                                 .collect()
                         }),
@@ -1230,6 +1647,20 @@ impl GpuTube {
                             }),
                     )
             });
+            let can_download_all = self.settings.download_button
+                && (tab == Tab::Playlists || (tab == Tab::Subscriptions && open.id != FEED_ID));
+            let download_button = can_download_all.then(|| {
+                self.icon_chip("download-all", "download", false, "Download all videos in this list").on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.download_all(tab, DownloadKind::Video, cx);
+                })
+            });
+            let download_audio_button = can_download_all.then(|| {
+                self.icon_chip("download-all-audio", "music", false, "Download audio only for this list").on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.download_all(tab, DownloadKind::Audio, cx);
+                })
+            });
             let queue_button = (tab == Tab::Playlists).then(|| {
                 self.icon_chip("queue-all", "save", false, "Add all to Up next").on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
                     cx.stop_propagation();
@@ -1274,7 +1705,7 @@ impl GpuTube {
                 match self.placeholder(videos, empty, Rows::Videos) {
                     Some(p) => p,
                     None if shown.is_empty() && !self.list_filter.trim().is_empty() => self.clear_filter_status("No matches.", cx),
-                    None => self.video_list("group", &shown, Some(0), cx),
+                    None => self.video_list("group", &shown, Some(0), None, cx),
                 }
             };
             return div()
@@ -1300,6 +1731,8 @@ impl GpuTube {
                         .children(flag_chips)
                         .children(groups_button)
                         .children(sub_button)
+                        .children(download_audio_button)
+                        .children(download_button)
                         .children(queue_button)
                         .children(play_button)
                         .children(cast_button)
@@ -1395,7 +1828,7 @@ impl GpuTube {
                         Some(p) => p,
                         None if live.is_empty() && !self.list_filter.trim().is_empty() => self.clear_filter_status("No matches.", cx),
                         None if live.is_empty() => self.status_with_action("No live streams right now.", "retry-live", "Refresh", cx, |this, _, cx| this.retry_live(cx)),
-                        None => self.video_list("live", &live, Some(0), cx),
+                        None => self.video_list("live", &live, Some(0), None, cx),
                     }
                 }
             } else {
@@ -1558,7 +1991,7 @@ impl GpuTube {
             let had_other_videos = self.recs.items().iter().any(|r| Some(&r.id) != current.as_ref());
             return self.status(if had_other_videos { "No unwatched recommendations." } else { "No recommendations." });
         }
-        let list = self.video_list("recs", &v, None, cx);
+        let list = self.video_list("recs", &v, None, None, cx);
         div()
             .flex()
             .flex_col()

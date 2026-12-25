@@ -37,7 +37,10 @@ Comfortable densities, and verifies the design foundations in real pixels:
   reactions and top-level/reply posting write the expected InnerTube actions/params, Load more
   comments appends a page, View replies expands and hides nested replies, Load more replies
   appends the next reply page, and switching sort replaces the thread list; without cookie login
-  the composer is hidden and the browser-cookie requirement note is shown.
+  the composer is hidden and the browser-cookie requirement note is shown;
+- downloads: a local playlist's Download all queues a batch with a progress bar, batch summary
+  and queue limit, the Downloads tab lists active/queued jobs, and completed files move to the
+  library below; the layout also works at the narrow test width.
 
 Run with the project's Nix environment (or an equivalent system setup):
 
@@ -171,13 +174,13 @@ def write_comments_fixture(root):
     }))
 
 
-def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, extra_history=0, reduce_motion=True, with_channels=False, with_live=False, tab_position="top", vertical_tabs="compact", with_comments=False):
+def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, extra_history=0, reduce_motion=True, with_channels=False, with_live=False, tab_position="top", vertical_tabs="compact", with_comments=False, with_downloads=False):
     cfg = root / "XDG_CONFIG_HOME/gputube"
     cfg.mkdir(parents=True)
     (cfg / "settings.json").write_text(json.dumps(dict(
-        welcome_seen=True, local_only=True, subscriptions=False, playlists=with_playlists, history=True,
+        welcome_seen=True, local_only=True, subscriptions=False, playlists=with_playlists or with_downloads, history=True,
         compact_rows=compact, quick_jump_live=with_live,
-        downloads_tab=False, recommendations=False, prefetch=False, window_buttons=True,
+        downloads_tab=with_downloads, recommendations=False, prefetch=False, window_buttons=True,
         light_theme=theme == "light", vim=True, shorts=True, continue_height=128.0 if compact else 168.0,
         player=0.45, split=split, mpv_args="--ao=null --vo=null", video_controls=False,
         notifications=False, reduce_motion=reduce_motion,
@@ -212,13 +215,15 @@ def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, e
         history_items.append(dict(video=vid, position=30.0, finished=False, watched_at=now - 1000 - n))
     (data / "history.json").write_text(json.dumps({"items": history_items}))
     (data / "up_next.json").write_text(json.dumps([videos[3], videos[2], videos[0]]))
-    if with_playlists:
+    if with_playlists or with_downloads:
+        playlists = [{"id": "WL", "title": "Watch later", "videos": []}]
+        if with_playlists:
+            playlists.append({"id": "PLgputubetest1", "title": "Queue Test Playlist", "videos": [videos[1], videos[2]]})
+        if with_downloads:
+            playlists.append({"id": "PLdownloadtest1", "title": "Download Playlist", "videos": [videos[0], videos[1], videos[2]]})
         (data / "local_playlists.json").write_text(json.dumps({
-            "playlists": [
-                {"id": "WL", "title": "Watch later", "videos": []},
-                {"id": "PLgputubetest1", "title": "Queue Test Playlist", "videos": [videos[1], videos[2]]},
-            ],
-            "next_id": 2,
+            "playlists": playlists,
+            "next_id": len(playlists) + 1,
         }))
     if with_channels:
         (data / "local_subscriptions.json").write_text(json.dumps([
@@ -246,7 +251,8 @@ def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, e
 class Session:
     def __init__(self, root, theme, out_dir, compact=True, with_playlists=False, label=None,
                  split=0.45, extra_history=0, reduce_motion=True, with_channels=False, with_live=False,
-                 tab_position="top", vertical_tabs="compact", with_comments=False, comments_cookie=True):
+                 tab_position="top", vertical_tabs="compact", with_comments=False, comments_cookie=True,
+                 with_downloads=False, screen=SCREEN):
         self.root = root
         self.theme = theme
         self.compact = compact
@@ -260,6 +266,8 @@ class Session:
         self.vertical_tabs = vertical_tabs
         self.with_comments = with_comments
         self.comments_cookie = comments_cookie
+        self.with_downloads = with_downloads
+        self.screen = screen
         self.label = label or f"{theme}-{'compact' if compact else 'comfortable'}"
         self.out_dir = out_dir
         self.stack = ExitStack()
@@ -295,13 +303,45 @@ class Session:
             env[name] = str(root / name)
         write_fixture(root, self.theme, self.compact, self.with_playlists, self.split, self.extra_history,
                       self.reduce_motion, self.with_channels, self.with_live,
-                      self.tab_position, self.vertical_tabs, self.with_comments)
+                      self.tab_position, self.vertical_tabs, self.with_comments, self.with_downloads)
         if self.with_comments:
             env["GPUTUBE_COMMENTS_FIXTURE"] = str(root / "comments-fixture.json")
             env["GPUTUBE_COMMENTS_WRITE_FIXTURE"] = str(root / "comments-writes.jsonl")
             if self.comments_cookie:
                 env["GPUTUBE_COMMENTS_COOKIE_FIXTURE"] = "1"
         env.pop("WAYLAND_DISPLAY", None)
+        if self.with_downloads:
+            bin_dir = root / "bin"
+            bin_dir.mkdir(mode=0o700)
+            fake = bin_dir / "yt-dlp"
+            fake.write_text("""#!/bin/sh
+dir="."
+url=""
+audio=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -P) dir="$2"; shift 2 ;;
+    -f) case "$2" in bestaudio*) audio=1 ;; esac; shift 2 ;;
+    -o|--print|--progress-template) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+id="${url##*v=}"
+id="${id%%&*}"
+mkdir -p "$dir"
+echo 'PROGRESS  25.0% |1048576|4194304|NA|512.0KiB/s|00:06'
+sleep 1.5
+echo 'PROGRESS  65.0% |2726297|4194304|NA|1.0MiB/s|00:02'
+sleep 1.5
+echo 'PROGRESS 100.0% |4194304|4194304|NA|1.0MiB/s|00:00'
+if [ "$audio" = 1 ]; then ext=m4a; else ext=mp4; fi
+out="$dir/fixture-$id.$ext"
+printf 'fixture' > "$out"
+echo "FILE $out"
+""")
+            fake.chmod(0o755)
+            env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
         env.update(LIBGL_ALWAYS_SOFTWARE="1", DBUS_SESSION_BUS_ADDRESS="disabled:",
                    I3SOCK=str(root / "i3.sock"), GPUTUBE_TIMING="1")
         icd = env.get("VK_ICD_FILENAMES")
@@ -314,8 +354,8 @@ class Session:
                     break
         self.env = env
 
-        xvfb = sp.Popen(["Xvfb", "-displayfd", "1", "-screen", "0", f"{SCREEN[0]}x{SCREEN[1]}x24",
-                         "-nolisten", "tcp"], stdout=sp.PIPE, stderr=sp.DEVNULL, text=True)
+        xvfb = sp.Popen(["Xvfb", "-displayfd", "1", "-screen", "0", f"{self.screen[0]}x{self.screen[1]}x24",
+                        "-nolisten", "tcp"], stdout=sp.PIPE, stderr=sp.DEVNULL, text=True)
         stack.callback(stop, xvfb)
         display = xvfb.stdout.readline().strip()
         if not display.isdigit():
@@ -840,9 +880,10 @@ def exercise_theme(session, theme, palette, screenshots, compact):
     bounds = wait(lambda: find_menu_bounds(session.capture()), timeout=8)
     menu_top, menu_left = bounds
     shot("history-menu")
-    # Row-menu height: title, browser, download, both copy actions, separate-window, open-in-new-tab
-    # and Up next rows precede Remove from history (36 px rows after the 32 px title and menu padding).
-    session.click_client(menu_left + 120, menu_top + 326)
+    # Row-menu height: title, browser, download, download-audio, both copy actions, separate-window,
+    # open-in-new-tab and Up next rows precede Remove from history (36 px rows after the 32 px title
+    # and menu padding).
+    session.click_client(menu_left + 120, menu_top + 362)
     wait(lambda: row_has(session.capture(), palette["SELECTED"], 1), timeout=8)
     shot("history-removed")
     session.key("ctrl+z")
@@ -1867,6 +1908,261 @@ def run_comments_readonly_case(theme, root, out_dir):
     return case
 
 
+def run_downloads_case(theme, root, out_dir):
+    """Downloads manager: batch queue, progress, cancel/retry and completed library at narrow width."""
+    palette = THEMES[theme]
+    screenshots = []
+    label = f"{theme}-downloads"
+    case = dict(name=label, title=f"{theme.capitalize()} download queue, batch downloads and manager (narrow)",
+                status="passed", duration_ms=0, screenshots=screenshots, video=None, video_preview=None)
+    session = Session(root, theme, out_dir, True, label=label, with_downloads=True, screen=(1120, 760))
+    try:
+        with session:
+            try:
+                def downloaded_files():
+                    return sorted((root / "HOME/Downloads").glob("**/fixture-*.mp4"))
+
+                def downloaded_audio():
+                    return sorted((root / "HOME/Downloads").glob("**/fixture-*.m4a"))
+
+                def library_entries():
+                    p = root / "XDG_DATA_HOME/gputube/downloads.json"
+                    try:
+                        return json.loads(p.read_text())
+                    except (FileNotFoundError, json.JSONDecodeError):
+                        return []
+
+                def toast_visible():
+                    data = session.capture()
+                    return count_matching(data, session.w, session.h,
+                                          lambda c: near(c, palette["ACCENT"], 8),
+                                          int(session.w * 0.55), session.h - 110, session.w, session.h) >= 80
+
+                def progress_visible(lw):
+                    data = session.capture()
+                    return count_matching(data, session.w, session.h,
+                                          lambda c: near(c, palette["ACCENT_TEXT"], 12),
+                                          8, 90, lw - 2, 380) >= 60
+
+                def modal_visible():
+                    data = session.capture()
+                    r, g, b = session.png(data, session.w - 20, 100)
+                    return r + g + b <= sum(palette["PANEL"]) * 0.65
+
+                def confirm_dialog():
+                    wait(modal_visible, timeout=4)
+                    for y in (425, 435, 415, 445, 405, 455):
+                        session.click_client(410, y)
+                        time.sleep(0.15)
+                        if not modal_visible():
+                            return
+
+                def click_menu_row(index):
+                    # Find clickable rows by their hover color; menu row positions vary by settings.
+                    x = 420
+
+                    def hovered_band(y):
+                        session.move_client(x, y)
+                        time.sleep(0.12)
+                        data = session.capture()
+
+                        def row(yy):
+                            r, g, b = session.png(data, x, yy)
+                            return near((r, g, b), palette["BORDER"], 6)
+
+                        if not row(y):
+                            return None
+                        top = bottom = y
+                        while top > 0 and row(top - 1):
+                            top -= 1
+                        while bottom + 1 < session.h and row(bottom + 1):
+                            bottom += 1
+                        return (top, bottom) if bottom - top >= 12 else None
+
+                    bands, y = [], 70
+                    while len(bands) <= index and y < 520:
+                        band = hovered_band(y)
+                        if band:
+                            bands.append(band)
+                            y = band[1] + 8
+                        else:
+                            y += 6
+                    assert len(bands) > index, f"{label}: video menu rows not found ({len(bands)})"
+                    session.click_client(x, (bands[index][0] + bands[index][1]) // 2)
+
+                def delete_download_from_menu():
+                    session.right_click(150, 110)
+                    time.sleep(0.4)
+                    # Download audio only, Remove from list, then Delete downloaded file.
+                    click_menu_row(5)
+
+                time.sleep(0.8)
+                lw = int(session.w * 0.45)
+                session.right_click(150, 153)  # Download Playlist in the playlist context menu
+                time.sleep(0.4)
+                screenshots.append(session.save(f"{label}-playlist-menu.png"))
+                session.click_client(210, 227)  # Download playlist
+                wait(toast_visible, timeout=4)
+                session.key("3")  # Downloads tab appears after the queue starts
+                wait(lambda: progress_visible(lw), timeout=4)
+                time.sleep(0.25)
+                screenshots.append(session.save(f"{label}-queue.png"))
+
+                # Cancel the first active job; the queued third job starts in its place.
+                session.click_client(lw - 23, 187)
+                wait(lambda: any("bbbbbbbbbbb" in p.name for p in downloaded_files()), timeout=8)
+                files = downloaded_files()
+                assert not any("aaaaaaaaaaa" in p.name for p in files), f"{label}: cancelled job still wrote a file"
+                screenshots.append(session.save(f"{label}-cancelled.png"))
+
+                # Retry the cancelled job and let the whole batch finish.
+                session.click_client(lw - 48, 187)
+                wait(lambda: len(downloaded_files()) == 3 and len(library_entries()) == 3, timeout=16)
+                assert all(p.parent.name == "Download Playlist" for p in downloaded_files()), \
+                    f"{label}: batch downloads were not saved in the playlist folder"
+                time.sleep(0.3)
+                screenshots.append(session.save(f"{label}-completed.png"))
+
+                # Completed video downloads carry LOCAL on their thumbnails in other lists too.
+                session.key("2")  # History
+                time.sleep(0.5)
+                screenshots.append(session.save(f"{label}-history-video-local.png"))
+                session.key("3")  # Back to Downloads
+                time.sleep(0.4)
+
+                # Triggering the same batch again skips downloaded videos and adds no jobs.
+                session.key("1")
+                time.sleep(0.4)
+                session.click_client(40, 64)  # back to the Playlists list
+                time.sleep(0.4)
+                session.click_client(150, 153)
+                time.sleep(0.5)
+                session.click_client(lw - 92, 64)  # Download all
+                wait(toast_visible, timeout=4)
+                time.sleep(0.4)
+                assert len(downloaded_files()) == 3 and len(library_entries()) == 3, \
+                    f"{label}: duplicate batch changed completed downloads"
+                screenshots.append(session.save(f"{label}-duplicate.png"))
+
+                # Delete asks for Yes/No confirmation; Esc keeps the file, Yes removes it.
+                session.key("3")
+                time.sleep(0.5)
+                delete_download_from_menu()
+                wait(modal_visible, timeout=4)
+                assert len(downloaded_files()) == 3, f"{label}: delete row removed file before confirmation"
+                session.key("Escape")
+                wait(lambda: not modal_visible(), timeout=4)
+                assert len(downloaded_files()) == 3, f"{label}: Esc still deleted the file"
+                delete_download_from_menu()
+                confirm_dialog()
+                wait(lambda: len(downloaded_files()) == 2 and len(library_entries()) == 2, timeout=4)
+                screenshots.append(session.save(f"{label}-deleted.png"))
+
+                # Ctrl+click selects a download; Remove 1 from list forgets only the entry.
+                session.ctrl_click_client(150, 110)
+                time.sleep(0.4)
+                screenshots.append(session.save(f"{label}-selected.png"))
+                session.click_client(lw - 176, 76)  # Remove 1 from list
+                wait(lambda: len(library_entries()) == 1, timeout=4)
+                assert len(downloaded_files()) == 2, f"{label}: Remove from list deleted a file"
+                screenshots.append(session.save(f"{label}-removed-from-list.png"))
+
+                # Clear list is non-destructive: Esc cancels, Clear list removes entries but keeps files.
+                session.click_client(lw - 169, 76)  # Clear list
+                wait(modal_visible, timeout=4)
+                assert len(downloaded_files()) == 2, f"{label}: Clear list removed a file before confirmation"
+                session.key("Escape")
+                wait(lambda: not modal_visible(), timeout=4)
+                assert len(library_entries()) == 1, f"{label}: Esc cleared the download list"
+                session.click_client(lw - 169, 76)  # Clear list
+                wait(modal_visible, timeout=4)
+                screenshots.append(session.save(f"{label}-clear-list-prompt.png"))
+                confirm_dialog()
+                wait(lambda: len(library_entries()) == 0, timeout=4)
+                assert len(downloaded_files()) == 2, f"{label}: Clear list deleted downloaded files"
+                screenshots.append(session.save(f"{label}-cleared-list.png"))
+                for p in downloaded_files():
+                    p.unlink()
+
+                # Single-video Download audio only: fifth menu row saves an m4a directly in Downloads.
+                session.key("1")
+                time.sleep(0.4)
+                session.right_click(150, 164)
+                time.sleep(0.4)
+                click_menu_row(4)
+                wait(lambda: len(downloaded_audio()) == 1 and len(library_entries()) == 1, timeout=10)
+                assert downloaded_audio()[0].parent.name == "Downloads", \
+                    f"{label}: single audio download was not saved in Downloads"
+                assert str(library_entries()[0].get("path", "")).endswith(".m4a"), \
+                    f"{label}: single audio download was not m4a"
+                session.key("3")
+                time.sleep(0.4)
+                session.ctrl_click_client(150, 110)
+                time.sleep(0.4)
+                session.click_client(lw - 60, 76)  # Delete 1 file
+                wait(modal_visible, timeout=4)
+                assert len(downloaded_audio()) == 1, f"{label}: selection delete removed file before confirmation"
+                confirm_dialog()
+                wait(lambda: len(downloaded_audio()) == 0 and len(library_entries()) == 0, timeout=4)
+
+                # Audio-only for a playlist: the header music button saves m4a files in the folder.
+                session.key("1")
+                time.sleep(0.4)
+                session.click_client(lw - 124, 64)  # Download audio only
+                wait(toast_visible, timeout=4)
+                session.key("3")
+                time.sleep(0.4)
+                screenshots.append(session.save(f"{label}-audio-queue.png"))
+                wait(lambda: len(downloaded_audio()) == 3 and len(library_entries()) == 3, timeout=16)
+                assert all(p.parent.name == "Download Playlist" for p in downloaded_audio()), \
+                    f"{label}: audio batch was not saved in the playlist folder"
+                assert all(str(entry.get("path", "")).endswith(".m4a") for entry in library_entries()), \
+                    f"{label}: audio downloads were not saved as m4a"
+                assert not downloaded_files(), f"{label}: audio-only download wrote video files"
+                screenshots.append(session.save(f"{label}-audio-completed.png"))
+
+                # Audio-only downloads leave History's video rows without a video LOCAL badge.
+                session.key("2")  # History
+                time.sleep(0.5)
+                screenshots.append(session.save(f"{label}-history-local.png"))
+
+                # Selected rows' context menu deletes the whole selection after a count confirmation.
+                session.key("3")  # Back to Downloads
+                time.sleep(0.4)
+                session.ctrl_click_client(150, 110)
+                session.ctrl_click_client(150, 166)
+                time.sleep(0.4)
+                screenshots.append(session.save(f"{label}-audio-selected.png"))
+                session.right_click(150, 110)
+                time.sleep(0.4)
+                click_menu_row(5)  # Delete 2 downloaded files
+                wait(modal_visible, timeout=4)
+                assert len(downloaded_audio()) == 3, f"{label}: multi delete removed files before confirmation"
+                screenshots.append(session.save(f"{label}-multi-delete-prompt.png"))
+                confirm_dialog()
+                wait(lambda: len(downloaded_audio()) == 1 and len(library_entries()) == 1, timeout=4)
+
+                # Delete all files removes the remaining download after confirmation.
+                session.click_client(lw - 68, 76)  # Delete all files
+                wait(modal_visible, timeout=4)
+                assert len(downloaded_audio()) == 1, f"{label}: Delete all files removed file before confirmation"
+                confirm_dialog()
+                wait(lambda: len(downloaded_audio()) == 0 and len(library_entries()) == 0, timeout=4)
+                screenshots.append(session.save(f"{label}-delete-all-done.png"))
+            except Exception as e:
+                case["status"] = "failed"
+                case["error"] = f"{type(e).__name__}: {e}"
+                try:
+                    screenshots.append(session.save(f"{label}-failed.png"))
+                except Exception:
+                    pass
+    except Exception as e:
+        if case["status"] == "passed":
+            case["status"] = "failed"
+            case["error"] = f"{type(e).__name__}: {e}"
+    return case
+
+
 def run_side_picker_case(theme, root, out_dir):
     """Wide pickers dock beside the video, hide the browsing column, and restore on close."""
     palette = THEMES[theme]
@@ -2076,6 +2372,7 @@ def main():
                                  ("settings", run_settings_case), ("quick-jump", run_quick_jump_case),
                                  ("tabs", run_tabs_case), ("vertical-tabs", run_vertical_tabs_case),
                                  ("side-picker", run_side_picker_case),
+                                 ("downloads", run_downloads_case),
                                  ("comments", run_comments_case),
                                  ("comments-readonly", run_comments_readonly_case)):
                 started = time.monotonic()
