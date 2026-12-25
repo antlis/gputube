@@ -265,10 +265,22 @@ stay saved on this device whichever mode you choose.
   once), so the tab usually opens instantly. It uses the same captions as the subtitles
   (Settings → Playback → Subtitles: languages, auto-generated captions) and the same cache. Settings →
   Browsing hides it.
-- **Downloads tab**: videos saved with the Download button, newest first, with a filter. They
-  play from the file, so also offline (and logged out). Right-click → "Delete downloaded file"
-  deletes it; a file deleted or moved outside the app drops off the list. The tab shows once
-  something is downloaded (Settings → Downloads hides it).
+- **Download queue and manager**: each Download action queues a job instead of starting yt-dlp
+  immediately; up to two jobs run at a time and the rest wait in FIFO order. The **Downloads**
+  tab opens as the manager: active/queued jobs and failed/cancelled jobs appear at the top with
+  a progress bar, percentage, size/speed/ETA when yt-dlp reports them, and Cancel / Retry /
+  Remove actions; completed files stay below, newest first, with a filter and Play/Delete (Delete
+  asks Yes/No before removing the file) plus **Open download folder** in the right-click menu.
+  Rows in other lists show a **QUEUED**, percentage or **LOCAL** download badge. They play from
+  the file, so also offline
+  (and logged out). Playlist and channel headers have **Download all** (the active Videos,
+  Shorts or Live tab); the full list resolves in the background, skips videos already
+  downloaded or queued, keeps playlist/channel batch progress in the manager, and reports a
+  summary. Queued, active, failed and cancelled jobs are kept for the current session;
+  completed files remain in `downloads.json`. The tab shows once there is a job or completed
+  download (Settings → Downloads hides it). Videos with a downloaded file play from that file even
+  when opened from History, a playlist or recommendations. A deleted or moved-outside file drops
+  off the list.
 - **Comments tab** under the player, off by default (Settings → Browsing): fetched only when you
   open the tab, showing the total comment count, author avatars or monogram fallbacks, pinned
   labels, creator/verified markers, creator hearts, liked/disliked state and like counts.

@@ -327,6 +327,7 @@ impl GpuTube {
         self.menu_filter.clear();
         self.confirm_unsub = None;
         self.confirm_delete_playlist = None;
+        self.confirm_delete_download = None;
         self.confirm_delete_group = None;
         self.confirm_clear_watched = false;
         self.playlist_edit = None;

@@ -1532,6 +1532,11 @@ pub fn group_videos(cfg: &Config, url: &str, on: &mut dyn FnMut(Video)) -> Resul
     list(cfg, url, 150, on)
 }
 
+/// A channel tab's full list, for batch actions such as downloading a whole channel.
+pub fn group_videos_all(cfg: &Config, url: &str, on: &mut dyn FnMut(Video)) -> Result<(), String> {
+    list(cfg, url, 5000, on)
+}
+
 /// All of a playlist (up to YouTube's 5000): saved videos go to its end.
 /// Put a video in the account's YouTube history, as watching it does (yt-dlp's `--mark-watched`
 /// sends the same playback ping the site does). Needs the login; no download happens.
@@ -1624,14 +1629,82 @@ pub fn fmt_duration(secs: f64) -> String {
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
 
+/// Progress from yt-dlp's progress template.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DownloadProgress {
+    pub percent: f32,
+    pub detail: Option<String>,
+}
+
+fn fmt_bytes(n: f64) -> String {
+    let units = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = n.max(0.0);
+    let mut unit = 0;
+    while value >= 1024. && unit + 1 < units.len() {
+        value /= 1024.;
+        unit += 1;
+    }
+    if unit == 0 { format!("{value:.0} {}", units[unit]) } else { format!("{value:.1} {}", units[unit]) }
+}
+
+/// Parse one `PROGRESS` line: percent|downloaded|total|estimate|speed|eta.
+fn parse_download_progress(line: &str) -> Option<DownloadProgress> {
+    let cols: Vec<&str> = line.trim().strip_prefix("PROGRESS ")?.split('|').map(str::trim).collect();
+    if cols.len() < 6 {
+        return None;
+    }
+    let num = |s: &str| s.parse::<f64>().ok().filter(|n| n.is_finite() && *n > 0.);
+    let downloaded = num(cols[1]);
+    let total = num(cols[2]).or_else(|| num(cols[3]));
+    let percent = cols[0].trim_end_matches('%').parse::<f32>().ok()
+        .or_else(|| downloaded.zip(total).map(|(d, t)| (d / t * 100.) as f32))?;
+    let clean = |s: &str| {
+        let s = s.trim();
+        (!s.is_empty() && !s.eq_ignore_ascii_case("na") && !s.eq_ignore_ascii_case("none")
+            && !s.to_ascii_lowercase().starts_with("unknown") && s != "N/A").then(|| s.to_string())
+    };
+    let mut parts = Vec::new();
+    if let Some(d) = downloaded {
+        if let Some(t) = total {
+            parts.push(format!("{} / {}", fmt_bytes(d), fmt_bytes(t)));
+        } else {
+            parts.push(fmt_bytes(d));
+        }
+    } else if let Some(t) = total {
+        parts.push(fmt_bytes(t));
+    }
+    if let Some(speed) = clean(cols[4]) {
+        parts.push(speed);
+    }
+    if let Some(eta) = clean(cols[5]) {
+        parts.push(format!("ETA {eta}"));
+    }
+    Some(DownloadProgress { percent: percent.clamp(0., 100.), detail: (!parts.is_empty()).then(|| parts.join(" · ")) })
+}
+
 /// Download a video into `dir`, reporting progress (0–100) as yt-dlp prints it.
+/// `cancel` is polled by a watcher thread so an active yt-dlp process is killed promptly.
 /// Returns the final file path.
-pub fn download(_cfg: &Config, url: &str, format: &str, dir: &std::path::Path, mut progress: impl FnMut(f32)) -> Result<String, String> {
+pub fn download(
+    _cfg: &Config,
+    url: &str,
+    format: &str,
+    dir: &std::path::Path,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    mut progress: impl FnMut(DownloadProgress),
+) -> Result<String, String> {
+    use std::sync::atomic::Ordering;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
     let mut child = tools::ytdlp()
         .env("PYCRYPTODOME_DISABLE_GMP", "1")
         // --print implies --quiet, which would hide progress; --progress brings it back.
         .args(["--no-update", "--no-warnings", "--newline", "--progress", "--no-playlist", "-f", format])
-        .args(["--progress-template", "download:PROGRESS %(progress._percent_str)s"])
+        .args([
+            "--progress-template",
+            "download:PROGRESS %(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._speed_str)s|%(progress._eta_str)s",
+        ])
         .args(["--print", "after_move:FILE %(filepath)s"])
         .arg("-P")
         .arg(dir)
@@ -1642,19 +1715,50 @@ pub fn download(_cfg: &Config, url: &str, format: &str, dir: &std::path::Path, m
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run yt-dlp: {e}"))?;
-    let mut file = None;
-    for line in BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
-        if let Some(p) = line.strip_prefix("PROGRESS ") {
-            if let Ok(p) = p.trim().trim_end_matches('%').parse() {
-                progress(p);
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let child = Arc::new(Mutex::new(child));
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watcher = {
+        let child = child.clone();
+        let cancel = cancel.clone();
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                if cancel.load(Ordering::Relaxed) {
+                    if let Ok(mut child) = child.lock() {
+                        let _ = child.kill();
+                    }
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
+        })
+    };
+    let err_thread = std::thread::spawn(move || {
+        let mut err = String::new();
+        let _ = BufReader::new(stderr).read_to_string(&mut err);
+        err
+    });
+    let mut file = None;
+    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        if let Some(p) = parse_download_progress(&line) {
+            progress(p);
         } else if let Some(f) = line.strip_prefix("FILE ") {
             file = Some(f.to_string());
         }
     }
-    let mut err = String::new();
-    let _ = child.stderr.take().unwrap().read_to_string(&mut err);
-    let ok = child.wait().map_err(|e| e.to_string())?.success();
+    stop.store(true, Ordering::Relaxed);
+    let _ = watcher.join();
+    let status = child.lock().expect("child lock").wait();
+    let err = err_thread.join().unwrap_or_default();
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
+    let ok = status.map(|s| s.success()).map_err(|e| e.to_string())?;
     match file {
         Some(f) if ok => Ok(f),
         _ => Err(short_error(&err)),
@@ -1719,6 +1823,17 @@ mod tests {
     #[test]
     fn the_default_params_still_ask_for_videos_only() {
         assert_eq!(SearchFilter::default().params(), "EgIQAQ==");
+    }
+
+    #[test]
+    fn parses_download_progress_template_fields() {
+        let p = parse_download_progress("PROGRESS  42.5% |1048576|2097152|NA|1.5MiB/s|00:10").unwrap();
+        assert_eq!(p.percent, 42.5);
+        assert_eq!(p.detail.as_deref(), Some("1.0 MiB / 2.0 MiB · 1.5MiB/s · ETA 00:10"));
+        let p = parse_download_progress("PROGRESS NA|1048576|NA|2097152|NA|Unknown").unwrap();
+        assert_eq!(p.percent, 50.);
+        assert_eq!(p.detail.as_deref(), Some("1.0 MiB / 2.0 MiB"));
+        assert!(parse_download_progress("not a progress line").is_none());
     }
 
     #[test]

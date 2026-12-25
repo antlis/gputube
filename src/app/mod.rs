@@ -406,6 +406,8 @@ pub(crate) struct GpuTube {
     pub(crate) playlist_menu: Option<(Group, gpui::Point<Pixels>, Instant)>,
     /// The playlist whose Delete in that menu waits for its second click.
     pub(crate) confirm_delete_playlist: Option<String>,
+    /// Downloaded video id waiting for the delete-file Yes/No confirmation.
+    pub(crate) confirm_delete_download: Option<String>,
     /// What the playlist field is for, the text typed in it; and the field's focus.
     pub(crate) playlist_edit: Option<(playlist_edit::PlaylistEdit, String)>,
     pub(crate) playlist_edit_focus: FocusHandle,
@@ -568,8 +570,8 @@ pub(crate) struct GpuTube {
     pub(crate) notice: Option<String>,
     /// The notice as last seen by `tick`, and when it appeared; it's cleared after a few seconds.
     pub(crate) notice_seen: Option<(String, std::time::Instant)>,
-    /// Downloads by video id: progress, then the saved file path or an error.
-    pub(crate) downloads: HashMap<String, Download>,
+    /// App-wide FIFO download queue and progress.
+    pub(crate) downloads: DownloadQueue,
     /// Videos saved with Download, newest first: the Downloads tab (stored as `downloads.json`).
     pub(crate) library: Vec<Saved>,
     pub(crate) ticks: u32,
@@ -779,6 +781,7 @@ impl GpuTube {
             video_menu: None,
             playlist_menu: None,
             confirm_delete_playlist: None,
+            confirm_delete_download: None,
             playlist_edit: None,
             playlist_edit_focus: cx.focus_handle(),
             confirm_clear_watched: false,
@@ -929,7 +932,7 @@ impl GpuTube {
             picker: None,
             notice: None,
             notice_seen: None,
-            downloads: HashMap::new(),
+            downloads: DownloadQueue::default(),
             library,
             ticks: 0,
             _poll: poll,
@@ -1021,10 +1024,6 @@ impl GpuTube {
         // controls, away from the pointer that opened it.
         if !self.menu_hovered && self.playlist_menu.as_ref().is_some_and(|m| m.2.elapsed() > Duration::from_secs(2)) {
             self.close_playlist_menu();
-            cx.notify();
-        }
-        // Re-render once when a finished download's line should disappear.
-        if self.downloads.values().any(|d| d.done_at.is_some_and(|t| (6.0..6.3).contains(&t.elapsed().as_secs_f32()))) {
             cx.notify();
         }
     }

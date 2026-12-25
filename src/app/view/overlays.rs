@@ -1,6 +1,62 @@
 use super::*;
 
 impl GpuTube {
+    pub(crate) fn render_delete_download_prompt(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let id = self.confirm_delete_download.clone()?;
+        let title = self.library.iter().find(|s| s.video.id == id).map(|s| s.video.title.clone()).unwrap_or_default();
+        let yes_id = id.clone();
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .child(div().id("delete-download-backdrop").absolute().top_0().left_0().size_full().occlude().bg(gpui::black().opacity(0.5)))
+                .child(
+                    div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(
+                        fade_in(
+                            "delete-download-fade",
+                            self.settings.reduce_motion,
+                            div()
+                                .id("delete-download-prompt")
+                                .occlude()
+                                .w(px(420.))
+                                .p_4()
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .rounded_md()
+                                .bg(themed(HOVER))
+                                .border_1()
+                                .border_color(themed(BORDER))
+                                .shadow_lg()
+                                .child(div().text_color(themed(TEXT)).child("Delete downloaded file?"))
+                                .child(div().text_sm().text_color(themed(MUTED)).line_clamp(2).child(title))
+                                .child(div().text_xs().text_color(themed(MUTED)).child("This removes the file from disk."))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap_2()
+                                        .child(
+                                            self.chip("delete-download-yes", "Yes, delete", true)
+                                                .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                                                    this.approve_delete_download(&yes_id, cx);
+                                                }),
+                                        )
+                                        .child(
+                                            self.chip("delete-download-no", "No, keep", false)
+                                                .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                                                    this.cancel_delete_download(cx);
+                                                }),
+                                        ),
+                                ),
+                        ),
+                    ),
+                ),
+        )
+    }
+
     pub(crate) fn render_quit_prompt(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let name = self.casting.as_ref().filter(|_| self.quit_prompt)?.name.clone();
         Some(
@@ -192,11 +248,10 @@ impl GpuTube {
         )
     }
 
-    /// Notices, Undo and the current video's download status, in the bottom-right corner (under
-    /// the controls they'd be covered by the lower pane when the player is short).
+    /// Notices, Undo and the sleep timer, in the bottom-right corner (under the controls they'd
+    /// be covered by the lower pane when the player is short).
     pub(crate) fn render_toasts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let download = self.current.as_ref().and_then(|v| self.downloads.get(&v.id)).and_then(Download::visible_status);
-        let lines: Vec<String> = self.notice.iter().cloned().chain(download).chain(self.sleep_status()).collect();
+        let lines: Vec<String> = self.notice.iter().cloned().chain(self.sleep_status()).collect();
         let undo = self.history_undo.as_ref().map(|u| {
             let message = u.message.clone();
             div()
@@ -223,7 +278,7 @@ impl GpuTube {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         lines.hash(&mut hasher);
         self.history_undo.as_ref().map(|u| (&u.id, &u.message)).hash(&mut hasher);
-        let toast_box = |text: String| {
+        let toast_box = || {
             div()
                 .px_3()
                 .py_2()
@@ -242,7 +297,7 @@ impl GpuTube {
             let is_notice = self.notice.as_deref() == Some(n.as_str());
             if is_notice {
                 rows.push(
-                    toast_box(n)
+                    toast_box()
                         .max_w(px(560.))
                         .flex()
                         .items_center()
@@ -289,7 +344,7 @@ impl GpuTube {
                         .into_any_element(),
                 );
             } else {
-                rows.push(toast_box(n).max_w(px(480.)).line_clamp(2).into_any_element());
+                rows.push(toast_box().max_w(px(480.)).line_clamp(2).child(n).into_any_element());
             }
         }
         rows.extend(undo);

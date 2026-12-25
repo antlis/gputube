@@ -578,6 +578,7 @@ impl GpuTube {
         self.channel_menu = None;
         self.confirm_unsub = None;
         self.confirm_delete_playlist = None;
+        self.confirm_delete_download = None;
         self.confirm_clear_watched = false;
     }
 

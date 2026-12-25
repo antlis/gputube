@@ -128,10 +128,7 @@ impl GpuTube {
         let show_save = can_save && !self.player_menu;
         let queued = self.up_next.iter().any(|v| v.id == video.id);
         let downloaded = self.library.iter().any(|s| s.video.id == video.id);
-        let download_progress = self.downloads.get(&video.id).and_then(|d| match d {
-            Download { result: None, .. } => Some(d.progress),
-            _ => None,
-        });
+        let download_progress = self.downloads.active_label(&video.id);
         let show_download = self.settings.download_button && !downloaded;
         let icon_cell = |icon: &'static str| {
             div()
@@ -444,7 +441,7 @@ impl GpuTube {
         let action_rows = 3.
             + flag(self.settings.browser_button)
             + flag(show_download)
-            + flag(downloaded)
+            + flag(downloaded) * 2.
             + share_rows
             + flag(self.menu_history)
             + flag(self.menu_playlist.is_some());
@@ -717,7 +714,7 @@ impl GpuTube {
                     )
                 })
                 .when(show_download, |d| {
-                    if let Some(progress) = download_progress {
+                    if let Some(status) = download_progress {
                         d.child(
                             div()
                                 .id("video-menu-download")
@@ -729,7 +726,7 @@ impl GpuTube {
                                 .text_sm()
                                 .text_color(themed(MUTED))
                                 .child(icon_cell("download"))
-                                .child(format!("Downloading… {progress:.0}%")),
+                                .child(status),
                         )
                     } else {
                         let v_download = video.clone();
@@ -746,7 +743,16 @@ impl GpuTube {
                     d.child(
                         row("video-menu-delete-download", Some("trash"), "Delete downloaded file".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
                             this.close_video_menu(cx);
-                            this.delete_download(&id, cx);
+                            this.request_delete_download(&id, cx);
+                        }),
+                    )
+                })
+                .when(downloaded, |d| {
+                    let id = video.id.clone();
+                    d.child(
+                        row("video-menu-download-folder", Some("folder"), "Open download folder".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
+                            this.close_video_menu(cx);
+                            this.open_download_folder(&id, cx);
                         }),
                     )
                 })
