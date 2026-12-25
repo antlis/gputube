@@ -271,9 +271,11 @@ stay saved on this device whichever mode you choose.
   a progress bar, percentage, size/speed/ETA when yt-dlp reports them, and Cancel / Retry /
   Remove actions; completed files stay below, newest first, with a filter and Play/Delete (Delete
   asks Yes/No before removing the file; Ctrl/Cmd-click selects multiple rows without playing
-  them, and **Delete N selected** / **Clean all** beside the filter ask Yes/No before removing
-  the selected files or every completed download) plus **Open download folder** in the
-  right-click menu. A draggable separator under the queue resizes the queue and completed
+  them; **Clear list** and **Remove from list** forget list entries while files stay on disk,
+  while **Delete N file(s)** / **Delete all files** ask for confirmation before removing selected
+  or every completed file; right-clicking any row in a multi-selection offers **Remove N from
+  list** / **Delete N downloaded files** for the whole selection) plus **Open download folder**
+  in the right-click menu. A draggable separator under the queue resizes the queue and completed
   panes, and **Retry N failed** retries every failed job at once; yt-dlp's visionOS client
   downloads first, and when YouTube bot-checks or rejects it the job retries through InnerTube
   (the app's login), then `android_producer`; transient network, timeout and 5xx errors retry

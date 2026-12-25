@@ -472,7 +472,7 @@ impl GpuTube {
     /// Ctrl+K: open (or close) the quick-jump palette. Captured before focused fields can
     /// consume the key.
     pub(crate) fn capture_shortcut(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.confirm_delete_download.is_some() {
+        if self.download_confirm_open() {
             return;
         }
         let k = &ev.keystroke;
@@ -501,7 +501,7 @@ impl GpuTube {
             && !self.search_filters_open
             && self.confirm_unsub.is_none()
             && self.confirm_delete_playlist.is_none()
-            && self.confirm_delete_download.is_none()
+            && !self.download_confirm_open()
             && self.confirm_delete_group.is_none()
             && !self.confirm_clear_watched
             && !self.editing_groups

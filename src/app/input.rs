@@ -64,6 +64,13 @@ impl GpuTube {
             cx.stop_propagation();
             return;
         }
+        if self.confirm_clear_downloads {
+            if k.key == "escape" {
+                self.cancel_clear_downloads_list(cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if k.key == "escape" && self.picker.is_some() {
             self.close_picker(window, cx);
             cx.stop_propagation();

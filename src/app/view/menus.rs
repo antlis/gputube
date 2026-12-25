@@ -144,6 +144,12 @@ impl GpuTube {
         let video_downloaded = self.is_downloaded_kind(&video.id, DownloadKind::Video);
         let audio_downloaded = self.is_downloaded_kind(&video.id, DownloadKind::Audio);
         let downloaded = video_downloaded || audio_downloaded;
+        let selection_here = !self.player_menu
+            && self.tab == Tab::Downloads
+            && self.downloads_selected.len() > 1
+            && (self.downloads_selected.contains(&(video.id.clone(), DownloadKind::Video))
+                || self.downloads_selected.contains(&(video.id.clone(), DownloadKind::Audio)));
+        let selection_count = self.downloads_selected.len();
         let video_progress = self.downloads.active_label(&video.id, DownloadKind::Video);
         let audio_progress = self.downloads.active_label(&video.id, DownloadKind::Audio);
         let show_video_download = !video_downloaded || video_progress.is_some();
@@ -462,11 +468,16 @@ impl GpuTube {
         } else {
             0.
         };
-        let delete_rows = flag(video_downloaded) + flag(audio_downloaded);
-        let folder_rows = delete_rows;
+        let per_kind_rows = flag(video_downloaded) + flag(audio_downloaded);
+        let selection_rows = if selection_here { 2. } else { 0. };
+        let remove_rows = if selection_here { 0. } else { per_kind_rows };
+        let delete_rows = if selection_here { 0. } else { per_kind_rows };
+        let folder_rows = if selection_here { 0. } else { per_kind_rows };
         let action_rows = 3.
             + flag(self.settings.browser_button)
             + download_actions
+            + selection_rows
+            + remove_rows
             + delete_rows
             + folder_rows
             + share_rows
@@ -794,7 +805,42 @@ impl GpuTube {
                     }
                     d
                 })
-                .when(video_downloaded, |d| {
+                .when(selection_here, |d| {
+                    let count = selection_count;
+                    d.child(
+                        row("video-menu-remove-downloads", Some("close"), format!("Remove {count} from list")).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
+                            this.close_video_menu(cx);
+                            this.remove_selected_downloads(cx);
+                        }),
+                    )
+                    .child(
+                        row("video-menu-delete-downloads", Some("trash"), format!("Delete {count} downloaded files")).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
+                            this.close_video_menu(cx);
+                            this.request_delete_selected_downloads(cx);
+                        }),
+                    )
+                })
+                .when(video_downloaded && !selection_here, |d| {
+                    let id = video.id.clone();
+                    let label = if audio_downloaded { "Remove video from list" } else { "Remove from list" };
+                    d.child(
+                        row("video-menu-remove-download", Some("close"), label.into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
+                            this.close_video_menu(cx);
+                            this.remove_download_from_list(&id, DownloadKind::Video, cx);
+                        }),
+                    )
+                })
+                .when(audio_downloaded && !selection_here, |d| {
+                    let id = video.id.clone();
+                    let label = if video_downloaded { "Remove audio from list" } else { "Remove from list" };
+                    d.child(
+                        row("video-menu-remove-download-audio", Some("close"), label.into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
+                            this.close_video_menu(cx);
+                            this.remove_download_from_list(&id, DownloadKind::Audio, cx);
+                        }),
+                    )
+                })
+                .when(video_downloaded && !selection_here, |d| {
                     let id = video.id.clone();
                     let label = if audio_downloaded { "Delete downloaded video" } else { "Delete downloaded file" };
                     d.child(
@@ -804,7 +850,7 @@ impl GpuTube {
                         }),
                     )
                 })
-                .when(audio_downloaded, |d| {
+                .when(audio_downloaded && !selection_here, |d| {
                     let id = video.id.clone();
                     let label = if video_downloaded { "Delete downloaded audio" } else { "Delete downloaded file" };
                     d.child(
@@ -814,7 +860,7 @@ impl GpuTube {
                         }),
                     )
                 })
-                .when(video_downloaded, |d| {
+                .when(video_downloaded && !selection_here, |d| {
                     let id = video.id.clone();
                     let label = if audio_downloaded { "Open video download folder" } else { "Open download folder" };
                     d.child(
@@ -824,7 +870,7 @@ impl GpuTube {
                         }),
                     )
                 })
-                .when(audio_downloaded, |d| {
+                .when(audio_downloaded && !selection_here, |d| {
                     let id = video.id.clone();
                     let label = if video_downloaded { "Open audio download folder" } else { "Open download folder" };
                     d.child(

@@ -249,7 +249,7 @@ impl GpuTube {
             && (!self.right_collapsed || self.picker_side)
             // GPUI dialogs and the connect screen are overlays; a native child window would
             // float above them.
-            && self.confirm_delete_download.is_none()
+            && !self.download_confirm_open()
             && !self.welcome_visible()
             // Audio only: keep showing the thumbnail.
             && !self.settings.audio_only

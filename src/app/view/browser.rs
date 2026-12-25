@@ -368,16 +368,27 @@ impl GpuTube {
             .border_color(themed(BORDER))
             .child(self.filter_field("Filter downloads", window, cx).flex_1())
             .when(selected > 0, |d| {
+                let files = if selected == 1 { "file" } else { "files" };
                 d.child(
-                    self.chip("downloads-delete-selected", format!("Delete {selected} selected"), false)
-                        .tooltip(tip("Delete selected downloaded files"))
+                    self.chip("downloads-remove-selected", format!("Remove {selected} from list"), false)
+                        .tooltip(tip("Remove from this list. Files stay on disk."))
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.remove_selected_downloads(cx)),
+                )
+                .child(
+                    self.chip("downloads-delete-selected", format!("Delete {selected} {files}"), false)
+                        .tooltip(tip("Delete selected downloaded files from disk"))
                         .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.request_delete_selected_downloads(cx)),
                 )
             })
-            .when(has_downloads, |d| {
+            .when(selected == 0 && has_downloads, |d| {
                 d.child(
-                    self.chip("downloads-clean-all", "Clean all", false)
-                        .tooltip(tip("Delete all downloaded files"))
+                    self.chip("downloads-clear-list", "Clear list", false)
+                        .tooltip(tip("Remove downloads from this list. Files stay on disk."))
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.request_clear_downloads_list(cx)),
+                )
+                .child(
+                    self.chip("downloads-clean-all", "Delete all files", false)
+                        .tooltip(tip("Delete all downloaded files from disk"))
                         .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.request_clean_all_downloads(cx)),
                 )
             });

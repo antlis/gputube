@@ -1949,9 +1949,9 @@ def run_downloads_case(theme, root, out_dir):
                     r, g, b = session.png(data, session.w - 20, 100)
                     return r + g + b <= sum(palette["PANEL"]) * 0.65
 
-                def confirm_delete():
+                def confirm_dialog():
                     wait(modal_visible, timeout=4)
-                    for y in (425, 435, 415, 445):
+                    for y in (425, 435, 415, 445, 405, 455):
                         session.click_client(410, y)
                         time.sleep(0.15)
                         if not modal_visible():
@@ -1993,8 +1993,8 @@ def run_downloads_case(theme, root, out_dir):
                 def delete_download_from_menu():
                     session.right_click(150, 110)
                     time.sleep(0.4)
-                    # After a video download, Download audio only still precedes Delete downloaded file.
-                    click_menu_row(4)
+                    # Download audio only, Remove from list, then Delete downloaded file.
+                    click_menu_row(5)
 
                 time.sleep(0.8)
                 lw = int(session.w * 0.45)
@@ -2054,27 +2054,35 @@ def run_downloads_case(theme, root, out_dir):
                 wait(lambda: not modal_visible(), timeout=4)
                 assert len(downloaded_files()) == 3, f"{label}: Esc still deleted the file"
                 delete_download_from_menu()
-                confirm_delete()
+                confirm_dialog()
                 wait(lambda: len(downloaded_files()) == 2 and len(library_entries()) == 2, timeout=4)
                 screenshots.append(session.save(f"{label}-deleted.png"))
 
-                # Ctrl+click selects a download without playing it; delete selected asks first.
+                # Ctrl+click selects a download; Remove 1 from list forgets only the entry.
                 session.ctrl_click_client(150, 110)
                 time.sleep(0.4)
                 screenshots.append(session.save(f"{label}-selected.png"))
-                session.click_client(lw - 161, 76)  # Delete 1 selected
-                wait(modal_visible, timeout=4)
-                assert len(downloaded_files()) == 2, f"{label}: selection delete removed a file before confirmation"
-                confirm_delete()
-                wait(lambda: len(downloaded_files()) == 1 and len(library_entries()) == 1, timeout=4)
+                session.click_client(lw - 176, 76)  # Remove 1 from list
+                wait(lambda: len(library_entries()) == 1, timeout=4)
+                assert len(downloaded_files()) == 2, f"{label}: Remove from list deleted a file"
+                screenshots.append(session.save(f"{label}-removed-from-list.png"))
 
-                # Clean all deletes the remaining download after confirmation and hides itself when empty.
-                session.click_client(lw - 51, 76)  # Clean all
+                # Clear list is non-destructive: Esc cancels, Clear list removes entries but keeps files.
+                session.click_client(lw - 169, 76)  # Clear list
                 wait(modal_visible, timeout=4)
-                assert len(downloaded_files()) == 1, f"{label}: Clean all removed a file before confirmation"
-                confirm_delete()
-                wait(lambda: len(downloaded_files()) == 0 and len(library_entries()) == 0, timeout=4)
-                screenshots.append(session.save(f"{label}-cleaned.png"))
+                assert len(downloaded_files()) == 2, f"{label}: Clear list removed a file before confirmation"
+                session.key("Escape")
+                wait(lambda: not modal_visible(), timeout=4)
+                assert len(library_entries()) == 1, f"{label}: Esc cleared the download list"
+                session.click_client(lw - 169, 76)  # Clear list
+                wait(modal_visible, timeout=4)
+                screenshots.append(session.save(f"{label}-clear-list-prompt.png"))
+                confirm_dialog()
+                wait(lambda: len(library_entries()) == 0, timeout=4)
+                assert len(downloaded_files()) == 2, f"{label}: Clear list deleted downloaded files"
+                screenshots.append(session.save(f"{label}-cleared-list.png"))
+                for p in downloaded_files():
+                    p.unlink()
 
                 # Single-video Download audio only: fifth menu row saves an m4a directly in Downloads.
                 session.key("1")
@@ -2089,8 +2097,12 @@ def run_downloads_case(theme, root, out_dir):
                     f"{label}: single audio download was not m4a"
                 session.key("3")
                 time.sleep(0.4)
-                session.click_client(lw - 51, 76)  # Clean all
-                confirm_delete()
+                session.ctrl_click_client(150, 110)
+                time.sleep(0.4)
+                session.click_client(lw - 60, 76)  # Delete 1 file
+                wait(modal_visible, timeout=4)
+                assert len(downloaded_audio()) == 1, f"{label}: selection delete removed file before confirmation"
+                confirm_dialog()
                 wait(lambda: len(downloaded_audio()) == 0 and len(library_entries()) == 0, timeout=4)
 
                 # Audio-only for a playlist: the header music button saves m4a files in the folder.
@@ -2113,6 +2125,30 @@ def run_downloads_case(theme, root, out_dir):
                 session.key("2")  # History
                 time.sleep(0.5)
                 screenshots.append(session.save(f"{label}-history-local.png"))
+
+                # Selected rows' context menu deletes the whole selection after a count confirmation.
+                session.key("3")  # Back to Downloads
+                time.sleep(0.4)
+                session.ctrl_click_client(150, 110)
+                session.ctrl_click_client(150, 166)
+                time.sleep(0.4)
+                screenshots.append(session.save(f"{label}-audio-selected.png"))
+                session.right_click(150, 110)
+                time.sleep(0.4)
+                click_menu_row(5)  # Delete 2 downloaded files
+                wait(modal_visible, timeout=4)
+                assert len(downloaded_audio()) == 3, f"{label}: multi delete removed files before confirmation"
+                screenshots.append(session.save(f"{label}-multi-delete-prompt.png"))
+                confirm_dialog()
+                wait(lambda: len(downloaded_audio()) == 1 and len(library_entries()) == 1, timeout=4)
+
+                # Delete all files removes the remaining download after confirmation.
+                session.click_client(lw - 68, 76)  # Delete all files
+                wait(modal_visible, timeout=4)
+                assert len(downloaded_audio()) == 1, f"{label}: Delete all files removed file before confirmation"
+                confirm_dialog()
+                wait(lambda: len(downloaded_audio()) == 0 and len(library_entries()) == 0, timeout=4)
+                screenshots.append(session.save(f"{label}-delete-all-done.png"))
             except Exception as e:
                 case["status"] = "failed"
                 case["error"] = f"{type(e).__name__}: {e}"

@@ -772,6 +772,7 @@ impl Render for GpuTube {
             .children(kb_ring)
             .children(self.render_queue_prompt(window, cx))
             .children(self.render_quit_prompt(cx))
+            .children(self.render_clear_downloads_prompt(cx))
             .children(self.render_delete_download_prompt(cx))
             .children(self.render_toasts(cx))
             .children(sheet)

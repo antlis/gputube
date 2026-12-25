@@ -408,6 +408,8 @@ pub(crate) struct GpuTube {
     pub(crate) confirm_delete_playlist: Option<String>,
     /// Downloaded files waiting for the delete-file Yes/No confirmation.
     pub(crate) confirm_delete_download: Option<Vec<DownloadKey>>,
+    /// Whether the non-destructive clear-list confirmation is open.
+    pub(crate) confirm_clear_downloads: bool,
     /// Downloaded files Ctrl/Cmd-clicked in the Downloads tab for bulk deletion.
     pub(crate) downloads_selected: HashSet<DownloadKey>,
     /// A background file-deletion batch is running.
@@ -796,6 +798,7 @@ impl GpuTube {
             playlist_menu: None,
             confirm_delete_playlist: None,
             confirm_delete_download: None,
+            confirm_clear_downloads: false,
             downloads_selected: HashSet::new(),
             downloads_deleting: false,
             library_pruning: false,

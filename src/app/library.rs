@@ -419,6 +419,95 @@ impl GpuTube {
         }
     }
 
+    /// Whether either download confirmation dialog is open.
+    pub(crate) fn download_confirm_open(&self) -> bool {
+        self.confirm_delete_download.is_some() || self.confirm_clear_downloads
+    }
+
+    /// Ask before clearing the completed-download list; files stay on disk.
+    pub(crate) fn request_clear_downloads_list(&mut self, cx: &mut Context<Self>) {
+        if !self.downloads_deleting && !self.library.is_empty() {
+            self.confirm_clear_downloads = true;
+            self.sync_embed();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn approve_clear_downloads_list(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.confirm_clear_downloads) {
+            self.sync_embed();
+            let keys: Vec<DownloadKey> = self.library.iter().map(Saved::key).collect();
+            let removed = self.forget_downloads(&keys);
+            if removed > 0 {
+                self.notice = Some(match removed {
+                    1 => "Cleared 1 download from the list; file kept on disk".into(),
+                    n => format!("Cleared {n} downloads from the list; files kept on disk"),
+                });
+                self.after_download_removed(cx);
+            } else {
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn cancel_clear_downloads_list(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.confirm_clear_downloads) {
+            self.sync_embed();
+            cx.notify();
+        }
+    }
+
+    /// Forget completed downloads from the list without touching their files.
+    fn forget_downloads(&mut self, keys: &[DownloadKey]) -> usize {
+        if keys.is_empty() {
+            return 0;
+        }
+        let key_set: HashSet<(&str, DownloadKind)> = keys.iter().map(|(id, kind)| (id.as_str(), *kind)).collect();
+        let before = self.library.len();
+        self.library.retain(|s| !key_set.contains(&(s.video.id.as_str(), s.kind)));
+        let removed = before - self.library.len();
+        if removed == 0 {
+            return 0;
+        }
+        self.downloads
+            .jobs
+            .retain(|j| j.state != DownloadState::Completed || !key_set.contains(&(j.video.id.as_str(), j.kind)));
+        self.downloads_selected.retain(|key| !key_set.contains(&(key.0.as_str(), key.1)));
+        self.downloads_present.clear();
+        for saved in &self.library {
+            *self.downloads_present.entry(saved.video.id.clone()).or_insert(0) |= saved.kind.bit();
+        }
+        self.library_revision = self.library_revision.wrapping_add(1);
+        self.save_library();
+        removed
+    }
+
+    pub(crate) fn remove_download_from_list(&mut self, id: &str, kind: DownloadKind, cx: &mut Context<Self>) {
+        if self.downloads_deleting {
+            return;
+        }
+        let key = (id.to_string(), kind);
+        if self.forget_downloads(std::slice::from_ref(&key)) > 0 {
+            self.notice = Some("Removed download from the list; file kept on disk".into());
+            self.after_download_removed(cx);
+        }
+    }
+
+    pub(crate) fn remove_selected_downloads(&mut self, cx: &mut Context<Self>) {
+        if self.downloads_deleting {
+            return;
+        }
+        let keys = self.selected_download_keys();
+        let removed = self.forget_downloads(&keys);
+        if removed > 0 {
+            self.notice = Some(match removed {
+                1 => "Removed 1 download from the list; file kept on disk".into(),
+                n => format!("Removed {n} downloads from the list; files kept on disk"),
+            });
+            self.after_download_removed(cx);
+        }
+    }
+
     /// Toggle a completed download in the Downloads tab selection (Ctrl/Cmd-click).
     pub(crate) fn toggle_download_selection(&mut self, id: &str, kind: DownloadKind, cx: &mut Context<Self>) {
         if !self.library.iter().any(|s| s.video.id == id && s.kind == kind) {
