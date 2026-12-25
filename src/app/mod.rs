@@ -599,19 +599,9 @@ impl GpuTube {
         let library = Saved::load();
         let mut downloads = DownloadQueue::default();
         let failed: Vec<SavedFailed> = store::load_data("failed_downloads").unwrap_or_default();
-        downloads.restore_failed(
-            failed
-                .into_iter()
-                .filter(|f| !library.iter().any(|s| s.video.id == f.video.id && s.kind == f.kind && s.present()))
-                .collect(),
-        );
-        let downloads_present: HashMap<String, u8> = library
-            .iter()
-            .filter(|saved| saved.present())
-            .fold(HashMap::new(), |mut map, saved| {
-                *map.entry(saved.video.id.clone()).or_insert(0) |= saved.kind.bit();
-                map
-            });
+        downloads.restore_failed(failed);
+        // Filled asynchronously by prune_library once persisted files are checked.
+        let downloads_present: HashMap<String, u8> = HashMap::new();
         let local_playlists = store::LocalPlaylists::load();
         let mut local_subs = store::local_subscriptions();
         let deduped_local_subs = dedupe_subscriptions(&mut local_subs);
@@ -1024,6 +1014,7 @@ impl GpuTube {
             // No local history yet: fall back to YouTube's own history for "last watched".
             app.load_yt_history(cx);
         }
+        app.prune_library(cx);
         app
     }
 

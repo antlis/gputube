@@ -141,10 +141,10 @@ impl GpuTube {
             return;
         }
         let downloaded: HashSet<&str> = self
-            .library
+            .downloads_present
             .iter()
-            .filter(|s| s.kind == kind && std::path::Path::new(&s.path).is_file())
-            .map(|s| s.video.id.as_str())
+            .filter(|(_, bits)| **bits & kind.bit() != 0)
+            .map(|(id, _)| id.as_str())
             .collect();
         let (added, skipped) = self.downloads.enqueue_batch(videos, &downloaded, &label, kind);
         self.persist_failed_downloads();
@@ -306,20 +306,21 @@ impl GpuTube {
                     gone.iter().map(|((id, kind), path)| (id.as_str(), *kind, path.as_str())).collect();
                 let before = this.library.len();
                 this.library.retain(|s| !gone.contains(&(s.video.id.as_str(), s.kind, s.path.as_str())));
-                if this.library.len() != before {
+                let removed = this.library.len() != before;
+                if removed {
                     let saved: HashSet<DownloadKey> = this.library.iter().map(Saved::key).collect();
                     this.downloads
                         .jobs
                         .retain(|j| j.state != DownloadState::Completed || saved.contains(&(j.video.id.clone(), j.kind)));
                     this.downloads_selected.retain(|key| saved.contains(key));
-                    this.downloads_present.clear();
-                    for saved in this.library.iter().filter(|saved| saved.present()) {
-                        *this.downloads_present.entry(saved.video.id.clone()).or_insert(0) |= saved.kind.bit();
-                    }
                     this.library_revision = this.library_revision.wrapping_add(1);
                     let _ = store::save_data_queued("downloads", this.library.clone());
-                    cx.notify();
                 }
+                this.downloads_present.clear();
+                for saved in &this.library {
+                    *this.downloads_present.entry(saved.video.id.clone()).or_insert(0) |= saved.kind.bit();
+                }
+                cx.notify();
             })
             .ok();
         })

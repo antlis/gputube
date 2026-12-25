@@ -390,11 +390,9 @@ impl Saved {
         std::path::Path::new(&self.path).is_file()
     }
 
-    /// The library, without entries whose file was deleted or moved outside the app.
+    /// The persisted library; `prune_library` validates files off the UI thread.
     pub(crate) fn load() -> Vec<Saved> {
-        let mut list: Vec<Saved> = store::load_data("downloads").unwrap_or_default();
-        list.retain(Saved::present);
-        list
+        store::load_data("downloads").unwrap_or_default()
     }
 }
 
