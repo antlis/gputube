@@ -18,8 +18,15 @@ fn batch_dir_name(label: &str) -> String {
         .map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
         .take(120)
         .collect();
-    let trimmed = cleaned.trim().trim_matches('.').trim();
-    if trimmed.is_empty() { "Playlist".into() } else { trimmed.to_string() }
+    let trimmed = cleaned.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    if trimmed.is_empty()
+        || matches!(trimmed, "." | "..")
+        || !matches!(std::path::Path::new(trimmed).components().next(), Some(std::path::Component::Normal(_)))
+    {
+        "Playlist".into()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 impl GpuTube {
@@ -133,26 +140,7 @@ impl GpuTube {
             .filter(|s| s.kind == kind && std::path::Path::new(&s.path).is_file())
             .map(|s| s.video.id.as_str())
             .collect();
-        let mut eligible = Vec::new();
-        let mut skipped = 0usize;
-        for video in videos {
-            if downloaded.contains(video.id.as_str()) || self.downloads.is_busy_or_done(&video.id, kind) {
-                skipped += 1;
-            } else {
-                eligible.push(video);
-            }
-        }
-        let total = eligible.len();
-        let batch_id = self.downloads.fresh_batch();
-        let mut added = 0usize;
-        for (i, video) in eligible.into_iter().enumerate() {
-            let batch = Some(DownloadBatch { id: batch_id, label: label.clone(), kind, index: i + 1, total });
-            if self.downloads.enqueue(video, kind, batch, false) {
-                added += 1;
-            } else {
-                skipped += 1;
-            }
-        }
+        let (added, skipped) = self.downloads.enqueue_batch(videos, &downloaded, &label, kind);
         if added > 0 {
             self.pump_downloads(cx);
         }
@@ -284,8 +272,11 @@ impl GpuTube {
             this.update(cx, |this, cx| {
                 this.library_pruning = false;
                 let before = this.library.len();
-                this.library
-                    .retain(|s| !gone.iter().any(|(key, path)| key == &s.key() && path == &s.path));
+                this.library.retain(|s| {
+                    !gone.iter().any(|(key, path)| {
+                        key == &s.key() && path == &s.path && !std::path::Path::new(path).is_file()
+                    })
+                });
                 if this.library.len() != before {
                     let saved: HashSet<DownloadKey> = this.library.iter().map(Saved::key).collect();
                     this.downloads
@@ -491,8 +482,17 @@ mod tests {
         assert_eq!(batch_dir_name("100 Seconds of Code"), "100 Seconds of Code");
         assert_eq!(batch_dir_name("a/b:c\\d"), "a_b_c_d");
         assert_eq!(batch_dir_name("../a"), "_a");
+        assert_eq!(batch_dir_name("../Downloads"), "_Downloads");
+        assert_eq!(batch_dir_name("."), "Playlist");
+        assert_eq!(batch_dir_name(".."), "Playlist");
         assert_eq!(batch_dir_name("..."), "Playlist");
         assert_eq!(batch_dir_name("   "), "Playlist");
         assert!(batch_dir_name(&"x".repeat(300)).chars().count() <= 120);
+        for label in ["../Downloads", "../../etc/passwd", "..\\Windows", ".", ".."] {
+            let name = batch_dir_name(label);
+            assert_eq!(std::path::Path::new(&name).components().count(), 1, "{label} -> {name}");
+            assert!(!name.contains(['/', '\\']));
+            assert_eq!(std::path::Path::new("/downloads").join(&name).parent(), Some(std::path::Path::new("/downloads")));
+        }
     }
 }

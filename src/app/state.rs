@@ -568,6 +568,50 @@ impl DownloadQueue {
         true
     }
 
+    /// Queue a whole playlist/channel batch with one pass over existing jobs.
+    pub(crate) fn enqueue_batch(&mut self, videos: Vec<Video>, downloaded: &HashSet<&str>, label: &str, kind: DownloadKind) -> (usize, usize) {
+        let busy: HashSet<(String, DownloadKind)> = self
+            .jobs
+            .iter()
+            .filter(|j| matches!(j.state, DownloadState::Queued | DownloadState::Downloading | DownloadState::Completed))
+            .map(|j| (j.video.id.clone(), j.kind))
+            .collect();
+        let mut replace: HashMap<(String, DownloadKind), usize> = self
+            .jobs
+            .iter()
+            .enumerate()
+            .filter(|(_, j)| matches!(j.state, DownloadState::Failed | DownloadState::Cancelled))
+            .map(|(i, j)| ((j.video.id.clone(), j.kind), i))
+            .collect();
+        let mut seen = HashSet::new();
+        let mut queued = Vec::new();
+        let mut skipped = 0usize;
+        for video in videos {
+            let key = (video.id.clone(), kind);
+            if downloaded.contains(video.id.as_str()) || busy.contains(&key) || !seen.insert(key) {
+                skipped += 1;
+            } else {
+                queued.push(video);
+            }
+        }
+        let total = queued.len();
+        let batch_id = self.fresh_batch();
+        let mut added = 0usize;
+        for (i, video) in queued.into_iter().enumerate() {
+            let key = (video.id.clone(), kind);
+            let attempt = self.fresh_attempt();
+            let batch = Some(DownloadBatch { id: batch_id, label: label.to_string(), kind, index: i + 1, total });
+            let job = Download::new(video, kind, batch, attempt);
+            if let Some(idx) = replace.remove(&key) {
+                self.jobs[idx] = job;
+            } else {
+                self.jobs.push(job);
+            }
+            added += 1;
+        }
+        (added, skipped)
+    }
+
     pub(crate) fn next_queued(&self) -> Option<usize> {
         self.jobs.iter().position(|j| j.state == DownloadState::Queued)
     }
@@ -853,6 +897,24 @@ mod tests {
             watched: None,
             live: false,
         }
+    }
+
+    #[test]
+    fn download_batch_enqueue_skips_duplicates_and_replaces_failed_jobs() {
+        let mut queue = DownloadQueue::default();
+        assert!(queue.enqueue(download_video("a"), DownloadKind::Video, None, false));
+        let (_, _, attempt, _) = queue.mark_downloading(0).unwrap();
+        assert!(matches!(queue.finish("a", attempt, Err("network up".into())), DownloadFinish::Failed));
+        let downloaded: HashSet<&str> = ["c"].into_iter().collect();
+        let (added, skipped) =
+            queue.enqueue_batch(vec![download_video("a"), download_video("a"), download_video("b"), download_video("c")], &downloaded, "Playlist", DownloadKind::Video);
+        assert_eq!((added, skipped), (2, 2));
+        assert_eq!(queue.jobs.len(), 2);
+        let batches: Vec<_> = queue.jobs.iter().map(|j| j.batch.as_ref().unwrap()).collect();
+        assert_eq!((batches[0].index, batches[0].total), (1, 2));
+        assert_eq!((batches[1].index, batches[1].total), (2, 2));
+        assert_eq!(batches[0].id, batches[1].id);
+        assert!(queue.jobs.iter().all(|j| j.state == DownloadState::Queued && j.kind == DownloadKind::Video));
     }
 
     #[test]
