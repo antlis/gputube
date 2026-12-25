@@ -414,6 +414,8 @@ pub(crate) struct GpuTube {
     downloads_deleting: bool,
     /// A background download-library file check is running.
     library_pruning: bool,
+    /// The download library and saved failed jobs are still loading from disk.
+    library_loading: bool,
     /// Incremented whenever the download library changes; stale prune results are discarded.
     library_revision: u64,
     /// What the playlist field is for, the text typed in it; and the field's focus.
@@ -596,16 +598,9 @@ impl GpuTube {
         let nav: Vec<Video> = history.items.iter().take(50).rev().map(|w| w.video.clone()).collect();
         let nav_pos = nav.len().checked_sub(1);
         let settings = Settings::load();
-        let library = Saved::load();
-        let mut downloads = DownloadQueue::default();
-        let failed: Vec<SavedFailed> = store::load_data("failed_downloads").unwrap_or_default();
-        downloads.restore_failed(failed);
-        // Persisted entries are reserved until prune_library validates them off the UI thread,
-        // so an early Download click cannot duplicate an existing file.
-        let downloads_present: HashMap<String, u8> = library.iter().fold(HashMap::new(), |mut map, saved| {
-            *map.entry(saved.video.id.clone()).or_insert(0) |= saved.kind.bit();
-            map
-        });
+        let downloads = DownloadQueue::default();
+        let library = Vec::new();
+        let downloads_present: HashMap<String, u8> = HashMap::new();
         let local_playlists = store::LocalPlaylists::load();
         let mut local_subs = store::local_subscriptions();
         let deduped_local_subs = dedupe_subscriptions(&mut local_subs);
@@ -637,7 +632,7 @@ impl GpuTube {
         });
         // Logged out: no account tabs, no restored video — the anonymous home takes over.
         let restore = cfg.has_auth().then(|| history.last()).flatten().map(|w| w.video.clone());
-        let tab = layout::startup_tab(&settings, settings.local_only, cfg.has_auth(), settings.downloads_tab && !library.is_empty());
+        let tab = layout::startup_tab(&settings, settings.local_only, cfg.has_auth(), settings.downloads_tab);
         // Refresh the feed every few minutes while some channel has notifications on.
         let notify_poll = cx.spawn(async move |this, cx| {
             loop {
@@ -804,6 +799,7 @@ impl GpuTube {
             downloads_selected: HashSet::new(),
             downloads_deleting: false,
             library_pruning: false,
+            library_loading: true,
             library_revision: 0,
             playlist_edit: None,
             playlist_edit_focus: cx.focus_handle(),
@@ -963,6 +959,19 @@ impl GpuTube {
             wake_poll,
         };
         app.init_workspace_tabs();
+        let load_revision = app.library_revision;
+        let loaded = blocking::unblock(|| {
+            (
+                Saved::load(),
+                store::load_data::<Vec<SavedFailed>>("failed_downloads").unwrap_or_default(),
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let (library, failed) = loaded.await;
+            this.update(cx, |this, cx| this.finish_library_load(library, failed, load_revision, cx))
+                .ok();
+        })
+        .detach();
         if deduped_local_subs {
             let rx = store::save_data_queued("local_subscriptions", app.local_subs.clone());
             blocking::unblock(move || {
@@ -1018,7 +1027,6 @@ impl GpuTube {
             // No local history yet: fall back to YouTube's own history for "last watched".
             app.load_yt_history(cx);
         }
-        app.prune_library(cx);
         app
     }
 

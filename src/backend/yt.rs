@@ -383,6 +383,13 @@ fn stream(cfg: &Config, targets: &[String], limit: usize, on: impl FnMut(Entry))
     stream_with(cfg, targets, limit, true, false, on)
 }
 
+/// Lists beyond this cap are asked for without `--playlist-end`, i.e. until exhaustion.
+const ALL_VIDEOS: usize = usize::MAX;
+
+fn playlist_end_arg(limit: usize) -> Option<String> {
+    (limit != ALL_VIDEOS).then(|| limit.to_string())
+}
+
 fn stream_with(_cfg: &Config, targets: &[String], limit: usize, flat: bool, no_playlist: bool, mut on: impl FnMut(Entry)) -> Result<(), String> {
     let mut cmd = crate::backend::prefetch::ytdlp();
     cmd.env("PYCRYPTODOME_DISABLE_GMP", "1")
@@ -393,8 +400,10 @@ fn stream_with(_cfg: &Config, targets: &[String], limit: usize, flat: bool, no_p
     if no_playlist {
         cmd.arg("--no-playlist");
     }
+    if let Some(end) = playlist_end_arg(limit) {
+        cmd.args(["--playlist-end", &end]);
+    }
     let mut child = cmd
-        .args(["--playlist-end", &limit.to_string()])
         .args(targets)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1534,10 +1543,9 @@ pub fn group_videos(cfg: &Config, url: &str, on: &mut dyn FnMut(Video)) -> Resul
 
 /// A channel tab's full list, for batch actions such as downloading a whole channel.
 pub fn group_videos_all(cfg: &Config, url: &str, on: &mut dyn FnMut(Video)) -> Result<(), String> {
-    list(cfg, url, 5000, on)
+    list(cfg, url, ALL_VIDEOS, on)
 }
 
-/// All of a playlist (up to YouTube's 5000): saved videos go to its end.
 /// Put a video in the account's YouTube history, as watching it does (yt-dlp's `--mark-watched`
 /// sends the same playback ping the site does). Needs the login; no download happens.
 pub fn mark_watched(cfg: &Config, id: &str) -> Result<(), String> {
@@ -1565,8 +1573,9 @@ pub fn playlist_head(cfg: &Config, url: &str, n: usize, on: &mut dyn FnMut(Video
     list(cfg, url, n, on)
 }
 
+/// All of a playlist: saved videos go to its end.
 pub fn playlist_videos(cfg: &Config, url: &str, on: &mut dyn FnMut(Video)) -> Result<(), String> {
-    list(cfg, url, 5000, on)
+    list(cfg, url, ALL_VIDEOS, on)
 }
 
 pub fn playlists(cfg: &Config, on: &mut dyn FnMut(Group)) -> Result<(), String> {
@@ -2085,6 +2094,12 @@ mod tests {
     #[test]
     fn the_default_params_still_ask_for_videos_only() {
         assert_eq!(SearchFilter::default().params(), "EgIQAQ==");
+    }
+
+    #[test]
+    fn all_video_lists_omit_the_playlist_end_cap() {
+        assert_eq!(playlist_end_arg(150).as_deref(), Some("150"));
+        assert_eq!(playlist_end_arg(ALL_VIDEOS), None);
     }
 
     #[test]

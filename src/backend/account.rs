@@ -719,7 +719,7 @@ impl Account {
         on: &mut dyn FnMut(T),
     ) -> Result<usize, String> {
         let mut seen = std::collections::HashSet::new();
-        for _ in 0..200 {
+        loop {
             let before = seen.len();
             for v in collect(&resp) {
                 if seen.len() < limit && seen.insert(key(&v).clone()) {

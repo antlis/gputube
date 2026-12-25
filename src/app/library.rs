@@ -29,10 +29,67 @@ fn batch_dir_name(label: &str) -> String {
     }
 }
 
+/// Publish the loaded library; if downloads changed while it loaded, keep those changes.
+fn merge_loaded_library(current: &mut Vec<Saved>, loaded: Vec<Saved>, changed: bool) {
+    if changed {
+        let have: HashSet<DownloadKey> = current.iter().map(Saved::key).collect();
+        current.extend(loaded.into_iter().filter(|s| !have.contains(&s.key())));
+    } else {
+        *current = loaded;
+    }
+}
+
 impl GpuTube {
     /// Keep failed jobs across restarts so they can still be retried.
     fn persist_failed_downloads(&self) {
+        if self.library_loading {
+            return;
+        }
         let _ = store::save_data_queued("failed_downloads", self.downloads.failed_jobs());
+    }
+
+    fn save_library(&self) {
+        if !self.library_loading {
+            let _ = store::save_data_queued("downloads", self.library.clone());
+        }
+    }
+
+    /// Publish the download library and failed jobs loaded off the UI thread.
+    pub(crate) fn finish_library_load(
+        &mut self,
+        mut loaded: Vec<Saved>,
+        failed: Vec<SavedFailed>,
+        started_revision: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let changed_during_load = self.library_revision != started_revision;
+        merge_loaded_library(&mut self.library, loaded, changed_during_load);
+        let saved: HashSet<DownloadKey> = self.library.iter().map(Saved::key).collect();
+        let jobs: HashSet<DownloadKey> = self.downloads.jobs.iter().map(|j| (j.video.id.clone(), j.kind)).collect();
+        let failed = failed
+            .into_iter()
+            .filter(|f| {
+                let key = (f.video.id.clone(), f.kind);
+                !saved.contains(&key) && !jobs.contains(&key)
+            })
+            .collect();
+        self.downloads.restore_failed(failed);
+        self.downloads_present.clear();
+        for saved in &self.library {
+            *self.downloads_present.entry(saved.video.id.clone()).or_insert(0) |= saved.kind.bit();
+        }
+        self.library_loading = false;
+        self.library_revision = self.library_revision.wrapping_add(1);
+        if changed_during_load {
+            self.save_library();
+        }
+        self.persist_failed_downloads();
+        if self.tab == Tab::Downloads && !self.downloads_on() {
+            let first = self.tab_list().first().copied().unwrap_or(Tab::Settings);
+            self.select_tab(first, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn download_dir(&self) -> PathBuf {
@@ -263,7 +320,8 @@ impl GpuTube {
 
     /// The Downloads tab is on and has a queued/active/failed job or a completed download.
     pub(crate) fn downloads_on(&self) -> bool {
-        self.settings.downloads_tab && (self.downloads.has_visible_jobs() || !self.library.is_empty())
+        self.settings.downloads_tab
+            && (self.library_loading || self.downloads.has_visible_jobs() || !self.library.is_empty())
     }
 
     /// A finished download goes to the top of the library (replacing an older copy).
@@ -273,12 +331,12 @@ impl GpuTube {
         self.library.insert(0, Saved { video, path, kind });
         *self.downloads_present.entry(id).or_insert(0) |= kind.bit();
         self.library_revision = self.library_revision.wrapping_add(1);
-        let _ = store::save_data_queued("downloads", self.library.clone());
+        self.save_library();
     }
 
     /// Forget downloads whose file is gone (deleted or moved outside the app).
     pub(crate) fn prune_library(&mut self, cx: &mut Context<Self>) {
-        if self.library.is_empty() || self.library_pruning {
+        if self.library.is_empty() || self.library_pruning || self.library_loading {
             return;
         }
         self.library_pruning = true;
@@ -311,7 +369,7 @@ impl GpuTube {
                         .retain(|j| j.state != DownloadState::Completed || saved.contains(&(j.video.id.clone(), j.kind)));
                     this.downloads_selected.retain(|key| saved.contains(key));
                     this.library_revision = this.library_revision.wrapping_add(1);
-                    let _ = store::save_data_queued("downloads", this.library.clone());
+                    this.save_library();
                 }
                 this.downloads_present.clear();
                 for saved in &this.library {
@@ -458,7 +516,7 @@ impl GpuTube {
                 }
             }
             self.library_revision = self.library_revision.wrapping_add(1);
-            let _ = store::save_data_queued("downloads", self.library.clone());
+            self.save_library();
         }
         let gone = deleted + missing;
         self.notice = Some(if let Some((path, e)) = errors.first() {
@@ -515,7 +573,7 @@ impl GpuTube {
 
 #[cfg(test)]
 mod tests {
-    use super::{batch_dir_name, DownloadKind, Saved, Video};
+    use super::{batch_dir_name, merge_loaded_library, DownloadKind, Saved, Video};
 
     fn saved(path: String) -> Saved {
         Saved {
@@ -535,6 +593,24 @@ mod tests {
         }
     }
 
+    fn saved_entry(id: &str, kind: DownloadKind) -> Saved {
+        Saved {
+            video: Video {
+                id: id.into(),
+                title: id.into(),
+                channel: None,
+                channel_url: None,
+                duration: None,
+                short: false,
+                views: None,
+                watched: None,
+                live: false,
+            },
+            path: format!("/{id}"),
+            kind,
+        }
+    }
+
     #[test]
     fn saved_downloads_require_a_regular_file() {
         let root = std::env::temp_dir().join(format!("gputube-saved-present-{}", std::process::id()));
@@ -548,6 +624,20 @@ mod tests {
         assert!(!saved(dir.to_string_lossy().into_owned()).present());
         assert!(!saved(root.join("missing").to_string_lossy().into_owned()).present());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn async_library_load_keeps_downloads_added_while_loading() {
+        let mut current = vec![saved_entry("new", DownloadKind::Video)];
+        merge_loaded_library(&mut current, vec![saved_entry("new", DownloadKind::Video), saved_entry("old", DownloadKind::Audio)], true);
+        assert_eq!(current.iter().map(Saved::key).collect::<Vec<_>>(), vec![
+            ("new".to_string(), DownloadKind::Video),
+            ("old".to_string(), DownloadKind::Audio),
+        ]);
+
+        let mut untouched = Vec::new();
+        merge_loaded_library(&mut untouched, vec![saved_entry("a", DownloadKind::Video), saved_entry("b", DownloadKind::Audio)], false);
+        assert_eq!(untouched.len(), 2);
     }
 
     #[test]

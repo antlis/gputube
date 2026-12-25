@@ -283,12 +283,12 @@ stay saved on this device whichever mode you choose.
   (and logged out). Playlist and channel headers have **Download all** (the active Videos,
   Shorts or Live tab) and a music button for audio-only downloads; video right-click menus,
   the playlist right-click menu and Ctrl+K offer **Download audio only** as well; the full
-  list resolves in the background, skips videos already downloaded or queued, keeps
+  list resolves in the background without a 5,000-video cap, skips videos already downloaded or queued, keeps
   playlist/channel batch progress in the manager, and reports a summary. Audio-only jobs use
   the same queue and folders but save only the audio stream (m4a when available). Batch downloads for a playlist or channel go into a folder named after it. Queued,
   active and cancelled jobs are kept for the current session; failed jobs are saved in
   `failed_downloads.json` and restored on next launch with their error and batch, and completed
-  files remain in `downloads.json`. The tab shows once there is a job or completed download (Settings → Downloads
+  files remain in `downloads.json`, both loaded from disk in the background at startup. The tab shows once there is a job or completed download (Settings → Downloads
   hides it). Videos with a downloaded file play from that file even
   when opened from History, a playlist or recommendations. A deleted or moved-outside file drops
   off the list.
