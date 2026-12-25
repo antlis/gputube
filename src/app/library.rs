@@ -270,12 +270,8 @@ impl GpuTube {
     pub(crate) fn add_to_library(&mut self, video: Video, kind: DownloadKind, path: String) {
         let id = video.id.clone();
         self.library.retain(|s| s.video.id != video.id || s.kind != kind);
-        let saved = Saved { video, path, kind };
-        let present = saved.present();
-        self.library.insert(0, saved);
-        if present {
-            *self.downloads_present.entry(id).or_insert(0) |= kind.bit();
-        }
+        self.library.insert(0, Saved { video, path, kind });
+        *self.downloads_present.entry(id).or_insert(0) |= kind.bit();
         self.library_revision = self.library_revision.wrapping_add(1);
         let _ = store::save_data_queued("downloads", self.library.clone());
     }
@@ -287,11 +283,12 @@ impl GpuTube {
         }
         self.library_pruning = true;
         let revision = self.library_revision;
-        let entries: Vec<(DownloadKey, String)> = self.library.iter().map(|s| (s.key(), s.path.clone())).collect();
+        let entries = self.library.clone();
         let task = blocking::unblock(move || {
             entries
                 .into_iter()
-                .filter(|(_, path)| !std::path::Path::new(path).is_file())
+                .filter(|saved| !saved.present())
+                .map(|saved| (saved.key(), saved.path))
                 .collect::<Vec<_>>()
         });
         cx.spawn(async move |this, cx| {
@@ -511,7 +508,11 @@ impl GpuTube {
     pub(crate) fn media_path(&self, video: &Video) -> String {
         self.library
             .iter()
-            .find(|s| s.video.id == video.id && s.kind == DownloadKind::Video && s.present())
+            .find(|s| {
+                s.video.id == video.id
+                    && s.kind == DownloadKind::Video
+                    && self.is_downloaded_kind(&video.id, DownloadKind::Video)
+            })
             .map_or_else(|| video.url(), |s| s.path.clone())
     }
 }

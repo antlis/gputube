@@ -600,8 +600,12 @@ impl GpuTube {
         let mut downloads = DownloadQueue::default();
         let failed: Vec<SavedFailed> = store::load_data("failed_downloads").unwrap_or_default();
         downloads.restore_failed(failed);
-        // Filled asynchronously by prune_library once persisted files are checked.
-        let downloads_present: HashMap<String, u8> = HashMap::new();
+        // Persisted entries are reserved until prune_library validates them off the UI thread,
+        // so an early Download click cannot duplicate an existing file.
+        let downloads_present: HashMap<String, u8> = library.iter().fold(HashMap::new(), |mut map, saved| {
+            *map.entry(saved.video.id.clone()).or_insert(0) |= saved.kind.bit();
+            map
+        });
         let local_playlists = store::LocalPlaylists::load();
         let mut local_subs = store::local_subscriptions();
         let deduped_local_subs = dedupe_subscriptions(&mut local_subs);
