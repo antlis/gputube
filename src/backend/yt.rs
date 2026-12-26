@@ -330,6 +330,13 @@ pub struct Group {
 pub struct ChannelAbout {
     pub description: String,
     pub links: Vec<ChannelLink>,
+    /// Uploaded header avatar and banner images.
+    pub avatar: Option<String>,
+    pub banner: Option<String>,
+    /// Channel handle, including the leading `@`.
+    pub handle: Option<String>,
+    /// Short bio YouTube shows in the channel header.
+    pub description_preview: String,
     pub subscribers: Option<u64>,
     pub videos: Option<u64>,
     pub views: Option<u64>,

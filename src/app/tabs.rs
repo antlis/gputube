@@ -83,6 +83,7 @@ fn snapshot_browser(browser: &Browser) -> (Browser, bool) {
             view: browser.view,
             channel_playlists,
             channel_about,
+            channel_about_expanded: browser.channel_about_expanded,
         },
         groups_pending || videos_pending || playlists_pending || about_pending,
     )

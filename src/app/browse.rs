@@ -789,6 +789,7 @@ impl GpuTube {
         b.view = ChannelView::Videos;
         b.channel_playlists = Load::Idle;
         b.channel_about = Load::Idle;
+        b.channel_about_expanded = false;
         self.load_group_videos(tab, cx);
     }
 
@@ -811,6 +812,7 @@ impl GpuTube {
         if self.subs.view != view {
             let leaving_info = matches!(self.subs.view, ChannelView::Playlists | ChannelView::About);
             self.subs.view = view;
+            self.subs.channel_about_expanded = false;
             if leaving_info || matches!(view, ChannelView::Playlists | ChannelView::About) {
                 self.list_filter.clear();
             }
