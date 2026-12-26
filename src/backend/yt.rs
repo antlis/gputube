@@ -976,9 +976,16 @@ pub fn history_more(cfg: &Config, account: Option<Arc<Account>>, token: &str, li
     Ok(page.next)
 }
 
+/// A page of recommendations plus YouTube's continuation and per-video feedback tokens.
+#[derive(Clone, Debug, Default)]
+pub struct RecommendationPage {
+    pub next: Option<String>,
+    pub feedback: std::collections::HashMap<String, crate::backend::account::RecommendationFeedback>,
+}
+
 /// The signed-in home feed's first page, with its continuation token for later scrolls. Falls
 /// back to yt-dlp's `:ytrec` (which has no continuation) if InnerTube has nothing usable.
-pub fn recommendations_first(cfg: &Config, limit: usize, on: &mut dyn FnMut(Video)) -> Result<Option<String>, String> {
+pub fn recommendations_first(cfg: &Config, limit: usize, on: &mut dyn FnMut(Video)) -> Result<RecommendationPage, String> {
     let start = std::time::Instant::now();
     let result = crate::backend::account::with_shared(cfg, |a| a.browse_page(Some("FEwhat_to_watch"), None, limit));
     match result {
@@ -988,21 +995,21 @@ pub fn recommendations_first(cfg: &Config, limit: usize, on: &mut dyn FnMut(Vide
                 on(video);
             }
             timing(&format!("innertube recommendations ({count})"), start);
-            Ok(page.next)
+            Ok(RecommendationPage { next: page.next, feedback: page.feedback })
         }
         Err(e) if e == crate::backend::account::SIGNED_OUT => Err(e),
         other => {
             if let Err(e) = other {
                 timing(&format!("innertube recommendations failed ({e})"), start);
             }
-            videos(cfg, ":ytrec", limit, on).map(|_| None)
+            videos(cfg, ":ytrec", limit, on).map(|_| RecommendationPage::default())
         }
     }
 }
 
 /// One later page of the signed-in home feed from the token `recommendations_first` or an
 /// earlier call returned.
-pub fn recommendations_more(cfg: &Config, token: &str, limit: usize, on: &mut dyn FnMut(Video)) -> Result<Option<String>, String> {
+pub fn recommendations_more(cfg: &Config, token: &str, limit: usize, on: &mut dyn FnMut(Video)) -> Result<RecommendationPage, String> {
     let start = std::time::Instant::now();
     let page = crate::backend::account::with_shared(cfg, |a| a.browse_page(None, Some(token), limit))?;
     let count = page.videos.len();
@@ -1010,7 +1017,12 @@ pub fn recommendations_more(cfg: &Config, token: &str, limit: usize, on: &mut dy
         on(video);
     }
     timing(&format!("innertube recommendations more ({count})"), start);
-    Ok(page.next)
+    Ok(RecommendationPage { next: page.next, feedback: page.feedback })
+}
+
+/// Send YouTube's own negative recommendation feedback for a token from `RecommendationPage`.
+pub fn recommendation_feedback(cfg: &Config, token: &str) -> Result<(), String> {
+    crate::backend::account::with_shared(cfg, |a| a.recommendation_feedback(token))
 }
 
 /// Fallback "recommendations" without login: latest uploads of the given channel.

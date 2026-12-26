@@ -141,6 +141,10 @@ impl GpuTube {
         let can_save = self.cfg.has_auth() || self.local_data();
         let gear = self.player_menu && self.gear_menu;
         let show_save = can_save && !self.player_menu;
+        let in_recs = self.menu_in_recs && !self.player_menu;
+        let can_block_rec_channel = video.channel.as_deref().is_some_and(|c| !c.trim().is_empty()) || video.channel_url.is_some();
+        let rec_remove_video = video.clone();
+        let rec_block_video = video.clone();
         let queued = self.up_next.iter().any(|v| v.id == video.id);
         let video_downloaded = self.is_downloaded_kind(&video.id, DownloadKind::Video);
         let audio_downloaded = self.is_downloaded_kind(&video.id, DownloadKind::Audio);
@@ -731,6 +735,25 @@ impl GpuTube {
                 }
                 body = body
                 .children(cast_rows)
+                .when(in_recs, |d| {
+                    d.child(
+                        row("video-menu-remove-recommended", Some("close"), "Remove from recommended".into())
+                            .on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
+                                this.close_video_menu(cx);
+                                this.remove_from_recommended(rec_remove_video.clone(), cx);
+                            }),
+                    )
+                    .when(can_block_rec_channel, |d| {
+                        d.child(
+                            row("video-menu-block-channel", Some("muted"), "Don't recommend this channel".into())
+                                .on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, _, cx| {
+                                    this.close_video_menu(cx);
+                                    this.block_recommendation_channel(rec_block_video.clone(), cx);
+                                }),
+                        )
+                    })
+                    .child(div().my_1().h(px(1.)).bg(themed(BORDER)))
+                })
                 .child(
                     row("video-menu-new-tab", Some("add"), "Open in new tab".into()).on_click_hinted(&self.menu_hint_reg(), cx, move |this, _, window, cx| {
                         this.close_video_menu(cx);

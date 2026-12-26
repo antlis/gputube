@@ -443,7 +443,7 @@ impl GpuTube {
                             || this.downloads_selected.contains(&(video.id.clone(), kind));
                         let watch = watch_by_id.get(&video.id).copied().unwrap_or_default();
                         let dim = watched.contains(&video.id);
-                        this.video_row(i, video, videos.clone(), dim, false, selected, true, Some(kind), None, false, false, watch, cx)
+                        this.video_row(i, video, videos.clone(), dim, false, selected, true, Some(kind), None, false, false, false, watch, cx)
                     })
                     .collect()
             }),
@@ -746,6 +746,7 @@ impl GpuTube {
         download_kind: Option<DownloadKind>,
         playlist: Option<Group>,
         in_history: bool,
+        in_recs: bool,
         in_continue: bool,
         watch: WatchState,
         cx: &mut Context<Self>,
@@ -859,7 +860,7 @@ impl GpuTube {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
-                    this.open_row_video_menu(menu_video.clone(), menu_queue.clone(), ev.position, in_history, right_playlist.clone(), window, cx)
+                    this.open_row_video_menu(menu_video.clone(), menu_queue.clone(), ev.position, in_history, in_recs, right_playlist.clone(), window, cx)
                 }),
             )
             .relative()
@@ -1053,7 +1054,7 @@ impl GpuTube {
                         } else {
                             ev.position()
                         };
-                        this.open_row_video_menu(more_video.clone(), more_queue.clone(), pos, in_history, more_playlist.clone(), window, cx);
+                        this.open_row_video_menu(more_video.clone(), more_queue.clone(), pos, in_history, in_recs, more_playlist.clone(), window, cx);
                     }),
             )
             .on_click_hinted(&self.hint_reg(), cx, move |this, ev, window, cx| {
@@ -1131,7 +1132,7 @@ impl GpuTube {
                 HistoryRow::Video(i) => {
                     let selected = left.is_some_and(|o| this.vim_selected(o + i));
                     let watch = history_by_id.get(&videos[*i].id).copied().unwrap_or_default();
-                    this.video_row(("history", ix), videos[*i].clone(), queue.clone(), false, false, selected, false, None, None, true, false, watch, cx).into_any_element()
+                    this.video_row(("history", ix), videos[*i].clone(), queue.clone(), false, false, selected, false, None, None, true, false, false, watch, cx).into_any_element()
                 }
             }
         })).flex_1();
@@ -1234,7 +1235,7 @@ impl GpuTube {
                                     this.downloads_selected.contains(&(videos[i].id.clone(), kind))
                                 }));
                         let watch = watch_by_id.get(&videos[i].id).copied().unwrap_or_default();
-                        this.video_row(i, videos[i].clone(), videos.clone(), seen, in_up_next, selected, in_downloads, kind, playlist.clone(), in_history, false, watch, cx)
+                        this.video_row(i, videos[i].clone(), videos.clone(), seen, in_up_next, selected, in_downloads, kind, playlist.clone(), in_history, in_recs, false, watch, cx)
                     })
                     .collect()
             }),
@@ -1380,7 +1381,18 @@ impl GpuTube {
             Load::Ready(v) | Load::Loading(v) if !v.is_empty() => {}
             _ => return skeleton(Rows::Videos),
         }
-        let videos = self.anon.items().to_vec();
+        let videos: Vec<Video> = self.anon.items().iter()
+            .filter(|v| !self.recommendation_hidden(v))
+            .cloned().collect();
+        if videos.is_empty() && !self.anon.items().is_empty() {
+            return self.status_with_action(
+                "No recommendations shown.",
+                "open-rec-settings",
+                "Open Settings",
+                cx,
+                |this, _, cx| this.open_settings(SettingsSection::Recommendations, cx),
+            );
+        }
         self.video_list(id, &videos, Some(0), None, cx)
     }
 
@@ -1535,7 +1547,7 @@ impl GpuTube {
                                 .map(|i| {
                                     let selected = this.vim_selected(i);
                                     let watch = history_by_id.get(&queue[i].id).copied().unwrap_or_default();
-                                    this.video_row(("continue", i), queue[i].clone(), queue.clone(), false, false, selected, false, None, None, true, true, watch, cx)
+                                    this.video_row(("continue", i), queue[i].clone(), queue.clone(), false, false, selected, false, None, None, true, false, true, watch, cx)
                                 })
                                 .collect()
                         }),
@@ -2296,10 +2308,21 @@ impl GpuTube {
         let v: Vec<Video> = self.recs.items().iter()
             .filter(|r| Some(&r.id) != current.as_ref())
             .filter(|r| !watched.as_ref().is_some_and(|ids| ids.contains(r.id.as_str())))
+            .filter(|r| !self.recommendation_hidden(r))
             .cloned().collect();
         if v.is_empty() {
-            // The current video is excluded before applying the watched filter.
+            // The current video is excluded before applying the watched and curation filters.
             let had_other_videos = self.recs.items().iter().any(|r| Some(&r.id) != current.as_ref());
+            let had_hidden = self.recs.items().iter().any(|r| Some(&r.id) != current.as_ref() && self.recommendation_hidden(r));
+            if had_hidden {
+                return self.status_with_action(
+                    "No recommendations shown.",
+                    "open-rec-settings",
+                    "Open Settings",
+                    cx,
+                    |this, _, cx| this.open_settings(SettingsSection::Recommendations, cx),
+                );
+            }
             return self.status(if had_other_videos { "No unwatched recommendations." } else { "No recommendations." });
         }
         let list = self.video_list("recs", &v, None, None, cx);

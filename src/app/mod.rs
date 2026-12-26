@@ -39,6 +39,7 @@ mod navigation;
 mod palette;
 mod playback;
 mod playlist_edit;
+mod recommendations;
 mod segments;
 mod session;
 mod settings;
@@ -125,6 +126,18 @@ pub(crate) struct PlaybackError {
     pub(crate) detail: Option<String>,
 }
 
+/// The last recommendation curation action, so its toast can restore it.
+pub(crate) struct RecommendationUndo {
+    pub(crate) message: String,
+    pub(crate) action: RecommendationUndoAction,
+    pub(crate) at: Instant,
+}
+
+pub(crate) enum RecommendationUndoAction {
+    Video(store::HiddenRecommendation),
+    Channel(store::BlockedRecommendationChannel),
+}
+
 /// The last History removal, enough to put the exact entry and its neighbors back.
 pub(crate) struct HistoryUndo {
     pub(crate) id: String,
@@ -185,6 +198,12 @@ pub(crate) struct GpuTube {
     /// A bottom scroll already requested the next recommendations page.
     pub(crate) recs_more_requested: bool,
     pub(crate) topics_changed: bool,
+    /// Locally removed videos and blocked channels for Recommended.
+    pub(crate) rec_filters: store::RecommendationFilters,
+    /// YouTube feedback tokens from the recommendation pages currently cached.
+    pub(crate) rec_feedback: HashMap<String, account::RecommendationFeedback>,
+    /// Last recommendation removal or channel block, for Undo.
+    pub(crate) rec_undo: Option<RecommendationUndo>,
     /// Watch later, for its tab under the player; fetched when the tab is first shown.
     pub(crate) watch_later: Load<Video>,
     /// Description of the video `description_for` (one item); fetched when its tab is first shown.
@@ -403,6 +422,8 @@ pub(crate) struct GpuTube {
     /// when the pointer was last on it: like the subscription menu, it closes by itself after the
     /// pointer has been away for 2 seconds.
     pub(crate) video_menu: Option<(Video, gpui::Point<Pixels>, bool, Instant)>,
+    /// Whether the open video menu belongs to a row in Recommended.
+    pub(crate) menu_in_recs: bool,
     /// Right-click menu of a playlist in the list of playlists (Cast); closes like the others.
     pub(crate) playlist_menu: Option<(Group, gpui::Point<Pixels>, Instant)>,
     /// Whether the open playlist menu was opened on the Playlists tab, where its entries are editable.
@@ -739,6 +760,9 @@ impl GpuTube {
             recs_next: None,
             recs_more_requested: false,
             topics_changed: false,
+            rec_filters: store::RecommendationFilters::load(),
+            rec_feedback: HashMap::new(),
+            rec_undo: None,
             watch_later: Load::Idle,
             description: Load::Idle,
             description_for: None,
@@ -812,6 +836,7 @@ impl GpuTube {
             right_collapsed: false,
             channel_menu: None,
             video_menu: None,
+            menu_in_recs: false,
             playlist_menu: None,
             playlist_menu_editable: false,
             confirm_delete_playlist: None,
@@ -1066,6 +1091,10 @@ impl GpuTube {
         let now = std::time::Instant::now();
         if self.history_undo.as_ref().is_some_and(|u| u.at.elapsed() > Duration::from_secs(15)) {
             self.history_undo = None;
+            cx.notify();
+        }
+        if self.rec_undo.as_ref().is_some_and(|u| u.at.elapsed() > Duration::from_secs(15)) {
+            self.rec_undo = None;
             cx.notify();
         }
         match (&self.notice, &self.notice_seen) {

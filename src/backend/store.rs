@@ -436,6 +436,114 @@ impl LocalPlaylists {
     }
 }
 
+/// A video removed from Recommended, kept with enough metadata to show in Settings.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub(crate) struct HiddenRecommendation {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub channel: Option<String>,
+}
+
+/// A channel blocked from Recommended. Both name and URL are kept because YouTube feeds
+/// sometimes omit one; matching either one keeps the block effective across sources.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub(crate) struct BlockedRecommendationChannel {
+    pub name: String,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// Locally hidden recommendation videos and blocked recommendation channels.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct RecommendationFilters {
+    pub hidden_videos: Vec<HiddenRecommendation>,
+    pub blocked_channels: Vec<BlockedRecommendationChannel>,
+}
+
+fn channel_url_key(url: Option<&str>) -> Option<String> {
+    url.map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(|url| url.trim_end_matches('/').to_ascii_lowercase())
+}
+
+impl RecommendationFilters {
+    pub(crate) fn load() -> Self {
+        load_data("recommendation_filters").unwrap_or_default()
+    }
+
+    pub(crate) fn save(&self) {
+        let _ = save_data("recommendation_filters", self);
+    }
+
+    pub(crate) fn video_hidden(&self, id: &str) -> bool {
+        self.hidden_videos.iter().any(|v| v.id == id)
+    }
+
+    pub(crate) fn channel_blocked(&self, video: &Video) -> bool {
+        let url = channel_url_key(video.channel_url.as_deref());
+        let name = video.channel.as_deref().map(str::trim).filter(|name| !name.is_empty());
+        self.blocked_channels.iter().any(|blocked| {
+            let same_url = url.is_some() && url == channel_url_key(blocked.url.as_deref());
+            let same_name = name.is_some_and(|name| blocked.name.trim().eq_ignore_ascii_case(name));
+            same_url || same_name
+        })
+    }
+
+    pub(crate) fn hides(&self, video: &Video) -> bool {
+        self.video_hidden(&video.id) || self.channel_blocked(video)
+    }
+
+    pub(crate) fn hide_video(&mut self, video: &Video) -> Option<HiddenRecommendation> {
+        if self.video_hidden(&video.id) {
+            return None;
+        }
+        let record = HiddenRecommendation {
+            id: video.id.clone(),
+            title: video.title.clone(),
+            channel: video.channel.clone(),
+        };
+        self.hidden_videos.insert(0, record.clone());
+        Some(record)
+    }
+
+    pub(crate) fn restore_video(&mut self, id: &str) -> bool {
+        let before = self.hidden_videos.len();
+        self.hidden_videos.retain(|v| v.id != id);
+        self.hidden_videos.len() != before
+    }
+
+    pub(crate) fn clear_hidden_videos(&mut self) -> bool {
+        let had = !self.hidden_videos.is_empty();
+        self.hidden_videos.clear();
+        had
+    }
+
+    pub(crate) fn block_channel(&mut self, video: &Video) -> Option<BlockedRecommendationChannel> {
+        if self.channel_blocked(video) {
+            return None;
+        }
+        let name = video.channel.as_deref().map(str::trim).filter(|name| !name.is_empty()).map(str::to_string)
+            .or_else(|| video.channel_url.clone())?;
+        let record = BlockedRecommendationChannel { name, url: video.channel_url.clone() };
+        self.blocked_channels.insert(0, record.clone());
+        Some(record)
+    }
+
+    pub(crate) fn unblock_channel(&mut self, channel: &BlockedRecommendationChannel) -> bool {
+        let before = self.blocked_channels.len();
+        self.blocked_channels.retain(|c| c != channel);
+        self.blocked_channels.len() != before
+    }
+
+    pub(crate) fn clear_blocked_channels(&mut self) -> bool {
+        let had = !self.blocked_channels.is_empty();
+        self.blocked_channels.clear();
+        had
+    }
+}
+
 /// Small app state kept in the data dir (e.g. the Up next queue).
 /// Read a JSON data file. If the file exists but cannot be parsed, keep a copy beside it so
 /// the next save cannot destroy the user's data.
@@ -1041,6 +1149,36 @@ mod tests {
         assert!(lists.delete(&id));
         assert!(lists.get(&id).is_none());
         assert!(!lists.delete("WL"));
+    }
+
+    #[test]
+    fn recommendation_filters_hide_videos_and_block_channels() {
+        let video = Video {
+            id: "aaaaaaaaaaa".into(),
+            title: "Suggested".into(),
+            channel: Some("Example Channel".into()),
+            channel_url: Some("https://www.youtube.com/channel/UCexample/".into()),
+            duration: None,
+            short: false,
+            views: None,
+            watched: None,
+            live: false,
+        };
+        let same_channel = Video { id: "bbbbbbbbbbb".into(), channel_url: None, ..video.clone() };
+        let mut filters = RecommendationFilters::default();
+        assert!(!filters.hides(&video));
+        assert!(filters.hide_video(&video).is_some());
+        assert!(filters.hides(&video));
+        assert!(filters.hide_video(&video).is_none());
+        let blocked = filters.block_channel(&video).unwrap();
+        assert!(filters.hides(&same_channel));
+        assert!(filters.block_channel(&video).is_none());
+        assert!(filters.restore_video(&video.id));
+        assert!(!filters.video_hidden(&video.id));
+        assert!(filters.hides(&video)); // the channel is still blocked
+        assert!(filters.unblock_channel(&blocked));
+        assert!(!filters.hides(&same_channel));
+        assert!(!filters.hides(&video));
     }
 
     #[test]

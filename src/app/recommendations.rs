@@ -1,0 +1,131 @@
+use super::*;
+
+impl GpuTube {
+    /// Keep the returned feedback tokens for the recommendation rows currently on screen.
+    pub(crate) fn merge_recommendation_feedback(
+        &mut self,
+        feedback: std::collections::HashMap<String, account::RecommendationFeedback>,
+    ) {
+        for (id, incoming) in feedback {
+            self.rec_feedback.entry(id).or_default().merge(incoming);
+        }
+    }
+
+    /// Whether the video or its channel is hidden from Recommended.
+    pub(crate) fn recommendation_hidden(&self, video: &Video) -> bool {
+        self.rec_filters.hides(video)
+    }
+
+    /// Remove one recommended video locally, persist the choice and optionally tell YouTube.
+    pub(crate) fn remove_from_recommended(&mut self, video: Video, cx: &mut Context<Self>) {
+        let feedback = self.rec_feedback.get(&video.id).and_then(|f| f.not_interested.clone());
+        let Some(record) = self.rec_filters.hide_video(&video) else {
+            self.notice = Some("Already removed from Recommended.".into());
+            cx.notify();
+            return;
+        };
+        self.rec_filters.save();
+        self.rec_undo = Some(RecommendationUndo {
+            message: format!("Removed from Recommended: {}", video.title),
+            action: RecommendationUndoAction::Video(record),
+            at: Instant::now(),
+        });
+        self.notice = None;
+        self.notice_seen = None;
+        self.send_recommendation_feedback(feedback, cx);
+        cx.notify();
+    }
+
+    /// Block a channel from Recommended across every feed source and optionally tell YouTube.
+    pub(crate) fn block_recommendation_channel(&mut self, video: Video, cx: &mut Context<Self>) {
+        let feedback = self.rec_feedback.get(&video.id).and_then(|f| f.block_channel.clone());
+        let Some(record) = self.rec_filters.block_channel(&video) else {
+            self.notice = Some("That channel is already blocked from Recommended.".into());
+            cx.notify();
+            return;
+        };
+        self.rec_filters.save();
+        self.rec_undo = Some(RecommendationUndo {
+            message: format!("Blocked {} from Recommended", record.name),
+            action: RecommendationUndoAction::Channel(record),
+            at: Instant::now(),
+        });
+        self.notice = None;
+        self.notice_seen = None;
+        self.send_recommendation_feedback(feedback, cx);
+        cx.notify();
+    }
+
+    /// Undo the latest removal or channel block from its toast.
+    pub(crate) fn undo_recommendation_change(&mut self, cx: &mut Context<Self>) {
+        let Some(undo) = self.rec_undo.take() else { return };
+        match undo.action {
+            RecommendationUndoAction::Video(record) => {
+                if self.rec_filters.restore_video(&record.id) {
+                    self.rec_filters.save();
+                }
+            }
+            RecommendationUndoAction::Channel(record) => {
+                if self.rec_filters.unblock_channel(&record) {
+                    self.rec_filters.save();
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Put one removed video back into Recommended from Settings.
+    pub(crate) fn restore_hidden_recommendation(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.rec_filters.restore_video(id) {
+            return;
+        }
+        self.rec_filters.save();
+        if matches!(&self.rec_undo, Some(RecommendationUndo { action: RecommendationUndoAction::Video(v), .. }) if v.id == id) {
+            self.rec_undo = None;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn restore_all_hidden_recommendations(&mut self, cx: &mut Context<Self>) {
+        if self.rec_filters.clear_hidden_videos() {
+            self.rec_filters.save();
+            if matches!(&self.rec_undo, Some(RecommendationUndo { action: RecommendationUndoAction::Video(_), .. })) {
+                self.rec_undo = None;
+            }
+            cx.notify();
+        }
+    }
+
+    /// Allow one blocked channel in Recommended again from Settings.
+    pub(crate) fn unblock_recommendation_channel(&mut self, channel: &store::BlockedRecommendationChannel, cx: &mut Context<Self>) {
+        if !self.rec_filters.unblock_channel(channel) {
+            return;
+        }
+        self.rec_filters.save();
+        if matches!(&self.rec_undo, Some(RecommendationUndo { action: RecommendationUndoAction::Channel(c), .. }) if c == channel) {
+            self.rec_undo = None;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn unblock_all_recommendation_channels(&mut self, cx: &mut Context<Self>) {
+        if self.rec_filters.clear_blocked_channels() {
+            self.rec_filters.save();
+            if matches!(&self.rec_undo, Some(RecommendationUndo { action: RecommendationUndoAction::Channel(_), .. })) {
+                self.rec_undo = None;
+            }
+            cx.notify();
+        }
+    }
+
+    fn send_recommendation_feedback(&self, token: Option<String>, cx: &mut Context<Self>) {
+        let Some(token) = token else { return };
+        if !self.cfg.has_auth() {
+            return;
+        }
+        let cfg = self.cfg.clone();
+        cx.background_executor().spawn(async move {
+            let _ = blocking::unblock(move || yt::recommendation_feedback(&cfg, &token)).await;
+        }).detach();
+    }
+}

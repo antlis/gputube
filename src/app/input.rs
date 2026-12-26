@@ -150,7 +150,7 @@ impl GpuTube {
         }
         if k.modifiers.control
             && k.key == "z"
-            && self.history_undo.is_some()
+            && (self.history_undo.is_some() || self.rec_undo.is_some())
             && self.root_focus.is_focused(window)
             && self.picker.is_none()
             && !self.searching
@@ -158,7 +158,11 @@ impl GpuTube {
             && self.channel_menu.is_none()
             && self.playlist_menu.is_none()
         {
-            self.undo_history_removal(cx);
+            if self.history_undo.is_some() {
+                self.undo_history_removal(cx);
+            } else {
+                self.undo_recommendation_change(cx);
+            }
             cx.stop_propagation();
             cx.notify();
             return;
