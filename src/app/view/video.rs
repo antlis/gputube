@@ -293,7 +293,11 @@ impl GpuTube {
             .when(!self.hover_controls() && active && dur > 0., |d| {
                 let bounds = Rc::new(std::cell::Cell::new(GBounds::<GPixels>::default()));
                 let track = bounds.clone();
-                let chapters = self.chapter_list();
+                let chapters = if self.settings.chapters {
+                    self.chapter_list()
+                } else {
+                    Default::default()
+                };
                 let segments = self.segments(cx);
                 let segment_spans = segments.map_or_else(Vec::new, |list| sponsorblock::visible_spans(list.as_slice(), dur));
                 d.child(div().id("inline-seek").relative().h(px(14.)).flex_none().py(px(5.)).cursor_pointer()

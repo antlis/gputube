@@ -394,8 +394,8 @@ impl Mpv {
     }
 
     /// Hand the controls script the SponsorBlock segments (`sponsorblock::for_mpv`; empty: none).
-    pub fn set_segments(&self, json: &str) {
-        let _ = self.command(json!(["set", "user-data/gputube/segments", json]));
+    pub fn set_segments(&self, json: &str) -> bool {
+        self.command(json!(["set", "user-data/gputube/segments", json])).is_ok()
     }
 
     pub fn set_fullscreen(&self, on: bool) {

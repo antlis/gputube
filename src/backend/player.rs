@@ -281,10 +281,8 @@ impl Player {
         }
     }
 
-    pub fn set_segments(&self, segments: &str) {
-        if let Some(m) = &self.active {
-            m.set_segments(segments);
-        }
+    pub fn set_segments(&self, segments: &str) -> bool {
+        self.active.as_ref().is_some_and(|m| m.set_segments(segments))
     }
 
     pub fn set_autoplay(&mut self, on: bool) {

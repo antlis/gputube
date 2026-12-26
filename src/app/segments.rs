@@ -19,10 +19,7 @@ impl GpuTube {
             && self.casting.is_none()
             && current.as_ref().is_some_and(|(_, live)| !*live);
         if !enabled {
-            if self.segments_sent.as_deref() != Some("[]") {
-                self.player.set_segments("[]");
-                self.segments_sent = Some("[]".into());
-            }
+            self.sync_segments_mpv("[]");
             self.segments = None;
             return None;
         }
@@ -93,7 +90,8 @@ impl GpuTube {
         if self.segments_sent.as_deref() == Some(json) {
             return;
         }
-        self.player.set_segments(json);
-        self.segments_sent = Some(json.to_string());
+        if self.player.set_segments(json) {
+            self.segments_sent = Some(json.to_string());
+        }
     }
 }

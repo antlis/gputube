@@ -605,6 +605,7 @@ impl GpuTube {
             host,
             pip: self.pip,
         };
+        self.segments_sent = None;
         let result = self.player.play(req);
         if yt::timing_on() {
             let accepted = result.is_ok();
