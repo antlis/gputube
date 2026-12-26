@@ -7,6 +7,15 @@ pub(crate) struct WatchState {
     watched_at: u64,
 }
 
+fn about_asset_key(prefix: &str, id: &str) -> String {
+    let mut key = String::from(prefix);
+    key.push('-');
+    for ch in id.chars().filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_').take(64) {
+        key.push(ch);
+    }
+    key
+}
+
 impl GpuTube {
     /// Search mode with nothing searched yet (or the field cleared): recent queries.
     pub(crate) fn render_recent_searches(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1741,7 +1750,7 @@ impl GpuTube {
                         .border_color(themed(BORDER))
                         .hover(|d| d.bg(themed(HOVER)))
                         .child(svg().path(icons::path("arrow-left")).size(px(16.)).mr_3().flex_none().text_color(themed(MUTED)))
-                        .tooltip(tip_left(back.trim_start_matches("← ").to_string()))
+                        .tooltip(tip_right(back.trim_start_matches("← ").to_string()))
                         .items_center()
                         .child(div().flex_1().min_w_0().text_color(themed(TEXT)).truncate().child(open.title.clone()))
                         .children(flag_chips)
@@ -1918,7 +1927,7 @@ impl GpuTube {
                                     .min_w_0()
                                     .truncate()
                                     .child(group.title.clone())
-                                    .tooltip(tip_left(group.title.clone())),
+                                    .tooltip(tip_right(group.title.clone())),
                             )
                             .on_click_hinted(&this.hint_reg(), cx, move |this, _, _, cx| this.open_playlist(click_group.clone(), cx))
                     })
@@ -1945,6 +1954,9 @@ impl GpuTube {
         let Some(info) = self.subs.channel_about.items().first().cloned() else {
             return self.status("No channel information.");
         };
+        let group = self.subs.open.clone();
+        let channel_id = group.as_ref().map(|g| g.id.clone()).unwrap_or_default();
+        let title = group.as_ref().map(|g| g.title.clone()).unwrap_or_default();
         let mut stats = Vec::new();
         if let Some(n) = info.subscribers {
             stats.push(format!("{} subscribers", fmt_count(n)));
@@ -1959,57 +1971,142 @@ impl GpuTube {
             stats.push(format!("Joined {joined}"));
         }
         let description = info.description.trim().to_string();
-        let has_description = !description.is_empty();
+        let handle = info.handle.clone().filter(|h| !h.trim().is_empty());
         let links = info.links;
-        if stats.is_empty() && !has_description && links.is_empty() {
+        let avatar_url = info.avatar.clone().or_else(|| group.as_ref().and_then(|g| g.thumb.clone()));
+        let has_profile = !title.is_empty() || handle.is_some() || avatar_url.is_some() || info.banner.is_some();
+        if !has_profile && stats.is_empty() && description.is_empty() && links.is_empty() {
             return self.status("No channel information.");
         }
         let section = |title: &'static str| {
             div().text_xs().font_weight(gpui::FontWeight::SEMIBOLD).text_color(themed(MUTED)).child(title)
         };
-        let mut content = div()
-            .id("channel-about")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px_3()
-            .py_2()
-            .gap_3();
+        let banner = info.banner.clone().and_then(|url| {
+            let key = about_asset_key("channel-banner", &channel_id);
+            match self.thumb(&key, Some(url), cx) {
+                Thumb::Ready(path) => Some(
+                    div()
+                        .w_full()
+                        .h(px(112.))
+                        .flex_none()
+                        .rounded_md()
+                        .overflow_hidden()
+                        .bg(themed(HOVER))
+                        .child(img(path).size_full().object_fit(ObjectFit::Cover))
+                        .into_any_element(),
+                ),
+                Thumb::Pending => Some(pulse(
+                    "channel-about-banner",
+                    div().w_full().h(px(112.)).flex_none().rounded_md().bg(themed(HOVER)),
+                )),
+                Thumb::Missing => None,
+            }
+        });
+        let initial = title.chars().find(|c| c.is_alphanumeric()).unwrap_or('?').to_uppercase().next().unwrap_or('?');
+        let monogram = || {
+            div()
+                .size(px(64.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(themed(HOVER))
+                .text_xl()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(themed(TEXT))
+                .child(initial.to_string())
+                .into_any_element()
+        };
+        let avatar_key = if channel_id.is_empty() {
+            about_asset_key("channel-avatar", &title)
+        } else {
+            channel_id.clone()
+        };
+        let avatar = match avatar_url {
+            Some(url) => match self.thumb(&avatar_key, Some(url), cx) {
+                Thumb::Ready(path) => div()
+                    .size(px(64.))
+                    .flex_none()
+                    .rounded_full()
+                    .overflow_hidden()
+                    .bg(themed(HOVER))
+                    .child(img(path).size_full().rounded_full().object_fit(ObjectFit::Cover))
+                    .into_any_element(),
+                Thumb::Pending => pulse(
+                    "channel-about-avatar",
+                    div().size(px(64.)).flex_none().rounded_full().bg(themed(HOVER)),
+                ),
+                Thumb::Missing => monogram(),
+            },
+            None => monogram(),
+        };
+        let mut identity = div().flex().flex_col().flex_1().min_w_0().gap_1();
+        if !title.is_empty() {
+            identity = identity.child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(themed(TEXT))
+                    .truncate()
+                    .child(title),
+            );
+        }
+        if let Some(handle) = handle {
+            identity = identity.child(div().text_sm().text_color(themed(MUTED)).truncate().child(handle));
+        }
         if !stats.is_empty() {
-            content = content.child(
+            identity = identity.child(
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap_x_4()
+                    .gap_x_3()
                     .gap_y_1()
                     .text_xs()
                     .text_color(themed(MUTED))
                     .children(stats),
             );
         }
-        if has_description {
-            content = content.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(section("DESCRIPTION"))
-                    .children(
-                        description
-                            .split("\n\n")
-                            .map(str::trim)
-                            .filter(|p| !p.is_empty())
-                            .enumerate()
-                            .map(|(i, paragraph)| {
-                                div()
-                                    .text_sm()
-                                    .text_color(themed(TEXT))
-                                    .child(self.linked_text(format!("channel-about-description-{i}"), paragraph.to_string(), cx))
-                            }),
-                    ),
-            );
+        let mut content = div()
+            .id("channel-about")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .w_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_3()
+            .py_2()
+            .gap_3()
+            .when_some(banner, |d, b| d.child(b));
+        if has_profile {
+            content = content.child(div().flex().items_start().gap_3().child(avatar).child(identity));
+        }
+        if !description.is_empty() {
+            let desc = div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(section("DESCRIPTION"))
+                .children(
+                    description
+                        .split("\n\n")
+                        .map(str::trim)
+                        .filter(|p| !p.is_empty())
+                        .enumerate()
+                        .map(|(i, paragraph)| {
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_sm()
+                                .text_color(themed(TEXT))
+                                .child(self.linked_text(format!("channel-about-description-{i}"), paragraph.to_string(), cx))
+                        }),
+                );
+            content = content.child(desc);
         }
         if !links.is_empty() {
             let link_rows = links.into_iter().enumerate().map(|(i, link)| {
@@ -2038,7 +2135,7 @@ impl GpuTube {
                             .child(div().text_sm().text_color(themed(TEXT)).truncate().child(title))
                             .when_some(secondary, |d, text| d.child(div().text_xs().text_color(themed(MUTED)).truncate().child(text))),
                     )
-                    .tooltip(tip_left(url))
+                    .tooltip(tip_right(url))
                     .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.open_url(&click_url, cx))
             });
             content = content.child(
@@ -2130,7 +2227,7 @@ impl GpuTube {
                                     .truncate()
                                     .when(muted, |d| d.text_color(themed(MUTED)))
                                     .child(group.title.clone())
-                                    .tooltip(tip_left(group.title.clone())),
+                                    .tooltip(tip_right(group.title.clone())),
                             )
                             .when_some(group.privacy.clone(), |d, p| {
                                 let icon = match p.as_str() { "Private" => "lock", "Unlisted" => "link", _ => "globe" };

@@ -100,6 +100,8 @@ enum TipPlace {
     /// Opens to the left of the pointer, for things at the left column's right edge,
     /// where a tooltip would run under the (always on top) video.
     Left,
+    /// Opens to the right of the pointer, for rows at the screen's left edge.
+    Right,
     /// Opens above the pointer, for row actions so it never covers the next row.
     Above,
 }
@@ -128,6 +130,8 @@ impl Render for Tip {
             TipPlace::Pointer => tip,
             // A zero-width anchor at the pointer, with the tooltip hanging off to its left.
             TipPlace::Left => div().relative().w_0().child(tip.absolute().right(px(8.)).top_0()),
+            // ... and this one to its right, so left-edge rows don't clip it off screen.
+            TipPlace::Right => div().relative().w_0().child(tip.absolute().left(px(8.)).top_0()),
             TipPlace::Above => div().relative().w_0().child(tip.absolute().right_0().bottom(px(6.))),
         }
     }
@@ -141,6 +145,11 @@ pub(crate) fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut Ap
 pub(crate) fn tip_left(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
     let text = text.into();
     move |_, cx| cx.new(|_| Tip(text.clone(), TipPlace::Left)).into()
+}
+
+pub(crate) fn tip_right(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let text = text.into();
+    move |_, cx| cx.new(|_| Tip(text.clone(), TipPlace::Right)).into()
 }
 
 pub(crate) fn tip_above(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {

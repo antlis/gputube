@@ -723,12 +723,14 @@ impl Account {
     pub fn channel_about(&self, channel: &str) -> Result<crate::backend::yt::ChannelAbout, String> {
         let id = self.channel_id(channel)?;
         let first = self.post("browse", json!({ "browseId": id, "params": CHANNEL_ABOUT_PARAMS }))?;
+        let header = parse_channel_header(&first);
         if let Some(info) = find_about(&first) {
-            return Ok(info);
+            return Ok(merge_channel_about(header, info));
         }
         let token = about_continuation(&first).ok_or("YouTube returned no channel details")?;
         let more = self.post("browse", json!({ "continuation": token }))?;
-        find_about(&more).ok_or_else(|| "YouTube returned no channel details".into())
+        let info = find_about(&more).ok_or_else(|| "YouTube returned no channel details".to_string())?;
+        Ok(merge_channel_about(header, info))
     }
 
     /// The channels the account is subscribed to (YouTube's own list of them), page by page.
@@ -2050,6 +2052,75 @@ fn find_about(page: &Value) -> Option<ChannelAbout> {
     found
 }
 
+/// The identity shown in the channel page's header (not part of the About continuation).
+fn parse_channel_header(page: &Value) -> ChannelAbout {
+    let vm = &page["header"]["pageHeaderRenderer"]["content"]["pageHeaderViewModel"];
+    if vm.is_null() {
+        return ChannelAbout::default();
+    }
+    let avatar = image_source(
+        &vm["image"]["decoratedAvatarViewModel"]["avatar"]["avatarViewModel"]["image"]["sources"],
+        120,
+    );
+    let banner = image_source(
+        &vm["banner"]["imageBannerViewModel"]["image"]["sources"],
+        800,
+    );
+    let (mut handle, mut subscribers, mut videos) = (None, None, None);
+    for row in vm["metadata"]["contentMetadataViewModel"]["metadataRows"].as_array().into_iter().flatten() {
+        for part in row["metadataParts"].as_array().into_iter().flatten() {
+            let Some(text) = part["text"]["content"].as_str() else { continue };
+            if handle.is_none() && text.starts_with('@') {
+                handle = Some(text.to_string());
+            } else if subscribers.is_none() && text.ends_with("subscribers") {
+                subscribers = metric_count(Some(text));
+            } else if videos.is_none() && text.ends_with("videos") {
+                videos = metric_count(Some(text));
+            }
+        }
+    }
+    ChannelAbout {
+        avatar,
+        banner,
+        handle,
+        subscribers,
+        videos,
+        ..ChannelAbout::default()
+    }
+}
+
+/// The About continuation carries the full bio and exact counts; the header supplies identity
+/// when the continuation leaves those fields out.
+fn merge_channel_about(header: ChannelAbout, mut about: ChannelAbout) -> ChannelAbout {
+    if about.avatar.is_none() {
+        about.avatar = header.avatar;
+    }
+    if about.banner.is_none() {
+        about.banner = header.banner;
+    }
+    if about.handle.is_none() {
+        about.handle = header.handle;
+    }
+    if about.description.is_empty() {
+        about.description = header.description;
+    }
+    about.subscribers = about.subscribers.or(header.subscribers);
+    about.videos = about.videos.or(header.videos);
+    about.views = about.views.or(header.views);
+    about.joined = about.joined.or(header.joined);
+    about
+}
+
+/// The smallest header image source wide enough for its slot (or the largest available).
+fn image_source(sources: &Value, min_width: u64) -> Option<String> {
+    let list = sources.as_array()?;
+    let url = |s: &Value| s["url"].as_str().filter(|u| !u.is_empty()).map(String::from);
+    list.iter()
+        .find(|s| s["width"].as_u64().is_some_and(|w| w >= min_width))
+        .and_then(url)
+        .or_else(|| list.iter().rev().find_map(url))
+}
+
 fn parse_channel_about(v: &Value) -> ChannelAbout {
     let joined = node_text(&v["joinedDateText"])
         .map(|s| s.trim().to_string())
@@ -2090,6 +2161,7 @@ fn parse_channel_about(v: &Value) -> ChannelAbout {
         videos: metric_count(v["videoCountText"].as_str()),
         views: v["viewCountText"].as_str().and_then(parse_views),
         joined,
+        ..ChannelAbout::default()
     }
 }
 
@@ -3124,5 +3196,46 @@ mod tests {
         assert_eq!(found.description, "Channel bio");
         assert_eq!(found.videos, Some(12));
         assert_eq!(parse_channel_about(&json!({})), ChannelAbout::default());
+    }
+
+    #[test]
+    fn channel_about_parses_header_identity_and_merges_into_continuation() {
+        let vm = json!({
+            "image": { "decoratedAvatarViewModel": { "avatar": { "avatarViewModel": { "image": { "sources": [
+                { "url": "https://example/avatar-72.jpg", "width": 72 },
+                { "url": "https://example/avatar-120.jpg", "width": 120 },
+                { "url": "https://example/avatar-160.jpg", "width": 160 }
+            ] } } } } },
+            "banner": { "imageBannerViewModel": { "image": { "sources": [
+                { "url": "https://example/banner-1060.jpg", "width": 1060 },
+                { "url": "https://example/banner-2560.jpg", "width": 2560 }
+            ] } } },
+            "metadata": { "contentMetadataViewModel": { "metadataRows": [
+                { "metadataParts": [{ "text": { "content": "@Fireship" } }] },
+                { "metadataParts": [
+                    { "text": { "content": "4.36M subscribers" } },
+                    { "text": { "content": "881 videos" } }
+                ] }
+            ] } }
+        });
+        let page = json!({ "header": { "pageHeaderRenderer": { "content": { "pageHeaderViewModel": vm } } } });
+        let header = parse_channel_header(&page);
+        assert_eq!(header.avatar.as_deref(), Some("https://example/avatar-120.jpg"));
+        assert_eq!(header.banner.as_deref(), Some("https://example/banner-1060.jpg"));
+        assert_eq!(header.handle.as_deref(), Some("@Fireship"));
+        assert_eq!(header.subscribers, Some(4_360_000));
+        assert_eq!(header.videos, Some(881));
+
+        let about = merge_channel_about(header, ChannelAbout {
+            description: "Full bio".into(),
+            subscribers: Some(5),
+            ..ChannelAbout::default()
+        });
+        assert_eq!(about.description, "Full bio");
+        assert_eq!(about.avatar.as_deref(), Some("https://example/avatar-120.jpg"));
+        assert_eq!(about.banner.as_deref(), Some("https://example/banner-1060.jpg"));
+        assert_eq!(about.handle.as_deref(), Some("@Fireship"));
+        assert_eq!(about.subscribers, Some(5));
+        assert_eq!(about.videos, Some(881));
     }
 }

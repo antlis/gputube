@@ -39,7 +39,8 @@ stay saved on this device whichever mode you choose.
 - **Subscriptions as a channel list**: avatars, A–Z, with channels that have new uploads on
   top with an unseen count. Click a channel for its videos (**Videos | Shorts | Live |
   Playlists | About** tabs). **Playlists** lists the channel's playlists and opens them in the
-  Playlists tab; **About** shows its description, links, counts and join date.
+  Playlists tab; **About** shows the channel profile card (banner, avatar, handle, counts,
+  join date and the full responsive description) followed by its links.
 - **Live tab in Subscriptions**: **Channels | Live (N)** at the top; Live lists the streams that are
   on now from your subscriptions (the group chips narrow it), each with a red LIVE badge.
 - **Unsubscribe from the list**: right-click a channel, then confirm with a second click.
