@@ -122,9 +122,10 @@ impl GpuTube {
             })
             .when_some(info, |d, info| d.child(info))
             .child({
-                let name = video.channel.clone().unwrap_or_default();
+                let group = channel_group(&video);
+                let name = group.as_ref().map(|g| g.title.clone()).or_else(|| video.channel.clone()).unwrap_or_default();
                 let local_subs = if self.local_data() {
-                    channel_group(&video).and_then(|g| self.local_subscriber_count(&g))
+                    group.as_ref().and_then(|g| self.local_subscriber_count(g))
                 } else {
                     None
                 };
@@ -133,7 +134,63 @@ impl GpuTube {
                     .and_then(|s| s.subscribers.clone())
                     .filter(|_| self.settings.show_subs)
                     .or_else(|| local_subs.filter(|_| self.settings.show_subs).map(|n| format!("{} subscribers", fmt_count(n))));
-                let channel = match channel_group(&video) {
+                // With an account the watch page fills in the channel name, avatar and subscriber
+                // line together. Reserve each line's text box while that loads, so the row keeps
+                // its height when they arrive.
+                let status_pending = self.cfg.has_auth()
+                    && self.current_status().is_none()
+                    && self.status_failed.as_deref() != Some(video.id.as_str())
+                    && (self.account_buttons() || self.info_wanted() || group.is_none());
+                let name_pending = status_pending && name.is_empty();
+                let subs_pending = status_pending && subs.is_none() && self.settings.show_subs;
+                let text = div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    // Keep the Subscribe button at a stable x while the name and subscriber
+                    // line settle; names wider than this still size the column naturally.
+                    .when(self.cfg.has_auth(), |d| d.min_w(px(132.)))
+                    .when(name_pending, |d| {
+                        d.child(pulse(
+                            "channel-name-skeleton",
+                            div()
+                                .relative()
+                                .w(px(112.))
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                // Invisible text keeps the same line box as the real name.
+                                .child(div().opacity(0.0).child("\u{00a0}"))
+                                .child(div().absolute().left_0().top(px(5.)).w_full().h(px(12.)).rounded_sm().bg(themed(HOVER))),
+                        ))
+                    })
+                    .when(!name_pending, |d| {
+                        d.child(
+                            div()
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(themed(TEXT))
+                                .truncate()
+                                .child(name.clone()),
+                        )
+                    })
+                    .when_some(subs, |d, s| {
+                        d.child(div().text_xs().text_color(themed(MUTED)).truncate().child(s))
+                    })
+                    .when(subs_pending, |d| {
+                        d.child(pulse(
+                            "channel-subs-skeleton",
+                            div()
+                                .relative()
+                                .w(px(76.))
+                                .text_xs()
+                                .child(div().opacity(0.0).child("\u{00a0}"))
+                                .child(div().absolute().left_0().top(px(4.)).w_full().h(px(10.)).rounded_sm().bg(themed(HOVER))),
+                        ))
+                    });
+                // With an account the watch page fills in a missing channel asynchronously, so
+                // keep the avatar slot reserved from the first frame; otherwise the row grows
+                // when the channel (and logo) arrives.
+                let channel = match group {
                     Some(g) => {
                         // Avatar from your subscriptions, else from YouTube's info on this video.
                         let thumb = self
@@ -159,26 +216,23 @@ impl GpuTube {
                             .hover(|d| d.bg(themed(HOVER)))
                             .tooltip(tip(format!("{name}\nShow this channel's videos")))
                             .child(avatar)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .min_w_0()
-                                    .child(div().text_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(themed(TEXT)).truncate().child(name))
-                                    .when_some(subs, |d, s| {
-                                        d.child(div().text_xs().text_color(themed(MUTED)).truncate().child(s))
-                                    }),
-                            )
+                            .child(text)
                             .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.show_channel(g.clone(), cx))
                             .into_any_element()
                     }
-                    None => div()
+                    None if self.cfg.has_auth() => div()
                         .flex()
-                        .flex_col()
+                        .items_center()
+                        .gap_2()
                         .min_w_0()
-                        .child(div().text_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(themed(TEXT)).truncate().child(name))
-                        .when_some(subs, |d, s| d.child(div().text_xs().text_color(themed(MUTED)).truncate().child(s)))
+                        .py_1()
+                        .pl_1()
+                        .pr_2()
+                        .rounded_md()
+                        .child(div().size(px(36.)).flex_none().rounded_full().bg(themed(HOVER)))
+                        .child(text)
                         .into_any_element(),
+                    None => text.into_any_element(),
                 };
                 let account_buttons = self.account_buttons_shown();
                 let subscribe = if account_buttons { self.subscribe_pill(cx) } else { None };
