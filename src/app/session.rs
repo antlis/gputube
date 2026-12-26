@@ -548,6 +548,7 @@ impl GpuTube {
         self.status = None;
         self.status_requested = None;
         self.status_failed = None;
+        *self.generations.entry("status").or_default() += 1;
         self.comments_for = None;
         self.clear_comments_state();
         self.reset_workspace_tabs();
@@ -714,6 +715,7 @@ impl GpuTube {
                         this.status = None;
                         this.status_requested = None;
                         this.status_failed = None;
+                        *this.generations.entry("status").or_default() += 1;
                         if rollback {
                             // First connect: like after a launch with a login, the latest
                             // YouTube history video waits in the player (not playing; set by
