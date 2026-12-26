@@ -3,6 +3,8 @@
 use crate::backend::auth::Auth;
 use crate::backend::yt::{Group, Video};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -460,6 +462,9 @@ pub(crate) struct BlockedRecommendationChannel {
 pub(crate) struct RecommendationFilters {
     pub hidden_videos: Vec<HiddenRecommendation>,
     pub blocked_channels: Vec<BlockedRecommendationChannel>,
+    /// Channel display name → canonical channel key seen this session; `None` means ambiguous.
+    #[serde(skip)]
+    channel_aliases: RefCell<HashMap<String, Option<String>>>,
 }
 
 /// Canonical channel page key (channel id, handle, or legacy path) without host,
@@ -491,7 +496,42 @@ fn channel_url_key(url: Option<&str>) -> Option<String> {
     None
 }
 
+fn channel_name_key(name: &str) -> Option<String> {
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_lowercase())
+}
+
 impl RecommendationFilters {
+    fn learn_channel(&self, name: &str, key: &str) {
+        let Some(name) = channel_name_key(name) else { return };
+        let mut aliases = self.channel_aliases.borrow_mut();
+        let entry = aliases.entry(name).or_insert_with(|| Some(key.to_string()));
+        if entry.as_deref().is_some_and(|known| known != key) {
+            *entry = None;
+        }
+    }
+
+    /// Resolve a missing channel URL by a previously observed identity for this display name.
+    /// If only blocked records provide the identity, require all matching records to agree.
+    fn inferred_channel_key(&self, name: &str) -> Option<String> {
+        let normalized = channel_name_key(name)?;
+        let observed = self.channel_aliases.borrow().get(&normalized).cloned();
+        if matches!(observed, Some(None)) {
+            return None;
+        }
+        let mut keys: Vec<String> = self
+            .blocked_channels
+            .iter()
+            .filter(|blocked| channel_name_key(&blocked.name).as_deref() == Some(normalized.as_str()))
+            .filter_map(|blocked| channel_url_key(blocked.url.as_deref()))
+            .collect();
+        if let Some(Some(known)) = observed {
+            keys.push(known);
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        (keys.len() == 1).then(|| keys.pop().unwrap())
+    }
     pub(crate) fn load() -> Self {
         load_data("recommendation_filters").unwrap_or_default()
     }
@@ -508,12 +548,16 @@ impl RecommendationFilters {
     pub(crate) fn channel_blocked(&self, video: &Video) -> bool {
         let url = channel_url_key(video.channel_url.as_deref());
         let name = video.channel.as_deref().map(str::trim).filter(|name| !name.is_empty());
+        if let (Some(name), Some(url)) = (name, url.as_deref()) {
+            self.learn_channel(name, url);
+        }
+        let inferred = if url.is_none() { name.and_then(|name| self.inferred_channel_key(name)) } else { None };
         self.blocked_channels.iter().any(|blocked| {
             let blocked_url = channel_url_key(blocked.url.as_deref());
             match (url.as_deref(), blocked_url.as_deref()) {
                 (Some(video), Some(blocked)) => video == blocked,
-                // A blocked channel with a URL/ID must match by URL/ID: display names are not unique.
-                (None, Some(_)) => false,
+                // Incomplete metadata can still match a blocked URL when the channel name maps to one identity.
+                (None, Some(blocked)) => inferred.as_deref() == Some(blocked),
                 // Legacy records without a URL can only be matched by name.
                 (_, None) => name.is_some_and(|name| blocked.name.trim().eq_ignore_ascii_case(name)),
             }
@@ -1210,9 +1254,10 @@ mod tests {
         assert!(filters.hides(&video));
         assert!(filters.hide_video(&video).is_none());
         let blocked = filters.block_channel(&video).unwrap();
-        assert!(!filters.hides(&same_channel));
+        assert!(filters.hides(&same_channel));
         assert!(filters.hides(&same_channel_page));
         assert!(!filters.hides(&different_channel_same_name));
+        assert!(!filters.hides(&same_channel));
         assert!(filters.block_channel(&video).is_none());
         let mut name_only = RecommendationFilters::default();
         name_only.blocked_channels.push(BlockedRecommendationChannel { name: "Example Channel".into(), url: None });
@@ -1223,6 +1268,36 @@ mod tests {
         assert!(filters.unblock_channel(&blocked));
         assert!(!filters.hides(&same_channel));
         assert!(!filters.hides(&video));
+    }
+
+    #[test]
+    fn url_less_recommendations_use_known_channel_identity() {
+        let filters = RecommendationFilters {
+            blocked_channels: vec![BlockedRecommendationChannel {
+                name: "Example Channel".into(),
+                url: Some("https://www.youtube.com/channel/UCexample".into()),
+            }],
+            ..Default::default()
+        };
+        let url_less = Video {
+            id: "aaaaaaaaaaa".into(),
+            title: "Suggested".into(),
+            channel: Some("Example Channel".into()),
+            channel_url: None,
+            duration: None,
+            short: false,
+            views: None,
+            watched: None,
+            live: false,
+        };
+        let other = Video {
+            id: "bbbbbbbbbbb".into(),
+            channel_url: Some("https://www.youtube.com/channel/UCother".into()),
+            ..url_less.clone()
+        };
+        assert!(filters.channel_blocked(&url_less));
+        assert!(!filters.channel_blocked(&other));
+        assert!(!filters.channel_blocked(&url_less));
     }
 
     #[test]

@@ -383,6 +383,10 @@ struct Entry {
     #[serde(default)]
     uploader_url: Option<String>,
     #[serde(default)]
+    channel_id: Option<String>,
+    #[serde(default)]
+    uploader_id: Option<String>,
+    #[serde(default)]
     duration: Option<f64>,
     #[serde(default)]
     view_count: Option<u64>,
@@ -672,7 +676,9 @@ fn to_video(e: Entry) -> Option<Video> {
         title: e.title.unwrap_or_else(|| id.clone()),
         id,
         channel: e.channel.or(e.uploader),
-        channel_url: e.channel_url.or(e.uploader_url),
+        channel_url: e.channel_url
+            .or(e.uploader_url)
+            .or_else(|| e.channel_id.or(e.uploader_id).filter(|id| id.starts_with("UC")).map(|id| format!("https://www.youtube.com/channel/{id}"))),
         duration: e.duration,
         views: if live { e.concurrent_view_count } else { e.view_count },
         watched: None,
@@ -2157,6 +2163,19 @@ mod tests {
         answer["title"] = "Sample".into();
         answer["is_live"] = true.into();
         assert!(parse(&answer).is_none());
+    }
+
+    #[test]
+    fn entry_channel_id_supplies_channel_url() {
+        let entry: Entry = serde_json::from_value(serde_json::json!({
+            "id": "jNQXAC9IVRw",
+            "title": "Sample",
+            "channel": "Creator",
+            "channel_id": "UCabc123"
+        }))
+        .unwrap();
+        let video = to_video(entry).unwrap();
+        assert_eq!(video.channel_url.as_deref(), Some("https://www.youtube.com/channel/UCabc123"));
     }
 
     fn video(short: bool, duration: f64) -> Video {
