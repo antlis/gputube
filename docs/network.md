@@ -124,7 +124,7 @@ which some filters treat differently: if the test passes but videos still hang, 
 | yt-dlp (finding a video's streams, captions, downloads) | The app's proxy (`--proxy`) |
 | The video and its captions in mpv, also in a separate window | The app's proxy, which makes the TLS connection |
 | Cast receivers and anything else on your own network | Always direct |
-| SponsorBlock segments (looked up by mpv's script, not from YouTube) | Direct |
+| SponsorBlock segments (progress-bar colors from the app; skipping by mpv's script) | App's proxy (skip script direct) |
 | **Open in browser** | Your browser, with its own settings |
 
 The app's proxy listens on `127.0.0.1` only, on a port of its own (it starts the first time Bypass

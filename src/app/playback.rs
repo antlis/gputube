@@ -464,6 +464,7 @@ impl GpuTube {
         // A restart of the same video is a new playback, not the end already handled.
         self.ended = None;
         prefetch::clear_failure(&video.id);
+        self.segments_sent = None;
         self.load_attempt += 1;
         self.load_requested = Instant::now();
         crate::backend::media_preload::promote(&video.id);

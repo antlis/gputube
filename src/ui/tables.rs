@@ -47,7 +47,7 @@ pub(crate) const PLAYER_TOGGLES: [Toggle; 8] = [
     ("Load videos ahead", "Look up the streams of the video under the pointer, the first rows of a list, the head of Up next and the next video, so they start sooner; off: nothing is requested until you play", |s| &mut s.prefetch),
     ("Hover controls on the video", "A bar with play, seek, volume and fullscreen when the pointer is over the video", |s| &mut s.video_controls),
     ("mpv controls and hotkeys", "mpv's own on-screen controls and key bindings over the video; off: only this app's", |s| &mut s.native_controls),
-    ("Block in-video ads (SponsorBlock)", "Skip sponsor reads and other segments marked by the community", |s| &mut s.sponsorblock),
+    ("Block in-video ads (SponsorBlock)", "Skip sponsor reads and other segments marked by the community, and colour marked segments on the progress bar", |s| &mut s.sponsorblock),
 ];
 
 /// Toggles that do nothing without a login; hidden in Settings until one is connected.

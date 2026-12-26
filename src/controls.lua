@@ -11,7 +11,7 @@ local mp = require 'mp'
 local options = require 'mp.options'
 local utils = require 'mp.utils'
 
-local opts = { accent = "454EFF", cc = true, chapters = true } -- accent: ASS colour, BBGGRR; cc: the subtitles button; chapters: the In this video button
+local opts = { accent = "454EFF", cc = true, chapters = true, chapterbar = true } -- accent: ASS colour, BBGGRR; cc: the subtitles button; chapters: the In this video button; chapterbar: chapter marks and hover titles on the seek bar
 options.read_options(opts, "gputube-controls")
 
 local overlay = mp.create_osd_overlay("ass-events")
@@ -35,6 +35,7 @@ local function i(v) return math.floor(v + 0.5) end
 -- The pictures of the video for the seek line (see src/backend/storyboard.rs): the app hands over
 -- where the converted sheets are in the user-data/gputube/storyboard property.
 local sb
+local segments = {}
 local picture_shown = false
 mp.observe_property("user-data/gputube/storyboard", "native", function(_, v)
     sb = nil
@@ -54,6 +55,99 @@ local function frame_at(t)
     local raw = sb.sheets and sb.sheets[sheet + 1]
     if type(raw) ~= "table" then return nil end
     return raw, (cell % sb.cols) * sb.w, math.floor(cell / sb.cols) * sb.h
+end
+
+-- Chapters for the seek bar and hover label, from mpv's chapter-list (set by the app).
+local function read_chapters()
+    local list = {}
+    local raw = mp.get_property_native("chapter-list")
+    if type(raw) ~= "table" then return list end
+    for _, c in ipairs(raw) do
+        local time = tonumber(c.time)
+        local title = tostring(c.title or ""):match("^%s*(.-)%s*$")
+        -- Native SABR's EDL streams appear as URL-titled chapters; they are not YouTube chapters.
+        if time and time == time and not title:match("^%a[%w+.-]*://") then
+            list[#list + 1] = { time = time, title = title }
+        end
+    end
+    for index, c in ipairs(list) do
+        if c.title == "" then c.title = string.format("Chapter %d", index) end
+    end
+    return list
+end
+
+local function chapter_title_at(list, t)
+    local found
+    for _, c in ipairs(list) do
+        if c.time <= t and (not found or c.time >= found.time) then found = c end
+    end
+    return found and found.title or nil
+end
+
+-- Fit a title into roughly max_units single-width characters; UTF-8 aware, no font measuring.
+local function fit_title(s, max_units)
+    local out, units, cut = {}, 0, false
+    local pos, n = 1, #s
+    while pos <= n do
+        local b = s:byte(pos)
+        local step, width
+        if b < 0x80 then step, width = 1, 1
+        elseif b < 0xE0 then step, width = 2, 1.5
+        elseif b < 0xF0 then step, width = 3, 2
+        else step, width = 4, 2 end
+        if units + width > max_units then
+            cut = true
+            break
+        end
+        out[#out + 1] = s:sub(pos, pos + step - 1)
+        units = units + width
+        pos = pos + step
+    end
+    if cut then
+        out[#out + 1] = "..."
+        units = units + 2
+    end
+    return table.concat(out), units
+end
+
+-- SponsorBlock segments in normalized [0, 1] seek-bar coordinates, longest first so shorter
+-- segments paint on top (the app sends all categories; see src/backend/sponsorblock.rs).
+local function visible_segment_spans(list, dur)
+    local out = {}
+    if not dur or dur ~= dur or dur <= 0 then return out end
+    for _, s in ipairs(list) do
+        local start, stop = tonumber(s.start), tonumber(s.stop)
+        if start and stop and start == start and stop == stop and stop >= start and start <= dur and stop >= 0 then
+            local len = math.max(0, stop - start)
+            local a = math.max(0, math.min(1, math.max(0, start) / dur))
+            local b = math.max(a, math.min(1, math.max(0, stop) / dur))
+            if b - a < 0.004 then
+                b = math.min(1, a + 0.004)
+                a = math.max(0, b - 0.004)
+            end
+            if b > a then
+                out[#out + 1] = { a = a, b = b, len = len, name = s.name or "Segment", ass = s.ass or "AAAAAA" }
+            end
+        end
+    end
+    table.sort(out, function(x, y) return x.len > y.len end)
+    return out
+end
+
+-- Distinct segment categories covering `frac` (shortest/most specific first).
+local function hovered_segment_labels(spans, frac)
+    local out = {}
+    for i = #spans, 1, -1 do
+        local s = spans[i]
+        if frac >= s.a and frac <= s.b then
+            local seen = false
+            for _, o in ipairs(out) do
+                if o.name == s.name then seen = true break end
+            end
+            if not seen then out[#out + 1] = s end
+        end
+    end
+    return out
 end
 
 local function remove_picture()
@@ -183,6 +277,8 @@ local function render()
     local dur = mp.get_property_number("duration") or 0
     local vol = mp.get_property_number("volume") or 100
     local muted = mp.get_property_bool("mute")
+    local chapters = opts.chapterbar and read_chapters() or {}
+    local spans = visible_segment_spans(segments, dur)
     local white, grey = "FFFFFF", "A0A0A0"
     local s = bar * 0.5
     local out = {}
@@ -198,6 +294,17 @@ local function render()
     if dur > 0 then
         local x = m + (w - 2 * m) * math.min(1, pos / dur)
         add(rect(opts.accent, 0x00, m, sy1, x, sy2))
+        for _, s in ipairs(spans) do
+            local x1 = m + (w - 2 * m) * s.a
+            local x2 = m + (w - 2 * m) * s.b
+            add(rect(s.ass, 0x4D, x1, sy1 - i(u), x2, sy2 + i(u)))
+        end
+        for _, c in ipairs(chapters) do
+            if c.time > 0 and c.time < dur then
+                local tx = m + (w - 2 * m) * (c.time / dur)
+                add(rect("000000", 0x60, tx - i(u), sy1 - i(2 * u), tx + i(u), sy2 + i(2 * u)))
+            end
+        end
         add(rect(opts.accent, 0x00, x - i(3 * u), sy1 - i(2 * u), x + i(3 * u), sy2 + i(2 * u)))
     end
 
@@ -208,13 +315,58 @@ local function render()
         local raw, fx, fy = frame_at(t)
         local pw, ph = 0, 0
         if raw then pw, ph = sb.w, sb.h end
+        local chapter = chapter_title_at(chapters, t)
+        local title, title_units = nil, 0
+        if chapter then title, title_units = fit_title(chapter, 26) end
+        local label_lines = {}
+        local covering = hovered_segment_labels(spans, t / dur)
+        for index, s in ipairs(covering) do
+            if index <= 3 then
+                local text, units = fit_title(s.name, 22)
+                label_lines[#label_lines + 1] = { text = text, units = units, ass = s.ass }
+            elseif index == 4 then
+                label_lines[#label_lines + 1] = { text = string.format("+%d more", #covering - 3), units = 6 }
+            end
+        end
+        local line_h, pad, time_h = i(17 * u), i(4 * u), i(18 * u)
         local lw, lh = i(54 * u), i(22 * u)
+        local detailed = title ~= nil or #label_lines > 0
+        if detailed then
+            local max_units = title_units
+            for _, line in ipairs(label_lines) do
+                max_units = math.max(max_units, line.units + (line.ass and 2.2 or 0))
+            end
+            lw = math.min(w - 2 * m, i(math.max(54, max_units * 7.5 + 18) * u))
+            lh = pad * 2 + (title and line_h or 0) + #label_lines * line_h + time_h
+        end
         local half = math.max(pw, lw) / 2 + i(6 * u)
         local hx = math.max(half, math.min(w - half, mx))
         local ly2 = sy1 - i(10 * u) -- the label's bottom
         local ly1 = ly2 - lh
         add(rect("000000", 0x60, hx - lw / 2, ly1, hx + lw / 2, ly2))
-        add(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs%d\\1c&H%s&}%s", i(hx), i((ly1 + ly2) / 2), i(15 * u), white, clock(t)))
+        if detailed then
+            local y = ly1 + pad
+            if title then
+                add(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs%d\\1c&H%s&}%s", i(hx), i(y + line_h / 2), i(14 * u), white, title))
+                y = y + line_h
+            end
+            for _, line in ipairs(label_lines) do
+                if line.ass then
+                    local text_w = line.units * 7.5 * u
+                    local sw, gap = i(7 * u), i(4 * u)
+                    local left = hx - (sw + gap + text_w) / 2
+                    local top = i(y + (line_h - i(7 * u)) / 2)
+                    add(rect(line.ass, 0x00, left, top, left + sw, top + sw))
+                    add(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs%d\\1c&H%s&}%s", i(left + sw + gap + text_w / 2), i(y + line_h / 2), i(13 * u), white, line.text))
+                else
+                    add(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs%d\\1c&H%s&}%s", i(hx), i(y + line_h / 2), i(12 * u), grey, line.text))
+                end
+                y = y + line_h
+            end
+            add(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs%d\\1c&H%s&}%s", i(hx), i(y + time_h / 2), i(13 * u), grey, clock(t)))
+        else
+            add(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs%d\\1c&H%s&}%s", i(hx), i((ly1 + ly2) / 2), i(15 * u), white, clock(t)))
+        end
         if raw then
             local ix, iy = i(hx - pw / 2), i(ly1 - ph - i(4 * u))
             picture_shown = true
@@ -403,6 +555,26 @@ for _, name in ipairs({ "pause", "volume", "mute", "fullscreen", "duration", "si
     mp.observe_property(name, nil, function() if visible then render() end end)
 end
 mp.add_periodic_timer(0.25, function() if visible then render() end end)
+mp.observe_property("chapter-list", "native", function() if visible then render() end end)
+mp.observe_property("user-data/gputube/segments", "native", function(_, v)
+    segments = {}
+    if type(v) == "string" and v ~= "" then
+        local parsed = utils.parse_json(v)
+        if type(parsed) == "table" then
+            for _, s in ipairs(parsed) do
+                if type(s) == "table" then
+                    local start, stop = tonumber(s.start), tonumber(s["end"])
+                    if start and stop and start == start and stop == stop and stop >= start then
+                        local ass = tostring(s.ass or "AAAAAA")
+                        if not ass:match("^%x%x%x%x%x%x$") then ass = "AAAAAA" end
+                        segments[#segments + 1] = { start = start, stop = stop, name = tostring(s.name or "Segment"), ass = ass }
+                    end
+                end
+            end
+        end
+    end
+    if visible then render() end
+end)
 
 -- A seek fetches the new range before the picture moves, and playback waits when the cache runs
 -- dry: say so over the video, or a frozen frame with no OSD (osd-level=0) looks stuck. Shown

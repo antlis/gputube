@@ -180,8 +180,10 @@ stay saved on this device whichever mode you choose.
 ## Player
 
 - mpv **embedded in the window**, with chapters, time display, prev/next, ±10 s, fullscreen and speed.
-  Hover over the seek bar on the video for a preview when available. With hover controls
-  disabled, click the seek bar below the video to jump to a position.
+  Hover over the seek bar on the video for a preview when available, including chapter boundaries,
+  the hovered chapter title and colored SponsorBlock segment blocks with category labels and
+  swatches when SponsorBlock is enabled. With hover controls disabled, click the seek bar below the
+  video to jump to a position; chapter ticks and segment colors still show there.
 - **Player action row**: the channel avatar, name, subscriber count and **Subscribe** pill sit beside one
   wrapping toolbar: Like / Dislike counts, icon-only **Save** and **Watch later**, **Refresh**, the
   previous/next arrows, and any shown player settings, subtitles or **In this video** buttons. Views,
@@ -225,10 +227,11 @@ stay saved on this device whichever mode you choose.
 - **Volume**: mute button and a volume bar in the player controls, or `↑`/`↓` (`+`/`-` in Vim
   mode), also while the pointer is over the video. Remembered between runs.
 - **In this video** in the player controls is a picker with **Chapters** and **Transcript** tabs
-  for videos that have chapters: click one to jump there; the current chapter is highlighted and
-  kept in view. On wide windows it docks in a right-hand column beside the video while the
-  browsing column collapses (narrow windows overlay the right column). Chapter rows show the
-  title above its time. Chapter titles and times can be selected and copied with Ctrl+C.
+   for videos that have chapters: click one to jump there while keeping the picker open; the
+   current chapter is highlighted and kept in view. On wide windows it docks in a right-hand
+   column beside the video while the browsing column collapses (narrow windows overlay the right
+   column). Chapter rows show the title above its time. Chapter titles and times can be selected
+   and copied with Ctrl+C.
 - **Description tab** under the player (Settings → Browsing turns it off): the video's
   description, fetched when you open the tab. Timestamps in it (`12:34`, `1:02:03`) jump the
   video there, `#tags` are searched for, `@handles` and YouTube links open in the app, and other

@@ -1,4 +1,5 @@
 use super::*;
+use crate::backend::sponsorblock;
 
 /// Display counts beside the vote buttons when either is shown; otherwise keep the text line.
 fn vote_parts(votes: Option<(u64, u64)>, show_like: bool, show_dislike: bool) -> (Option<u64>, Option<u64>, Option<String>) {
@@ -43,6 +44,11 @@ impl GpuTube {
             (None, None) => (resume, video.duration.unwrap_or(0.), true, false),
         };
         let has_chapters = self.state.as_ref().is_some_and(|s| !s.chapters.is_empty());
+        let segment_spans = if self.hover_controls() {
+            Vec::new()
+        } else {
+            self.segments(cx).map_or_else(Vec::new, |list| sponsorblock::visible_spans(list.as_slice(), dur))
+        };
         let (play_icon, play_tip) = match (active, paused) {
             (true, true) => ("play", "Play (Space)".to_string()),
             (true, false) => ("pause", "Pause (Space)".to_string()),
@@ -297,6 +303,10 @@ impl GpuTube {
                     .child(canvas(move |b, _, _| track.set(b), |_, _, _, _| {}).absolute().inset_0())
                     .child(div().relative().size_full().bg(themed(BORDER))
                         .child(div().h_full().w(relative((pos / dur).clamp(0., 1.) as f32)).bg(themed(ACCENT_TEXT)))
+                        .children(segment_spans.iter().map(|span| {
+                            div().absolute().top_0().left(relative(span.start)).w(relative((span.end - span.start).max(0.))).h_full()
+                                .bg(rgb(span.color)).opacity(0.7)
+                        }))
                         .children(chapters.iter().filter(|(t, _)| *t > 0. && *t < dur).map(|(t, _)| {
                             div().absolute().top_0().left(relative((*t / dur) as f32)).w(px(2.)).h_full().bg(themed(PANEL))
                         })))

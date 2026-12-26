@@ -888,12 +888,12 @@ impl GpuTube {
                                     ),
                             )
                             .tooltip(tip(title))
-                            .on_click_hinted(&this.hint_reg(), cx, move |this, _, window, cx| {
+                            .on_click_hinted(&this.hint_reg(), cx, move |this, _, _, cx| {
                                 // A drag over the text was selecting, not a seek.
                                 if this.text_sel.as_ref().is_some_and(|sel| !sel.range().is_empty()) {
                                     return;
                                 }
-                                this.pick_chapter(start, window, cx);
+                                this.pick_chapter(start, cx);
                             })
                     })
                     .collect()
