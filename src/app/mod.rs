@@ -130,7 +130,21 @@ pub(crate) struct PlaybackError {
 pub(crate) struct RecommendationUndo {
     pub(crate) message: String,
     pub(crate) action: RecommendationUndoAction,
+    /// YouTube feedback token sent only after the undo window expires.
+    pub(crate) feedback_token: Option<String>,
+    /// Account/data generation when the action happened; stale feedback is never sent.
+    pub(crate) data_generation: u64,
     pub(crate) at: Instant,
+}
+
+impl RecommendationUndo {
+    pub(crate) fn feedback_for(&self, data_generation: u64) -> Option<&str> {
+        if self.data_generation == data_generation {
+            self.feedback_token.as_deref()
+        } else {
+            None
+        }
+    }
 }
 
 pub(crate) enum RecommendationUndoAction {
@@ -1094,7 +1108,7 @@ impl GpuTube {
             cx.notify();
         }
         if self.rec_undo.as_ref().is_some_and(|u| u.at.elapsed() > Duration::from_secs(15)) {
-            self.rec_undo = None;
+            self.expire_recommendation_undo(cx);
             cx.notify();
         }
         match (&self.notice, &self.notice_seen) {

@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::Ordering;
 
 impl GpuTube {
     /// Keep the returned feedback tokens for the recommendation rows currently on screen.
@@ -25,14 +26,15 @@ impl GpuTube {
             return;
         };
         self.rec_filters.save();
-        self.rec_undo = Some(RecommendationUndo {
+        self.replace_recommendation_undo(RecommendationUndo {
             message: format!("Removed from Recommended: {}", video.title),
             action: RecommendationUndoAction::Video(record),
+            feedback_token: feedback,
+            data_generation: self.data_generation.load(Ordering::Relaxed),
             at: Instant::now(),
-        });
+        }, cx);
         self.notice = None;
         self.notice_seen = None;
-        self.send_recommendation_feedback(feedback, cx);
         cx.notify();
     }
 
@@ -45,15 +47,36 @@ impl GpuTube {
             return;
         };
         self.rec_filters.save();
-        self.rec_undo = Some(RecommendationUndo {
+        self.replace_recommendation_undo(RecommendationUndo {
             message: format!("Blocked {} from Recommended", record.name),
             action: RecommendationUndoAction::Channel(record),
+            feedback_token: feedback,
+            data_generation: self.data_generation.load(Ordering::Relaxed),
             at: Instant::now(),
-        });
+        }, cx);
         self.notice = None;
         self.notice_seen = None;
-        self.send_recommendation_feedback(feedback, cx);
         cx.notify();
+    }
+
+    fn replace_recommendation_undo(&mut self, undo: RecommendationUndo, cx: &mut Context<Self>) {
+        if let Some(previous) = self.rec_undo.replace(undo) {
+            self.flush_recommendation_feedback(previous, cx);
+        }
+    }
+
+    /// The undo window elapsed without Undo, so send any deferred YouTube feedback.
+    pub(crate) fn expire_recommendation_undo(&mut self, cx: &mut Context<Self>) {
+        if let Some(undo) = self.rec_undo.take() {
+            self.flush_recommendation_feedback(undo, cx);
+        }
+    }
+
+    fn flush_recommendation_feedback(&self, undo: RecommendationUndo, cx: &mut Context<Self>) {
+        let generation = self.data_generation.load(Ordering::Relaxed);
+        if let Some(token) = undo.feedback_for(generation) {
+            self.send_recommendation_feedback(Some(token.to_string()), cx);
+        }
     }
 
     /// Undo the latest removal or channel block from its toast.
@@ -127,5 +150,27 @@ impl GpuTube {
         cx.background_executor().spawn(async move {
             let _ = blocking::unblock(move || yt::recommendation_feedback(&cfg, &token)).await;
         }).detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recommendation_feedback_is_cancelled_by_account_generation_change() {
+        let undo = RecommendationUndo {
+            message: String::new(),
+            action: RecommendationUndoAction::Video(store::HiddenRecommendation {
+                id: "vid".into(),
+                title: "Video".into(),
+                channel: None,
+            }),
+            feedback_token: Some("token".into()),
+            data_generation: 7,
+            at: Instant::now(),
+        };
+        assert_eq!(undo.feedback_for(7), Some("token"));
+        assert_eq!(undo.feedback_for(8), None);
     }
 }
