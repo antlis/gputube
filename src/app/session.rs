@@ -933,19 +933,30 @@ impl GpuTube {
         if !(self.account_buttons() || self.info_wanted() || no_channel) || self.status_requested.as_ref() == Some(&id) {
             return;
         }
+        let generation = {
+            let entry = self.generations.entry("status").or_default();
+            *entry += 1;
+            *entry
+        };
         self.status_requested = Some(id.clone());
         self.status_failed = None;
         let vid = id.clone();
-        self.with_account(cx, move |a| a.status(&vid), move |this, res, _| match res {
-            Ok(st) if this.current.as_ref().is_some_and(|v| v.id == id) => {
-                this.fill_channel(&id, &st);
-                this.status = Some((id, st));
-                this.status_failed = None;
+        self.with_account(cx, move |a| a.status(&vid), move |this, res, _| {
+            let active = this.current.as_ref().is_some_and(|v| v.id == id)
+                && this.generations.get("status").copied() == Some(generation);
+            if !active {
+                return;
             }
-            Ok(_) => {}
-            Err(e) => {
-                this.status_failed = Some(id);
-                this.notice = Some(e);
+            match res {
+                Ok(st) => {
+                    this.fill_channel(&id, &st);
+                    this.status = Some((id, st));
+                    this.status_failed = None;
+                }
+                Err(e) => {
+                    this.status_failed = Some(id);
+                    this.notice = Some(e);
+                }
             }
         });
     }
