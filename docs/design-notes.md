@@ -80,7 +80,8 @@ The layers, every module, how the app is put together and where new code goes ar
 - **mpv dies with the app.** It's started with `PR_SET_PDEATHSIG`, so closing the window never
   leaves audio playing.
 - **SponsorBlock** runs inside mpv as the `sponsorblock_minimal` script, with the categories
-  you chose.
+  you chose. The app also fetches every SponsorBlock category through its HTTP client to colour
+  the progress bar and name segments in the hover preview; this does not change skip behavior.
 - **Playing marks it watched.** mpv's yt-dlp gets `mark-watched`, so what you play here lands in
   your YouTube history. Loading a video into mpv (the paused preload of the last watched one)
   counts as playing, so a video that is only shown in the player is never preloaded.

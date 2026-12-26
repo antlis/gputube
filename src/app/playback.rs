@@ -464,6 +464,7 @@ impl GpuTube {
         // A restart of the same video is a new playback, not the end already handled.
         self.ended = None;
         prefetch::clear_failure(&video.id);
+        self.segments_sent = None;
         self.load_attempt += 1;
         self.load_requested = Instant::now();
         crate::backend::media_preload::promote(&video.id);
@@ -604,6 +605,7 @@ impl GpuTube {
             host,
             pip: self.pip,
         };
+        self.segments_sent = None;
         let result = self.player.play(req);
         if yt::timing_on() {
             let accepted = result.is_ok();

@@ -17,6 +17,7 @@ pub(crate) mod native_sabr;
 pub(crate) mod player;
 pub(crate) mod prefetch;
 pub(crate) mod proxy;
+pub(crate) mod sponsorblock;
 pub(crate) mod store;
 pub(crate) mod storyboard;
 pub(crate) mod stream;

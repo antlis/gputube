@@ -39,6 +39,7 @@ mod navigation;
 mod palette;
 mod playback;
 mod playlist_edit;
+mod segments;
 mod session;
 mod settings;
 mod state;
@@ -558,6 +559,10 @@ pub(crate) struct GpuTube {
     /// its lookup isn't kept yet, asked again after a few seconds), and when it was looked up.
     pub(crate) storyboard: Option<(String, Option<Arc<Storyboard>>, Instant)>,
     raw_sheets: Option<images::RawSheets>,
+    /// The playing video's SponsorBlock segments for the seek bar and hover preview.
+    pub(crate) segments: Option<segments::SegmentState>,
+    /// Last SponsorBlock segments JSON sent to mpv; cleared when playback restarts.
+    pub(crate) segments_sent: Option<String>,
     /// Thumbnails whose download failed: shown as a plain box, not a pulsing skeleton.
     pub(crate) thumbs_failed: HashSet<String>,
     /// Logged-in account for subscribe / like / save; loaded on first use.
@@ -947,6 +952,8 @@ impl GpuTube {
             thumbs_ready: HashSet::new(),
             storyboard: None,
             raw_sheets: None,
+            segments: None,
+            segments_sent: None,
             thumbs_failed: HashSet::new(),
             account: None,
             connect: Connect::Idle,
@@ -1107,6 +1114,7 @@ impl GpuTube {
         // The seek bar's pictures, found once the lookup of the video is kept: not left to a redraw,
         // which a paused video may not get.
         self.storyboard(cx);
+        self.segments(cx);
         self.sync_raw_sheets();
         self.poll_subtitles(state.as_ref(), cx);
         let url = self.current.as_ref().map(|v| self.media_path(v));

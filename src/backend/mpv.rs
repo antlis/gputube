@@ -393,6 +393,11 @@ impl Mpv {
         let _ = self.command(json!(["set", "user-data/gputube/storyboard", json]));
     }
 
+    /// Hand the controls script the SponsorBlock segments (`sponsorblock::for_mpv`; empty: none).
+    pub fn set_segments(&self, json: &str) -> bool {
+        self.command(json!(["set", "user-data/gputube/segments", json])).is_ok()
+    }
+
     pub fn set_fullscreen(&self, on: bool) {
         let _ = self.command(json!(["set_property", "fullscreen", on]));
     }
@@ -518,6 +523,8 @@ fn window_options(_cfg: &Config, s: &Settings, own_window: bool, corner: bool) -
         out.push(format!("--script-opts-append=gputube-controls-cc={}", if s.subtitles_button { "yes" } else { "no" }));
         // The In this video button follows the Chapters and Transcript toggles.
         out.push(format!("--script-opts-append=gputube-controls-chapters={}", if s.chapters || s.transcript { "yes" } else { "no" }));
+        // Chapter marks and hover titles on the seek bar follow the Chapters toggle.
+        out.push(format!("--script-opts-append=gputube-controls-chapterbar={}", if s.chapters { "yes" } else { "no" }));
     }
     if corner {
         // Bottom-right corner; the title lets tiling WMs float it (e.g. i3 for_window rules).

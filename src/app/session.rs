@@ -198,8 +198,7 @@ impl GpuTube {
         cx.notify();
     }
 
-    pub(crate) fn pick_chapter(&mut self, start: f64, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_picker(window, cx);
+    pub(crate) fn pick_chapter(&mut self, start: f64, cx: &mut Context<Self>) {
         self.seek_to(start, cx);
     }
 
@@ -224,7 +223,7 @@ impl GpuTube {
                     let chapters = self.chapter_list();
                     if let Some(&i) = chapter_matches(&chapters, &self.picker_filter).first() {
                         let start = chapters[i].0;
-                        self.pick_chapter(start, window, cx);
+                        self.pick_chapter(start, cx);
                     }
                 }
                 ChapterTab::Transcript => {
