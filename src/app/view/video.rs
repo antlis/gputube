@@ -123,7 +123,12 @@ impl GpuTube {
             .when_some(info, |d, info| d.child(info))
             .child({
                 let group = channel_group(&video);
-                let name = group.as_ref().map(|g| g.title.clone()).or_else(|| video.channel.clone()).unwrap_or_default();
+                let name = group
+                    .as_ref()
+                    .map(|g| g.title.clone())
+                    .filter(|title| !title.trim().is_empty())
+                    .or_else(|| video.channel.clone())
+                    .unwrap_or_default();
                 let local_subs = if self.local_data() {
                     group.as_ref().and_then(|g| self.local_subscriber_count(g))
                 } else {
