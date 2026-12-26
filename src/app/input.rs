@@ -583,6 +583,12 @@ impl GpuTube {
         // History shows Continue watching rows above its scrolling list.
         let (offset, row_h) = match self.tab {
             Tab::History => (self.continue_rows(), row_h),
+            Tab::Subscriptions
+                if self.subs.open.as_ref().is_some_and(|g| g.id != FEED_ID)
+                    && self.subs.view == ChannelView::Playlists =>
+            {
+                (0, 44.)
+            }
             Tab::Subscriptions | Tab::Playlists if self.browser_ref(self.tab).open.is_none() && !(self.tab == Tab::Subscriptions && self.subs_live) => (0, 44.),
             _ => (0, row_h),
         };
@@ -617,6 +623,13 @@ impl GpuTube {
 
     pub(crate) fn vim_activate(&mut self, cx: &mut Context<Self>) {
         match self.left_item(self.vim_cursor) {
+            Some(Item::Group(g))
+                if self.tab == Tab::Subscriptions
+                    && self.subs.open.as_ref().is_some_and(|ch| ch.id != FEED_ID)
+                    && self.subs.view == ChannelView::Playlists =>
+            {
+                self.open_playlist(g, cx);
+            }
             Some(Item::Group(g)) => self.open_group(self.tab, g, cx),
             Some(Item::Video(v, queue)) => self.play(v, Some(queue), cx),
             None => {}

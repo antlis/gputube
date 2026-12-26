@@ -23,6 +23,37 @@ fn preview_live(rows: &mut Vec<Video>, batch: &[Video]) {
     }
 }
 
+fn is_channel_page(path: &str) -> bool {
+    match path.strip_prefix("channel/") {
+        Some(id) => id.starts_with("UC") && !id.contains('/'),
+        None if path.starts_with('@') => !path[1..].is_empty() && !path[1..].contains('/'),
+        None => ["c/", "user/"].iter().any(|prefix| path.strip_prefix(prefix).is_some_and(|name| !name.is_empty() && !name.contains('/'))),
+    }
+}
+
+/// The channel page without its tab suffix; a channel named "streams" under `/c/` stays intact.
+fn channel_base(url: &str) -> &str {
+    let url = url.trim_end_matches('/');
+    for suffix in ["/videos", "/shorts", "/streams", "/playlists", "/about"] {
+        if let Some(base) = url.strip_suffix(suffix)
+            && base.strip_prefix("https://www.youtube.com/").is_some_and(is_channel_page)
+        {
+            return base;
+        }
+    }
+    url
+}
+
+/// A channel page's tab link, replacing any tab suffix already on `url`.
+pub(crate) fn channel_url(url: &str, tab: &str) -> String {
+    format!("{}/{}", channel_base(url), tab.trim_start_matches('/'))
+}
+
+/// A channel page's base link without its tab suffix.
+pub(crate) fn channel_base_url(url: &str) -> String {
+    channel_base(url).to_string()
+}
+
 fn live_channels(subs: &[Group], feed: &[Video], previous: &[Video], group: Option<&ChannelGroup>, muted: &HashSet<String>) -> Vec<String> {
     let likely: HashSet<_> = feed.iter().chain(previous).filter(|v| v.live).filter_map(channel_of).collect();
     let members = group.map(|g| g.channels.iter().collect::<HashSet<_>>());
@@ -711,7 +742,13 @@ impl GpuTube {
 
     /// Ctrl+F: focus the filter, where the current list has one.
     pub(crate) fn focus_filter(&mut self, window: &mut Window) -> bool {
-        let has = matches!(self.tab, Tab::Subscriptions | Tab::Playlists | Tab::History | Tab::Downloads);
+        let has = match self.tab {
+            Tab::Subscriptions => {
+                self.subs.open.as_ref().is_none_or(|g| g.id == FEED_ID) || self.subs.view != ChannelView::About
+            }
+            Tab::Playlists | Tab::History | Tab::Downloads => true,
+            _ => false,
+        };
         if has {
             window.focus(&self.filter_focus);
         }
@@ -738,19 +775,41 @@ impl GpuTube {
         let b = self.browser(tab);
         b.open = Some(group);
         b.view = ChannelView::Videos;
+        b.channel_playlists = Load::Idle;
+        b.channel_about = Load::Idle;
         self.load_group_videos(tab, cx);
+    }
+
+    /// Open a playlist from anywhere (a channel's Playlists tab, quick jump) in Playlists.
+    pub(crate) fn open_playlist(&mut self, playlist: Group, cx: &mut Context<Self>) {
+        self.close_playlist_menu();
+        self.tab = Tab::Playlists;
+        self.open_group(Tab::Playlists, playlist, cx);
     }
 
     pub(crate) fn set_channel_view(&mut self, view: ChannelView, cx: &mut Context<Self>) {
         if self.subs.view != view {
+            let leaving_info = matches!(self.subs.view, ChannelView::Playlists | ChannelView::About);
             self.subs.view = view;
+            if leaving_info || matches!(view, ChannelView::Playlists | ChannelView::About) {
+                self.list_filter.clear();
+            }
+            self.vim_cursor = 0;
             self.load_group_videos(Tab::Subscriptions, cx);
         }
     }
 
-    /// (Re)load the open group's list: a channel's videos or Shorts, or a playlist.
+    /// (Re)load the open group's current tab: channel videos, Shorts, Live, Playlists, About,
+    /// or a playlist's videos.
     pub(crate) fn load_group_videos(&mut self, tab: Tab, cx: &mut Context<Self>) {
         let Some(group) = self.browser_ref(tab).open.clone() else { return };
+        if tab == Tab::Subscriptions && group.id != FEED_ID {
+            match self.subs.view {
+                ChannelView::Playlists => return self.load_channel_playlists(cx),
+                ChannelView::About => return self.load_channel_about(cx),
+                _ => {}
+            }
+        }
         // A local playlist is in memory: no lookup or cache file.
         if tab == Tab::Playlists && self.local_data() {
             if let Some(p) = self.local_playlists.get(&group.id) {
@@ -760,11 +819,16 @@ impl GpuTube {
             }
         }
         let (page, suffix) = match self.browser_ref(tab).view {
-            ChannelView::Shorts => ("/shorts", "-shorts"),
-            ChannelView::Live => ("/streams", "-live"),
-            ChannelView::Videos => ("/videos", ""),
+            ChannelView::Shorts => ("shorts", "-shorts"),
+            ChannelView::Live => ("streams", "-live"),
+            ChannelView::Videos => ("videos", ""),
+            ChannelView::Playlists | ChannelView::About => return,
         };
-        let url = group.url.replace("/videos", page);
+        let url = if tab == Tab::Subscriptions && group.id != FEED_ID {
+            channel_url(&group.url, page)
+        } else {
+            group.url.clone()
+        };
         // Revisiting a channel or playlist shows its last list instantly, then refreshes.
         let cache = Some(format!("group-{}{suffix}", group.id));
         self.browser(tab).videos = Load::Idle;
@@ -775,6 +839,25 @@ impl GpuTube {
                 yt::playlist_videos(cfg, &url, on)
             });
         }
+    }
+
+    fn load_channel_playlists(&mut self, cx: &mut Context<Self>) {
+        let Some(group) = self.subs.open.clone() else { return };
+        let url = channel_base_url(&group.url);
+        self.subs.channel_playlists = Load::Idle;
+        self.fetch_tab(cx, "subs.channel_playlists", |s| &mut s.subs.channel_playlists, None, move |cfg, on| {
+            yt::channel_playlists(cfg, &url, on)
+        });
+    }
+
+    fn load_channel_about(&mut self, cx: &mut Context<Self>) {
+        let Some(group) = self.subs.open.clone() else { return };
+        let url = channel_base_url(&group.url);
+        self.subs.channel_about = Load::Idle;
+        self.fetch_tab(cx, "subs.channel_about", |s| &mut s.subs.channel_about, None, move |cfg, on| {
+            on(yt::channel_about(cfg, &url)?);
+            Ok(())
+        });
     }
 
     /// Open the header tab chooser, remembering the Tab ring it should return to.
@@ -842,7 +925,7 @@ impl GpuTube {
             tab => {
                 let b = self.browser_ref(tab);
                 if b.open.is_some() {
-                    matches!(b.videos, Load::Loading(_))
+                    b.open_view_loading()
                 } else if !self.cfg.has_auth() && !self.local_data() {
                     matches!(self.anon, Load::Loading(_))
                 } else if (tab == Tab::Subscriptions || tab == Tab::Playlists) && self.local_data() {
@@ -1036,6 +1119,9 @@ impl GpuTube {
             _ => {
                 let browser = self.browser_ref(tab);
                 if browser.open.is_some() {
+                    if tab == Tab::Subscriptions && !browser.view.is_video() {
+                        return None;
+                    }
                     let feed = browser.open.as_ref().is_some_and(|g| g.id == FEED_ID);
                     Box::new(browser.videos.items().iter()
                         .filter(move |v| !feed || (self.in_active_group(v) && !self.is_muted(v)))
@@ -1055,7 +1141,24 @@ impl GpuTube {
             && (words.is_empty() || !says_any(&v.title, &words)))))
     }
 
+    /// The open channel's Playlists tab, narrowed by the list filter.
+    pub(crate) fn channel_playlist_items(&self) -> Vec<Group> {
+        if self.tab != Tab::Subscriptions || self.subs.view != ChannelView::Playlists
+            || !self.subs.open.as_ref().is_some_and(|g| g.id != FEED_ID)
+        {
+            return Vec::new();
+        }
+        self.subs.channel_playlists.items().iter().filter(|g| self.filter_match(&g.title)).cloned().collect()
+    }
+
     pub(crate) fn left_count(&self) -> usize {
+        if self.tab == Tab::Subscriptions && self.subs.open.as_ref().is_some_and(|g| g.id != FEED_ID) {
+            match self.subs.view {
+                ChannelView::Playlists => return self.channel_playlist_items().len(),
+                ChannelView::About => return 0,
+                _ => {}
+            }
+        }
         match self.left_videos() {
             Some(rows) => rows.count(),
             None => self.group_items(self.tab, &self.unseen_counts()).len(),
@@ -1063,6 +1166,13 @@ impl GpuTube {
     }
 
     pub(crate) fn left_item(&self, mut index: usize) -> Option<Item> {
+        if self.tab == Tab::Subscriptions && self.subs.open.as_ref().is_some_and(|g| g.id != FEED_ID) {
+            match self.subs.view {
+                ChannelView::Playlists => return self.channel_playlist_items().into_iter().nth(index).map(Item::Group),
+                ChannelView::About => return None,
+                _ => {}
+            }
+        }
         let queue: Arc<[Video]> = if self.tab == Tab::History {
             let count = self.continue_rows();
             if index < count {
@@ -1188,5 +1298,29 @@ mod tests {
         preview_live(&mut rows, &batch);
         preview_live(&mut rows, &batch);
         assert_eq!(rows, [live("old"), current, live("new")]);
+    }
+
+    #[test]
+    fn channel_tab_urls_replace_the_current_suffix() {
+        assert_eq!(
+            channel_url("https://www.youtube.com/@Fireship/videos", "playlists"),
+            "https://www.youtube.com/@Fireship/playlists"
+        );
+        assert_eq!(
+            channel_url("https://www.youtube.com/channel/UCabc/shorts", "about"),
+            "https://www.youtube.com/channel/UCabc/about"
+        );
+        assert_eq!(
+            channel_base_url("https://www.youtube.com/@Fireship/playlists"),
+            "https://www.youtube.com/@Fireship"
+        );
+        assert_eq!(
+            channel_base_url("https://www.youtube.com/c/streams"),
+            "https://www.youtube.com/c/streams"
+        );
+        assert_eq!(
+            channel_url("https://www.youtube.com/c/streams/videos", "about"),
+            "https://www.youtube.com/c/streams/about"
+        );
     }
 }

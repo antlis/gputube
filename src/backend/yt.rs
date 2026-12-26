@@ -324,6 +324,29 @@ pub struct Group {
     pub privacy: Option<String>,
 }
 
+/// A channel's About tab: its description, links and the numbers YouTube shows there.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ChannelAbout {
+    pub description: String,
+    pub links: Vec<ChannelLink>,
+    pub subscribers: Option<u64>,
+    pub videos: Option<u64>,
+    pub views: Option<u64>,
+    /// Display date without the leading "Joined", e.g. "Apr 7, 2017".
+    pub joined: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ChannelLink {
+    pub title: String,
+    /// External URL opened when clicked.
+    pub url: String,
+    /// The short link text YouTube displays.
+    pub label: String,
+}
+
 /// One page of YouTube search results, split by destination type.
 #[derive(Clone, Debug, Default)]
 pub struct SearchBundle {
@@ -733,6 +756,25 @@ fn browse_id(url: &str) -> Option<String> {
     let list = url.strip_prefix("https://www.youtube.com/playlist?list=")?;
     let list = list.split('&').next()?;
     (!list.is_empty() && list.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then(|| format!("VL{list}"))
+}
+
+/// The channel page's base URL without its tab suffix (`/videos`, `/shorts`, `/streams`,
+/// `/playlists` or `/about`), still a link for YouTube to resolve.
+fn channel_page(url: &str) -> Option<String> {
+    fn valid(path: &str) -> bool {
+        match path.strip_prefix("channel/") {
+            Some(id) => id.starts_with("UC") && !id.contains('/'),
+            None if path.starts_with('@') => !path[1..].is_empty() && !path[1..].contains('/'),
+            None => ["c/", "user/"].iter().any(|prefix| path.strip_prefix(prefix).is_some_and(|name| !name.is_empty() && !name.contains('/'))),
+        }
+    }
+    let url = url.split(['?', '#']).next()?.trim_end_matches('/');
+    let path = url.strip_prefix("https://www.youtube.com/")?;
+    let path = ["/videos", "/shorts", "/streams", "/playlists", "/about"]
+        .iter()
+        .find_map(|suffix| path.strip_suffix(suffix).filter(|base| valid(base)))
+        .unwrap_or(path);
+    valid(path).then(|| format!("https://www.youtube.com/{path}"))
 }
 
 /// A channel tab's link (`…/channel/UC…/videos`, `…/@handle/shorts`, `…/c/name/streams`): the
@@ -1546,6 +1588,44 @@ pub fn group_videos_all(cfg: &Config, url: &str, on: &mut dyn FnMut(Video)) -> R
     list(cfg, url, ALL_VIDEOS, on)
 }
 
+/// A channel's playlists, from its Playlists tab.
+pub fn channel_playlists(cfg: &Config, url: &str, on: &mut dyn FnMut(Group)) -> Result<(), String> {
+    let Some(base) = channel_page(url) else { return Err(format!("not a channel: {url}")) };
+    let start = std::time::Instant::now();
+    match any_account(cfg, |a| a.channel_playlists(&base, 5000, on)) {
+        Ok(n) => return Ok(timing(&format!("innertube channel playlists ({n})"), start)),
+        Err(e) if e == crate::backend::account::SIGNED_OUT => return Err(e),
+        Err(e) => timing(&format!("innertube channel playlists failed ({e})"), start),
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut count = 0;
+    let res = stream(cfg, &[format!("{base}/playlists")], 5000, |e| {
+        let Some(id) = e.id.clone().filter(|id| !id.is_empty()) else { return };
+        if !seen.insert(id.clone()) {
+            return;
+        }
+        let thumb = thumb(&e);
+        let title = e.title.unwrap_or_else(|| id.clone());
+        let url = format!("https://www.youtube.com/playlist?list={id}");
+        count += 1;
+        on(Group { id, title, url, thumb, subscribers: None, privacy: None });
+    });
+    match res {
+        Ok(()) => Ok(timing(&format!("yt-dlp channel playlists ({count})"), start)),
+        Err(_) if count > 0 => Ok(timing(&format!("yt-dlp channel playlists ({count})"), start)),
+        Err(e) => Err(e),
+    }
+}
+
+/// A channel's About tab: description, links, counts and join date when YouTube provides them.
+pub fn channel_about(cfg: &Config, url: &str) -> Result<ChannelAbout, String> {
+    let Some(base) = channel_page(url) else { return Err(format!("not a channel: {url}")) };
+    let start = std::time::Instant::now();
+    let info = any_account(cfg, |a| a.channel_about(&base))?;
+    timing("innertube channel about", start);
+    Ok(info)
+}
+
 /// Put a video in the account's YouTube history, as watching it does (yt-dlp's `--mark-watched`
 /// sends the same playback ping the site does). Needs the login; no download happens.
 pub fn mark_watched(cfg: &Config, id: &str) -> Result<(), String> {
@@ -2249,5 +2329,26 @@ mod tests {
         assert!(c.replies.is_empty());
         assert!(c.reply_token.is_none());
         assert!(!c.creator_heart);
+    }
+
+    #[test]
+    fn channel_page_links_normalize_tab_suffixes() {
+        assert_eq!(
+            channel_page("https://www.youtube.com/@Fireship/playlists").as_deref(),
+            Some("https://www.youtube.com/@Fireship")
+        );
+        assert_eq!(
+            channel_page("https://www.youtube.com/c/streams").as_deref(),
+            Some("https://www.youtube.com/c/streams")
+        );
+        assert_eq!(
+            channel_page("https://www.youtube.com/c/streams/playlists").as_deref(),
+            Some("https://www.youtube.com/c/streams")
+        );
+        assert_eq!(
+            channel_page("https://www.youtube.com/channel/UCsBjURrPoezykLs9EqgamOA").as_deref(),
+            Some("https://www.youtube.com/channel/UCsBjURrPoezykLs9EqgamOA")
+        );
+        assert!(channel_page("https://www.youtube.com/playlist?list=PLabc").is_none());
     }
 }

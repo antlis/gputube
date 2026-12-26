@@ -233,9 +233,14 @@ pub(crate) fn set_uniform_scroll_offset(handle: &UniformListScrollHandle, offset
 pub(crate) fn tab_button(label: impl Into<SharedString>, active: bool) -> Stateful<gpui::Div> {
     let label: SharedString = label.into();
     // Id from the label's first word, so "Up next (3)" keeps one id as its count changes.
-    let id = SharedString::from(label.split(' ').next().unwrap_or_default().to_string());
+    let id = ElementId::Name(SharedString::from(label.split(' ').next().unwrap_or_default().to_string()));
+    tab_button_id(id, label, active)
+}
+
+/// A tab with an explicit id, when another set of tabs is on screen at the same time.
+pub(crate) fn tab_button_id(id: impl Into<ElementId>, label: impl Into<SharedString>, active: bool) -> Stateful<gpui::Div> {
     div()
-        .id(ElementId::Name(id))
+        .id(id)
         .px_3()
         .py_2()
         .text_size(px(TEXT_BODY))
@@ -245,5 +250,5 @@ pub(crate) fn tab_button(label: impl Into<SharedString>, active: bool) -> Statef
         .border_color(if active { themed(ACCENT).into() } else { Hsla::transparent_black() })
         .text_color(if active { themed(TEXT) } else { themed(MUTED) })
         .hover(|d| d.text_color(themed(TEXT)))
-        .child(label)
+        .child(label.into())
 }

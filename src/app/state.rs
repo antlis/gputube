@@ -250,6 +250,17 @@ pub(crate) enum ChannelView {
     Shorts,
     /// A channel's live streams (its /streams page).
     Live,
+    /// A channel's playlists.
+    Playlists,
+    /// A channel's description, links and counts.
+    About,
+}
+
+impl ChannelView {
+    /// Whether this channel tab lists videos (rather than playlists or about info).
+    pub(crate) fn is_video(self) -> bool {
+        matches!(self, ChannelView::Videos | ChannelView::Shorts | ChannelView::Live)
+    }
 }
 
 #[derive(Clone)]
@@ -257,13 +268,42 @@ pub(crate) struct Browser {
     pub(crate) groups: Load<Group>,
     pub(crate) open: Option<Group>,
     pub(crate) videos: Load<Video>,
-    /// Videos or Shorts tab of an open channel.
+    /// Videos, Shorts, Live, Playlists or About tab of an open channel.
     pub(crate) view: ChannelView,
+    /// Playlists of the open channel's Playlists tab.
+    pub(crate) channel_playlists: Load<Group>,
+    /// About details of the open channel.
+    pub(crate) channel_about: Load<yt::ChannelAbout>,
 }
 
 impl Browser {
     pub(crate) fn new() -> Self {
-        Self { groups: Load::Idle, open: None, videos: Load::Idle, view: ChannelView::Videos }
+        Self {
+            groups: Load::Idle,
+            open: None,
+            videos: Load::Idle,
+            view: ChannelView::Videos,
+            channel_playlists: Load::Idle,
+            channel_about: Load::Idle,
+        }
+    }
+
+    /// Whether the open group's current tab still needs its first load (or a retry).
+    pub(crate) fn open_view_needs_load(&self) -> bool {
+        match self.view {
+            ChannelView::Playlists => matches!(self.channel_playlists, Load::Idle | Load::Failed(_)),
+            ChannelView::About => matches!(self.channel_about, Load::Idle | Load::Failed(_)),
+            _ => matches!(self.videos, Load::Idle | Load::Failed(_)),
+        }
+    }
+
+    /// Whether the open group's current tab is loading.
+    pub(crate) fn open_view_loading(&self) -> bool {
+        match self.view {
+            ChannelView::Playlists => matches!(self.channel_playlists, Load::Loading(_)),
+            ChannelView::About => matches!(self.channel_about, Load::Loading(_)),
+            _ => matches!(self.videos, Load::Loading(_)),
+        }
     }
 }
 

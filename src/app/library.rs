@@ -159,15 +159,16 @@ impl GpuTube {
             }
         }
         let view = self.browser_ref(tab).view;
+        let Some(page) = (match view {
+            ChannelView::Shorts => Some("shorts"),
+            ChannelView::Live => Some("streams"),
+            ChannelView::Videos => Some("videos"),
+            ChannelView::Playlists | ChannelView::About => None,
+        }) else {
+            return;
+        };
         let url = match tab {
-            Tab::Subscriptions => group.url.replace(
-                "/videos",
-                match view {
-                    ChannelView::Shorts => "/shorts",
-                    ChannelView::Live => "/streams",
-                    ChannelView::Videos => "/videos",
-                },
-            ),
+            Tab::Subscriptions => super::browse::channel_url(&group.url, page),
             _ => group.url.clone(),
         };
         self.fetch_download_batch(label, url, tab == Tab::Subscriptions, kind, cx);

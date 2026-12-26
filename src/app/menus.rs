@@ -183,6 +183,7 @@ impl GpuTube {
         self.video_menu = None;
         self.kb_focus = None;
         self.playlist_menu = Some((group, pos, Instant::now()));
+        self.playlist_menu_editable = self.tab == Tab::Playlists;
         self.menu_hovered = false;
     }
 
