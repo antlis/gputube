@@ -1581,6 +1581,7 @@ impl GpuTube {
                     })
             });
             let is_channel = tab == Tab::Subscriptions && open.id != FEED_ID;
+            let view = self.browser_ref(tab).view;
             let groups_button = is_channel.then(|| {
                 let in_groups: Vec<&str> = self.groups.iter().filter(|g| g.channels.contains(&open.id)).map(|g| g.name.as_str()).collect();
                 let tooltip =
@@ -1648,7 +1649,8 @@ impl GpuTube {
                     )
             });
             let can_download_all = self.settings.download_button
-                && (tab == Tab::Playlists || (tab == Tab::Subscriptions && open.id != FEED_ID));
+                && (tab == Tab::Playlists || (tab == Tab::Subscriptions && open.id != FEED_ID))
+                && (!is_channel || view.is_video());
             let download_button = can_download_all.then(|| {
                 self.icon_chip("download-all", "download", false, "Download all videos in this list").on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
                     cx.stop_propagation();
@@ -1684,30 +1686,44 @@ impl GpuTube {
             });
             let group_editor = (is_channel && self.editing_groups).then(|| self.render_group_editor(&open.id, window, cx));
 
-            let view = self.browser_ref(tab).view;
-            // Channels (not the New uploads feed or playlists) get Videos | Shorts | Live tabs.
+            // Channels (not the New uploads feed or playlists) get Videos | Shorts | Live |
+            // Playlists | About tabs.
             let channel_tabs = tab == Tab::Subscriptions && open.id != FEED_ID;
             let shorts_tab = self.settings.shorts;
-            let videos = &self.browser_ref(tab).videos;
-            let empty = match view {
-                ChannelView::Shorts => "No Shorts.",
-                ChannelView::Live => "No live streams.",
-                ChannelView::Videos => "No videos.",
-            };
-            let videos_failed = match videos {
-                Load::Failed(e) => Some(e.clone()),
-                _ => None,
-            };
-            let shown = self.browser_videos(tab);
-            let body = if let Some(e) = videos_failed {
-                self.failed_state(&e, cx)
+            let body = if channel_tabs && view == ChannelView::Playlists {
+                self.render_channel_playlists(cx)
+            } else if channel_tabs && view == ChannelView::About {
+                self.render_channel_about(cx)
             } else {
-                match self.placeholder(videos, empty, Rows::Videos) {
-                    Some(p) => p,
-                    None if shown.is_empty() && !self.list_filter.trim().is_empty() => self.clear_filter_status("No matches.", cx),
-                    None => self.video_list("group", &shown, Some(0), None, cx),
+                let videos = &self.browser_ref(tab).videos;
+                let empty = match view {
+                    ChannelView::Shorts => "No Shorts.",
+                    ChannelView::Live => "No live streams.",
+                    ChannelView::Videos => "No videos.",
+                    ChannelView::Playlists | ChannelView::About => "Nothing here.",
+                };
+                let videos_failed = match videos {
+                    Load::Failed(e) => Some(e.clone()),
+                    _ => None,
+                };
+                let shown = self.browser_videos(tab);
+                if let Some(e) = videos_failed {
+                    self.failed_state(&e, cx)
+                } else {
+                    match self.placeholder(videos, empty, Rows::Videos) {
+                        Some(p) => p,
+                        None if shown.is_empty() && !self.list_filter.trim().is_empty() => self.clear_filter_status("No matches.", cx),
+                        None => self.video_list("group", &shown, Some(0), None, cx),
+                    }
                 }
             };
+            let filter_bar = (tab != Tab::Subscriptions || view != ChannelView::About).then(|| {
+                if channel_tabs && view == ChannelView::Playlists {
+                    self.filter_bar("Filter playlists", window, cx)
+                } else {
+                    self.filter_bar("Filter videos", window, cx)
+                }
+            });
             return div()
                 .flex()
                 .flex_col()
@@ -1737,7 +1753,7 @@ impl GpuTube {
                         .children(play_button)
                         .children(cast_button)
                         .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
-                            this.browser(tab).open = None;
+                            this.close_open(tab);
                             cx.notify();
                         }),
                 )
@@ -1750,22 +1766,30 @@ impl GpuTube {
                             .border_b_1()
                             .border_color(themed(BORDER))
                             .child(
-                                tab_button("Videos", view == ChannelView::Videos)
+                                tab_button_id("channel-tab-videos", "Videos", view == ChannelView::Videos)
                                     .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.set_channel_view(ChannelView::Videos, cx)),
                             )
                             .when(shorts_tab, |d| {
                                 d.child(
-                                    tab_button("Shorts", view == ChannelView::Shorts)
+                                    tab_button_id("channel-tab-shorts", "Shorts", view == ChannelView::Shorts)
                                         .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.set_channel_view(ChannelView::Shorts, cx)),
                                 )
                             })
                             .child(
-                                tab_button("Live", view == ChannelView::Live)
+                                tab_button_id("channel-tab-live", "Live", view == ChannelView::Live)
                                     .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.set_channel_view(ChannelView::Live, cx)),
+                            )
+                            .child(
+                                tab_button_id("channel-tab-playlists", "Playlists", view == ChannelView::Playlists)
+                                    .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.set_channel_view(ChannelView::Playlists, cx)),
+                            )
+                            .child(
+                                tab_button_id("channel-tab-about", "About", view == ChannelView::About)
+                                    .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.set_channel_view(ChannelView::About, cx)),
                             ),
                     )
                 })
-                .child(self.filter_bar("Filter videos", window, cx))
+                .children(filter_bar)
                 .child(body)
                 .into_any_element();
         }
@@ -1837,6 +1861,196 @@ impl GpuTube {
             return div().flex().flex_col().flex_1().min_h_0().child(tabs).child(bar).child(body).into_any_element();
         }
         div().flex().flex_col().flex_1().min_h_0().child(bar).child(self.channel_or_playlist_list(tab, list_id, cx)).into_any_element()
+    }
+
+    fn render_channel_playlists(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let failed = match &self.subs.channel_playlists {
+            Load::Failed(e) => Some(e.clone()),
+            _ => None,
+        };
+        if let Some(e) = failed {
+            return self.failed_state(&e, cx);
+        }
+        if let Some(p) = self.placeholder(&self.subs.channel_playlists, "No playlists.", Rows::Groups) {
+            return p;
+        }
+        let rows = self.channel_playlist_items();
+        if rows.is_empty() {
+            return self.clear_filter_status("No matches.", cx);
+        }
+        let rows: Arc<[Group]> = rows.into();
+        uniform_list(
+            "channel-playlists",
+            rows.len(),
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .map(|i| {
+                        let group = rows[i].clone();
+                        let menu_group = group.clone();
+                        let click_group = group.clone();
+                        let selected = this.vim_selected(i);
+                        let avatar = this.thumb_el(&group.id, group.thumb.clone(), 28., 28., px(14.), cx);
+                        div()
+                            .id(("channel-playlist", i))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                    this.open_playlist_menu(menu_group.clone(), ev.position);
+                                    cx.notify();
+                                }),
+                            )
+                            .when(selected, |d| d.bg(themed(SELECTED)))
+                            .w_full()
+                            .h(px(44.))
+                            .px_3()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .text_sm()
+                            .text_color(themed(TEXT))
+                            .cursor_pointer()
+                            .hover(|d| d.bg(themed(HOVER)))
+                            .child(avatar)
+                            .child(
+                                div()
+                                    .id(("channel-playlist-title", i))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(group.title.clone())
+                                    .tooltip(tip_left(group.title.clone())),
+                            )
+                            .on_click_hinted(&this.hint_reg(), cx, move |this, _, _, cx| this.open_playlist(click_group.clone(), cx))
+                    })
+                    .collect()
+            }),
+        )
+        .flex_1()
+        .scrollbar(self.settings.scrollbars)
+        .tracked(self.vim_scroll.clone())
+        .into_any_element()
+    }
+
+    fn render_channel_about(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let failed = match &self.subs.channel_about {
+            Load::Failed(e) => Some(e.clone()),
+            _ => None,
+        };
+        if let Some(e) = failed {
+            return self.failed_state(&e, cx);
+        }
+        if let Some(p) = self.placeholder(&self.subs.channel_about, "No channel information.", Rows::Comments) {
+            return p;
+        }
+        let Some(info) = self.subs.channel_about.items().first().cloned() else {
+            return self.status("No channel information.");
+        };
+        let mut stats = Vec::new();
+        if let Some(n) = info.subscribers {
+            stats.push(format!("{} subscribers", fmt_count(n)));
+        }
+        if let Some(n) = info.videos {
+            stats.push(format!("{} videos", fmt_count(n)));
+        }
+        if let Some(n) = info.views {
+            stats.push(format!("{} views", fmt_count(n)));
+        }
+        if let Some(joined) = info.joined.as_deref().map(str::trim).filter(|j| !j.is_empty()) {
+            stats.push(format!("Joined {joined}"));
+        }
+        let description = info.description.trim().to_string();
+        let has_description = !description.is_empty();
+        let links = info.links;
+        if stats.is_empty() && !has_description && links.is_empty() {
+            return self.status("No channel information.");
+        }
+        let section = |title: &'static str| {
+            div().text_xs().font_weight(gpui::FontWeight::SEMIBOLD).text_color(themed(MUTED)).child(title)
+        };
+        let mut content = div()
+            .id("channel-about")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_3()
+            .py_2()
+            .gap_3();
+        if !stats.is_empty() {
+            content = content.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_x_4()
+                    .gap_y_1()
+                    .text_xs()
+                    .text_color(themed(MUTED))
+                    .children(stats),
+            );
+        }
+        if has_description {
+            content = content.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(section("DESCRIPTION"))
+                    .children(
+                        description
+                            .split("\n\n")
+                            .map(str::trim)
+                            .filter(|p| !p.is_empty())
+                            .enumerate()
+                            .map(|(i, paragraph)| {
+                                div()
+                                    .text_sm()
+                                    .text_color(themed(TEXT))
+                                    .child(self.linked_text(format!("channel-about-description-{i}"), paragraph.to_string(), cx))
+                            }),
+                    ),
+            );
+        }
+        if !links.is_empty() {
+            let link_rows = links.into_iter().enumerate().map(|(i, link)| {
+                let title = link.title;
+                let secondary = if link.label.is_empty() { link.url.clone() } else { link.label };
+                let secondary = (secondary != title).then_some(secondary);
+                let url = link.url;
+                let click_url = url.clone();
+                div()
+                    .id(("channel-about-link", i))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(themed(HOVER)))
+                    .child(svg().path(icons::path("link")).size(px(12.)).flex_none().text_color(themed(MUTED)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_sm().text_color(themed(TEXT)).truncate().child(title))
+                            .when_some(secondary, |d, text| d.child(div().text_xs().text_color(themed(MUTED)).truncate().child(text))),
+                    )
+                    .tooltip(tip_left(url))
+                    .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.open_url(&click_url, cx))
+            });
+            content = content.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(section("LINKS"))
+                    .children(link_rows),
+            );
+        }
+        content.scrollbar(self.settings.scrollbars).into_any_element()
     }
 
     fn channel_or_playlist_list(&self, tab: Tab, list_id: &'static str, cx: &mut Context<Self>) -> AnyElement {

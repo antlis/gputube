@@ -4,6 +4,10 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## Unreleased
+
+- **Channel Playlists and About tabs**: opening a channel now shows **Playlists** and **About** beside **Videos | Shorts | Live**. **Playlists** lists the channel's public playlists and opens them in the Playlists tab with the usual playlist actions (click to open, Play/Cast/Download from the right-click menu). **About** shows the channel description, links, subscriber/video/view counts and join date when YouTube provides them, with loading, empty and error/Retry states and a list filter on Playlists.
+
 ## 0.64.0 - 2026-12-26
 
 - **Failed downloads are kept across restarts**: failed download jobs are saved in `failed_downloads.json` and restored in the Downloads queue on the next launch with their error and playlist/channel batch, so **Retry N failed** still works after restarting; queued/active jobs remain session-only.

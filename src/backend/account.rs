@@ -5,7 +5,7 @@
 use crate::backend::auth::Auth;
 use crate::backend::oauth;
 use crate::backend::store::Config;
-use crate::backend::yt::{Comment, CommentActions, CommentPage, CommentRepliesPage, CommentSort, Group, SearchBundle, Video};
+use crate::backend::yt::{ChannelAbout, ChannelLink, Comment, CommentActions, CommentPage, CommentRepliesPage, CommentSort, Group, SearchBundle, Video};
 use serde_json::{Value, json};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,6 +14,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const ORIGIN: &str = "https://www.youtube.com";
 const CLIENT_VERSION: &str = "2.20260708.00.00";
+/// The browser's Playlists channel-tab params.
+const CHANNEL_PLAYLISTS_PARAMS: &str = "EglwbGF5bGlzdHPyBgoKCEIGCgIQaCIA";
+/// The browser's About panel params (the page's header links to `…/about`).
+const CHANNEL_ABOUT_PARAMS: &str = "EgVhYm91dA==";
 
 #[derive(Clone)]
 pub struct Account {
@@ -649,16 +653,22 @@ impl Account {
         Ok(())
     }
 
+    /// A channel id (UC…) for a channel page's link of any kind (@handle, /c/, /user/).
+    fn channel_id(&self, channel: &str) -> Result<String, String> {
+        if channel.starts_with("UC") {
+            return Ok(channel.to_string());
+        }
+        if let Some(id) = channel.strip_prefix("https://www.youtube.com/channel/").filter(|id| id.starts_with("UC") && !id.contains('/')) {
+            return Ok(id.to_string());
+        }
+        let resp = self.post("navigation/resolve_url", json!({ "url": channel }))?;
+        resp["endpoint"]["browseEndpoint"]["browseId"].as_str().filter(|id| id.starts_with("UC")).ok_or_else(|| "not a channel".into()).map(String::from)
+    }
+
     /// One tab of a channel, page by page, until `limit`. `channel`: a channel id (UC…), or a
     /// channel page's link of any kind (@handle, /c/, /user/), which YouTube resolves first.
     pub fn channel_videos(&self, channel: &str, tab: ChannelTab, limit: usize, on: &mut dyn FnMut(Video)) -> Result<usize, String> {
-        let id = match channel.starts_with("UC") {
-            true => channel.to_string(),
-            false => {
-                let resp = self.post("navigation/resolve_url", json!({ "url": channel }))?;
-                resp["endpoint"]["browseEndpoint"]["browseId"].as_str().filter(|id| id.starts_with("UC")).ok_or("not a channel")?.to_string()
-            }
-        };
+        let id = self.channel_id(channel)?;
         let first = self.post("browse", json!({ "browseId": id, "params": tab.params() }))?;
         // Parameters YouTube no longer knows get the channel's Home tab instead: a mix of
         // shelves, not this list. Only the tab asked for is taken.
@@ -680,6 +690,45 @@ impl Account {
             on(v)
         };
         self.paged(false, "browse", first, limit, collect_videos, |v| &v.id, &mut named)
+    }
+
+    /// The playlists listed on a channel's Playlists tab, page by page. A channel without a
+    /// Playlists tab is simply empty rather than an error.
+    pub fn channel_playlists(&self, channel: &str, limit: usize, on: &mut dyn FnMut(Group)) -> Result<usize, String> {
+        let id = self.channel_id(channel)?;
+        let first = self.post("browse", json!({ "browseId": id, "params": CHANNEL_PLAYLISTS_PARAMS }))?;
+        let (mut has_tab, mut selected) = (false, None);
+        walk(&first, &mut |key, v| {
+            if key == "tabRenderer" {
+                let title = v["title"].as_str().map(String::from).or_else(|| node_text(&v["title"]));
+                if title.as_deref() == Some("Playlists") {
+                    has_tab = true;
+                    if v["selected"].as_bool() == Some(true) {
+                        selected = title;
+                    }
+                }
+            }
+        });
+        if !has_tab {
+            return Ok(0);
+        }
+        if selected.as_deref() != Some("Playlists") {
+            return Err(format!("YouTube answered with the {} tab", selected.as_deref().unwrap_or("wrong")));
+        }
+        self.paged(false, "browse", first, limit, collect_channel_playlists, |g| &g.id, on)
+    }
+
+    /// The channel's About tab details. YouTube sends a continuation token under the header's
+    /// description panel; the follow-up page carries `aboutChannelViewModel`.
+    pub fn channel_about(&self, channel: &str) -> Result<crate::backend::yt::ChannelAbout, String> {
+        let id = self.channel_id(channel)?;
+        let first = self.post("browse", json!({ "browseId": id, "params": CHANNEL_ABOUT_PARAMS }))?;
+        if let Some(info) = find_about(&first) {
+            return Ok(info);
+        }
+        let token = about_continuation(&first).ok_or("YouTube returned no channel details")?;
+        let more = self.post("browse", json!({ "continuation": token }))?;
+        find_about(&more).ok_or_else(|| "YouTube returned no channel details".into())
     }
 
     /// The channels the account is subscribed to (YouTube's own list of them), page by page.
@@ -1942,6 +1991,130 @@ fn search_playlist_lockup(v: &Value) -> Option<Group> {
     Some(Group { id: id.to_string(), title, url: format!("https://www.youtube.com/playlist?list={id}"), thumb, subscribers: None, privacy: None })
 }
 
+/// Playlists on a channel's Playlists tab: newer lockup cards plus older renderers.
+fn collect_channel_playlists(page: &Value) -> Vec<Group> {
+    let mut out = Vec::new();
+    walk(page, &mut |key, v| match key {
+        "lockupViewModel" => {
+            if let Some(group) = channel_playlist_lockup(v) {
+                out.push(group);
+            }
+        }
+        "playlistRenderer" | "gridPlaylistRenderer" => {
+            if let Some(group) = search_playlist_renderer(v) {
+                out.push(group);
+            }
+        }
+        _ => {}
+    });
+    out
+}
+
+fn channel_playlist_lockup(v: &Value) -> Option<Group> {
+    if !matches!(
+        v["contentType"].as_str(),
+        Some("LOCKUP_CONTENT_TYPE_PLAYLIST" | "LOCKUP_CONTENT_TYPE_SHOW" | "LOCKUP_CONTENT_TYPE_COURSE")
+    ) {
+        return None;
+    }
+    let id = v["contentId"].as_str().filter(|id| !id.is_empty())?;
+    let title = node_text(&v["metadata"]["lockupMetadataViewModel"]["title"]).unwrap_or_else(|| id.to_string());
+    let thumb = v["contentImage"]["collectionThumbnailViewModel"]["primaryThumbnail"]["thumbnailViewModel"]["image"]["sources"]
+        .as_array()
+        .and_then(|s| s.first())
+        .and_then(|s| s["url"].as_str())
+        .map(|u| if u.starts_with("//") { format!("https:{u}") } else { u.to_string() });
+    Some(Group { id: id.to_string(), title, url: format!("https://www.youtube.com/playlist?list={id}"), thumb, subscribers: None, privacy: None })
+}
+
+/// The continuation token in the channel header's description panel, fetched to fill About.
+fn about_continuation(page: &Value) -> Option<String> {
+    let panel = &page["header"]["pageHeaderRenderer"]["content"]["pageHeaderViewModel"]["description"]["descriptionPreviewViewModel"]
+        ["rendererContext"]["commandContext"]["onTap"]["innertubeCommand"]["showEngagementPanelEndpoint"];
+    let mut token = None;
+    walk(panel, &mut |key, v| {
+        if key == "continuationCommand" && token.is_none() {
+            token = v["token"].as_str().map(String::from);
+        }
+    });
+    token
+}
+
+fn find_about(page: &Value) -> Option<ChannelAbout> {
+    let mut found = None;
+    walk(page, &mut |key, v| {
+        if key == "aboutChannelViewModel" && found.is_none() {
+            found = Some(parse_channel_about(v));
+        }
+    });
+    found
+}
+
+fn parse_channel_about(v: &Value) -> ChannelAbout {
+    let joined = node_text(&v["joinedDateText"])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.strip_prefix("Joined ").unwrap_or(&s).to_string());
+    let links = v["links"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|link| {
+            let vm = link.get("channelExternalLinkViewModel").unwrap_or(link);
+            let title = node_text(&vm["title"]).unwrap_or_default();
+            let label = node_text(&vm["link"]["content"]).unwrap_or_default();
+            let raw = vm["link"]["commandRuns"].as_array().and_then(|runs| {
+                runs.iter().find_map(|run| {
+                    let command = &run["onTap"]["innertubeCommand"];
+                    command["urlEndpoint"]["url"]
+                        .as_str()
+                        .or_else(|| command["commandMetadata"]["webCommandMetadata"]["url"].as_str())
+                })
+            }).or_else(|| vm["link"]["urlEndpoint"]["url"].as_str())?;
+            let url = external_link_url(raw);
+            if url.is_empty() {
+                return None;
+            }
+            let title = if title.is_empty() {
+                if label.is_empty() { url.clone() } else { label.clone() }
+            } else {
+                title
+            };
+            Some(ChannelLink { title, url, label })
+        })
+        .collect();
+    ChannelAbout {
+        description: v["description"].as_str().unwrap_or_default().to_string(),
+        links,
+        subscribers: metric_count(v["subscriberCountText"].as_str()),
+        videos: metric_count(v["videoCountText"].as_str()),
+        views: v["viewCountText"].as_str().and_then(parse_views),
+        joined,
+    }
+}
+
+/// "4.36M subscribers", "881 videos" or "848,827,723 views" as a number.
+fn metric_count(text: Option<&str>) -> Option<u64> {
+    let text = text?.trim();
+    for suffix in [" subscribers", " subscriber", " videos", " video", " views", " view"] {
+        if let Some(rest) = text.strip_suffix(suffix) {
+            return parse_count(rest);
+        }
+    }
+    None
+}
+
+/// Unwrap YouTube's `/redirect?q=…` link wrapper to the address the link actually opens.
+fn external_link_url(raw: &str) -> String {
+    let Ok(url) = url::Url::parse(raw) else { return raw.to_string() };
+    if matches!(url.host_str(), Some("youtube.com" | "www.youtube.com" | "m.youtube.com")) && url.path() == "/redirect" {
+        if let Some(target) = url.query_pairs().find_map(|(k, v)| (k == "q").then(|| v.into_owned())) {
+            return target;
+        }
+    }
+    raw.to_string()
+}
+
 fn collect_search_mixed(page: &Value, limit: usize) -> SearchBundle {
     let mut out = SearchBundle::default();
     let mut seen_channels = std::collections::HashSet::new();
@@ -2838,5 +3011,118 @@ mod tests {
         assert_eq!(page.create_params.as_deref(), Some("create-empty"));
         assert!(!comment_page_is_unrecognized_empty(&page));
         assert!(comment_page_is_unrecognized_empty(&CommentPage::default()));
+    }
+
+    #[test]
+    fn channel_playlists_parse_lockups_and_legacy_cards() {
+        let page = json!({
+            "contents": { "twoColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": {
+                "title": "Playlists", "selected": true, "content": { "sectionListRenderer": { "contents": [{
+                    "itemSectionRenderer": { "contents": [{ "gridRenderer": { "items": [
+                        { "lockupViewModel": {
+                            "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+                            "contentId": "PLone",
+                            "contentImage": { "collectionThumbnailViewModel": { "primaryThumbnail": { "thumbnailViewModel": {
+                                "image": { "sources": [{ "url": "https://example/one.jpg" }] }
+                            } } } },
+                            "metadata": { "lockupMetadataViewModel": { "title": { "content": "Playlist One" } } }
+                        } },
+                        { "lockupViewModel": {
+                            "contentType": "LOCKUP_CONTENT_TYPE_SHOW",
+                            "contentId": "PLshow",
+                            "metadata": { "lockupMetadataViewModel": { "title": { "content": "Show One" } } }
+                        } },
+                        { "lockupViewModel": {
+                            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                            "contentId": "dQw4w9WgXcQ",
+                            "metadata": { "lockupMetadataViewModel": { "title": { "content": "Not a playlist" } } }
+                        } }
+                    ] } }] }
+                }] } }
+            } }] } }
+        });
+        let list = collect_channel_playlists(&page);
+        assert_eq!(list.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(), ["PLone", "PLshow"]);
+        assert_eq!(list[0].title, "Playlist One");
+        assert_eq!(list[0].url, "https://www.youtube.com/playlist?list=PLone");
+        assert_eq!(list[0].thumb.as_deref(), Some("https://example/one.jpg"));
+        assert_eq!(list[1].title, "Show One");
+
+        let legacy = json!({ "gridPlaylistRenderer": {
+            "playlistId": "PLold", "title": { "simpleText": "Old Playlist" },
+            "thumbnails": [{ "url": "//example/old.jpg" }]
+        } });
+        let old = collect_channel_playlists(&legacy);
+        assert_eq!(old.len(), 1);
+        assert_eq!((old[0].id.as_str(), old[0].title.as_str()), ("PLold", "Old Playlist"));
+        assert_eq!(old[0].thumb.as_deref(), Some("https://example/old.jpg"));
+    }
+
+    #[test]
+    fn channel_about_continuation_comes_from_the_description_panel() {
+        let command = json!({
+            "showEngagementPanelEndpoint": { "engagementPanel": { "engagementPanelSectionListRenderer": {
+                "content": { "sectionListRenderer": { "contents": [{ "itemSectionRenderer": { "contents": [{
+                    "continuationItemRenderer": { "continuationEndpoint": { "continuationCommand": { "token": "about-token" } } }
+                }] } }] } }
+            } } }
+        });
+        let page = json!({
+            "header": { "pageHeaderRenderer": { "content": { "pageHeaderViewModel": {
+                "description": { "descriptionPreviewViewModel": { "rendererContext": { "commandContext": { "onTap": {
+                    "innertubeCommand": command
+                } } } } }
+            } } } },
+            "contents": { "continuationCommand": { "token": "wrong-token" } }
+        });
+        assert_eq!(about_continuation(&page).as_deref(), Some("about-token"));
+        assert!(about_continuation(&json!({})).is_none());
+    }
+
+    #[test]
+    fn channel_about_parses_counts_links_and_join_date() {
+        let vm = json!({
+            "description": "Line one\n\nLine two",
+            "subscriberCountText": "4.36M subscribers",
+            "viewCountText": "848,827,723 views",
+            "videoCountText": "881 videos",
+            "joinedDateText": { "content": "Joined Apr 7, 2017" },
+            "links": [
+                { "channelExternalLinkViewModel": {
+                    "title": { "content": "Courses" },
+                    "link": { "content": "fireship.dev", "commandRuns": [{ "onTap": { "innertubeCommand": {
+                        "urlEndpoint": { "url": "https://www.youtube.com/redirect?event=channel_description&q=https%3A%2F%2Ffireship.dev%2F" }
+                    } } }] }
+                } },
+                { "channelExternalLinkViewModel": {
+                    "title": { "content": "Direct" },
+                    "link": { "content": "example.com", "commandRuns": [{ "onTap": { "innertubeCommand": {
+                        "urlEndpoint": { "url": "https://example.com/path" }
+                    } } }] }
+                } }
+            ]
+        });
+        let about = parse_channel_about(&vm);
+        assert_eq!(about.description, "Line one\n\nLine two");
+        assert_eq!(about.subscribers, Some(4_360_000));
+        assert_eq!(about.views, Some(848_827_723));
+        assert_eq!(about.videos, Some(881));
+        assert_eq!(about.joined.as_deref(), Some("Apr 7, 2017"));
+        assert_eq!(about.links.len(), 2);
+        assert_eq!((about.links[0].title.as_str(), about.links[0].label.as_str()), ("Courses", "fireship.dev"));
+        assert_eq!(about.links[0].url, "https://fireship.dev/");
+        assert_eq!(about.links[1].url, "https://example.com/path");
+
+        let page = json!({ "onResponseReceivedEndpoints": [{ "showEngagementPanelEndpoint": { "engagementPanel": {
+            "engagementPanelSectionListRenderer": { "content": { "sectionListRenderer": { "contents": [{
+                "itemSectionRenderer": { "contents": [{ "aboutChannelRenderer": { "metadata": {
+                    "aboutChannelViewModel": { "description": "Channel bio", "videoCountText": "12 videos" }
+                } } }] }
+            }] } } }
+        } } }] });
+        let found = find_about(&page).unwrap();
+        assert_eq!(found.description, "Channel bio");
+        assert_eq!(found.videos, Some(12));
+        assert_eq!(parse_channel_about(&json!({})), ChannelAbout::default());
     }
 }

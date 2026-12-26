@@ -404,6 +404,8 @@ pub(crate) struct GpuTube {
     pub(crate) video_menu: Option<(Video, gpui::Point<Pixels>, bool, Instant)>,
     /// Right-click menu of a playlist in the list of playlists (Cast); closes like the others.
     pub(crate) playlist_menu: Option<(Group, gpui::Point<Pixels>, Instant)>,
+    /// Whether the open playlist menu was opened on the Playlists tab, where its entries are editable.
+    pub(crate) playlist_menu_editable: bool,
     /// The playlist whose Delete in that menu waits for its second click.
     pub(crate) confirm_delete_playlist: Option<String>,
     /// Downloaded files waiting for the delete-file Yes/No confirmation.
@@ -804,6 +806,7 @@ impl GpuTube {
             channel_menu: None,
             video_menu: None,
             playlist_menu: None,
+            playlist_menu_editable: false,
             confirm_delete_playlist: None,
             confirm_delete_download: None,
             confirm_clear_downloads: false,

@@ -245,7 +245,7 @@ impl GpuTube {
     /// the lists of the source that is now selected.
     pub(crate) fn switch_local_data(&mut self, cx: &mut Context<Self>) {
         self.data_generation.fetch_add(1, Ordering::Relaxed);
-        for key in ["subs", "subs.videos", "subs.live", "feed", "playlists", "playlists.videos", "history", "watch-later"] {
+        for key in ["subs", "subs.videos", "subs.live", "subs.channel_playlists", "subs.channel_about", "feed", "playlists", "playlists.videos", "history", "watch-later"] {
             *self.generations.entry(key).or_insert(0) += 1;
         }
         self.subs.groups = Load::Idle;

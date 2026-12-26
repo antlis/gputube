@@ -73,9 +73,18 @@ fn settled<T: Clone>(load: &Load<T>) -> (Load<T>, bool) {
 fn snapshot_browser(browser: &Browser) -> (Browser, bool) {
     let (groups, groups_pending) = settled(&browser.groups);
     let (videos, videos_pending) = settled(&browser.videos);
+    let (channel_playlists, playlists_pending) = settled(&browser.channel_playlists);
+    let (channel_about, about_pending) = settled(&browser.channel_about);
     (
-        Browser { groups, open: browser.open.clone(), videos, view: browser.view },
-        groups_pending || videos_pending,
+        Browser {
+            groups,
+            open: browser.open.clone(),
+            videos,
+            view: browser.view,
+            channel_playlists,
+            channel_about,
+        },
+        groups_pending || videos_pending || playlists_pending || about_pending,
     )
 }
 
@@ -392,7 +401,7 @@ impl GpuTube {
             Tab::Subscriptions | Tab::Playlists => {
                 let browser = self.browser_ref(self.tab);
                 if browser.open.is_some() {
-                    matches!(browser.videos, Load::Idle | Load::Failed(_))
+                    browser.open_view_needs_load()
                 } else if self.local_data() {
                     matches!(browser.groups, Load::Idle)
                 } else {

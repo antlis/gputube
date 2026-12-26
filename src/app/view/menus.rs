@@ -17,8 +17,9 @@ impl GpuTube {
         let download_audio_group = group.clone();
         let (rename, describe, delete) = (group.clone(), group.clone(), group.clone());
         let local = self.local_data();
-        // Watch later and Liked videos can't be renamed, deleted or changed in this way.
-        let editable = !matches!(group.id.as_str(), "WL" | "LL");
+        // Only playlists opened from the Playlists tab are yours to rename, delete or change
+        // privacy; Watch later and Liked videos can't be changed this way either.
+        let editable = self.playlist_menu_editable && !matches!(group.id.as_str(), "WL" | "LL");
         let row = |id: &'static str| div().id(id).px_3().py_2().text_sm().cursor_pointer().text_color(themed(TEXT)).hover(|d| d.bg(themed(BORDER)));
         let privacy_rows: Vec<_> = if local {
             Vec::new()
