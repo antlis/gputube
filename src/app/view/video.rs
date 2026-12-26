@@ -44,11 +44,6 @@ impl GpuTube {
             (None, None) => (resume, video.duration.unwrap_or(0.), true, false),
         };
         let has_chapters = self.state.as_ref().is_some_and(|s| !s.chapters.is_empty());
-        let segment_spans = if self.hover_controls() {
-            Vec::new()
-        } else {
-            self.segments(cx).map_or_else(Vec::new, |list| sponsorblock::visible_spans(list.as_slice(), dur))
-        };
         let (play_icon, play_tip) = match (active, paused) {
             (true, true) => ("play", "Play (Space)".to_string()),
             (true, false) => ("pause", "Pause (Space)".to_string()),
@@ -299,6 +294,8 @@ impl GpuTube {
                 let bounds = Rc::new(std::cell::Cell::new(GBounds::<GPixels>::default()));
                 let track = bounds.clone();
                 let chapters = self.chapter_list();
+                let segments = self.segments(cx);
+                let segment_spans = segments.map_or_else(Vec::new, |list| sponsorblock::visible_spans(list.as_slice(), dur));
                 d.child(div().id("inline-seek").relative().h(px(14.)).flex_none().py(px(5.)).cursor_pointer()
                     .child(canvas(move |b, _, _| track.set(b), |_, _, _, _| {}).absolute().inset_0())
                     .child(div().relative().size_full().bg(themed(BORDER))
