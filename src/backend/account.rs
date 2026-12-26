@@ -17,7 +17,7 @@ const CLIENT_VERSION: &str = "2.20260708.00.00";
 /// The browser's Playlists channel-tab params.
 const CHANNEL_PLAYLISTS_PARAMS: &str = "EglwbGF5bGlzdHPyBgoKCEIGCgIQaCIA";
 /// The browser's About panel params (the page's header links to `…/about`).
-const CHANNEL_ABOUT_PARAMS: &str = "EgVhYm91dA%3D%3D";
+const CHANNEL_ABOUT_PARAMS: &str = "EgVhYm91dA==";
 
 #[derive(Clone)]
 pub struct Account {

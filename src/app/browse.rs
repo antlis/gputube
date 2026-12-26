@@ -54,6 +54,14 @@ pub(crate) fn channel_base_url(url: &str) -> String {
     channel_base(url).to_string()
 }
 
+const CHANNEL_INFO_KEYS: [&str; 2] = ["subs.channel_playlists", "subs.channel_about"];
+
+fn invalidate_fetches(generations: &mut HashMap<&'static str, u64>, keys: &[&'static str]) {
+    for key in keys {
+        *generations.entry(key).or_insert(0) += 1;
+    }
+}
+
 fn live_channels(subs: &[Group], feed: &[Video], previous: &[Video], group: Option<&ChannelGroup>, muted: &HashSet<String>) -> Vec<String> {
     let likely: HashSet<_> = feed.iter().chain(previous).filter(|v| v.live).filter_map(channel_of).collect();
     let members = group.map(|g| g.channels.iter().collect::<HashSet<_>>());
@@ -772,12 +780,24 @@ impl GpuTube {
         }
         self.confirm_unsub = None;
         self.editing_groups = false;
+        if tab == Tab::Subscriptions {
+            // The old channel's Playlists/About results must not land on this one.
+            invalidate_fetches(&mut self.generations, &CHANNEL_INFO_KEYS);
+        }
         let b = self.browser(tab);
         b.open = Some(group);
         b.view = ChannelView::Videos;
         b.channel_playlists = Load::Idle;
         b.channel_about = Load::Idle;
         self.load_group_videos(tab, cx);
+    }
+
+    /// Leave a channel or playlist in the left column of `tab`.
+    pub(crate) fn close_open(&mut self, tab: Tab) {
+        if tab == Tab::Subscriptions {
+            invalidate_fetches(&mut self.generations, &CHANNEL_INFO_KEYS);
+        }
+        self.browser(tab).open = None;
     }
 
     /// Open a playlist from anywhere (a channel's Playlists tab, quick jump) in Playlists.
@@ -1322,5 +1342,13 @@ mod tests {
             channel_url("https://www.youtube.com/c/streams/videos", "about"),
             "https://www.youtube.com/c/streams/about"
         );
+    }
+
+    #[test]
+    fn switching_channels_invalidates_inflight_channel_info() {
+        let mut generations: HashMap<&'static str, u64> = HashMap::from([("subs.channel_playlists", 4)]);
+        invalidate_fetches(&mut generations, &CHANNEL_INFO_KEYS);
+        assert_eq!(generations.get("subs.channel_playlists"), Some(&5));
+        assert_eq!(generations.get("subs.channel_about"), Some(&1));
     }
 }

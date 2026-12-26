@@ -530,7 +530,7 @@ impl GpuTube {
     /// Drop the previous account's cached subscriptions, playlists and history (memory,
     /// in-flight fetches and disk) so the new account loads its own lists.
     fn forget_account_lists(&mut self, cx: &mut Context<Self>) {
-        for key in ["subs", "subs.videos", "subs.live", "feed", "history", "playlists", "playlists.videos", "recs", "watch-later"] {
+        for key in ["subs", "subs.videos", "subs.live", "subs.channel_playlists", "subs.channel_about", "feed", "history", "playlists", "playlists.videos", "recs", "watch-later"] {
             *self.generations.entry(key).or_insert(0) += 1;
         }
         for key in ["subs", "subs.live", "playlists", "history", "feed", "recs", "watch-later"] {
@@ -791,7 +791,7 @@ impl GpuTube {
         Auth::clear();
         self.reload_auth(cx);
         // Account fetches still running must not land in the slots cleared below.
-        for key in ["subs", "subs.live", "feed", "history", "playlists", "recs"] {
+        for key in ["subs", "subs.live", "subs.channel_playlists", "subs.channel_about", "feed", "history", "playlists", "recs"] {
             *self.generations.entry(key).or_insert(0) += 1;
         }
         // Account lists are dropped from memory (the disk caches return with the next
@@ -1323,9 +1323,15 @@ impl GpuTube {
         self.open_url(&video.url(), cx);
     }
 
-    /// Open a link in the default browser.
+    /// Open a web link in the default browser. Channel links are untrusted, so only http(s)
+    /// reaches the OS opener.
     pub(crate) fn open_url(&mut self, url: &str, cx: &mut Context<Self>) {
-        if let Err(e) = platform::desktop::open_url(url) {
+        let Some(url) = web_url(url) else {
+            self.notice = Some("Can't open this link: only http and https links are allowed.".into());
+            cx.notify();
+            return;
+        };
+        if let Err(e) = platform::desktop::open_url(url.as_str()) {
             self.notice = Some(format!("Cannot open the browser: {e}"));
         }
         cx.notify();
@@ -1359,6 +1365,11 @@ pub(crate) fn video_link_at(id: &str, secs: u64) -> String {
     if secs > 0 { format!("https://youtu.be/{id}?t={secs}") } else { format!("https://youtu.be/{id}") }
 }
 
+fn web_url(url: &str) -> Option<url::Url> {
+    let url = url::Url::parse(url).ok()?;
+    matches!(url.scheme(), "http" | "https").then_some(url)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1371,6 +1382,15 @@ mod tests {
     fn video_links_include_time_only_when_needed() {
         assert_eq!(video_link_at("abc", 0), "https://youtu.be/abc");
         assert_eq!(video_link_at("abc", 65), "https://youtu.be/abc?t=65");
+    }
+
+    #[test]
+    fn browser_links_require_http_or_https() {
+        assert!(web_url("https://example.com/path").is_some());
+        assert!(web_url("http://example.com/").is_some());
+        assert!(web_url("file:///etc/passwd").is_none());
+        assert!(web_url("javascript:alert(1)").is_none());
+        assert!(web_url("custom-app://open").is_none());
     }
 
     #[test]

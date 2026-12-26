@@ -222,7 +222,7 @@ impl GpuTube {
             } else if self.searching {
                 self.close_search(window, cx);
             } else if matches!(self.tab, Tab::Subscriptions | Tab::Playlists) {
-                self.browser(self.tab).open = None;
+                self.close_open(self.tab);
             } else {
                 return;
             }
@@ -371,7 +371,7 @@ impl GpuTube {
                 } else if self.searching {
                     self.close_search(window, cx);
                 } else if matches!(self.tab, Tab::Subscriptions | Tab::Playlists) {
-                    self.browser(self.tab).open = None;
+                    self.close_open(self.tab);
                 }
                 return true;
             }
@@ -416,7 +416,7 @@ impl GpuTube {
                 } else if self.searching {
                     self.close_search(window, cx);
                 } else if matches!(self.tab, Tab::Subscriptions | Tab::Playlists) {
-                    self.browser(self.tab).open = None;
+                    self.close_open(self.tab);
                 }
             }
             "tab_prev" => self.vim_tab(-1, cx),

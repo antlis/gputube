@@ -1753,7 +1753,7 @@ impl GpuTube {
                         .children(play_button)
                         .children(cast_button)
                         .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
-                            this.browser(tab).open = None;
+                            this.close_open(tab);
                             cx.notify();
                         }),
                 )
