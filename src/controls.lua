@@ -110,6 +110,15 @@ local function fit_title(s, max_units)
     return table.concat(out), units
 end
 
+-- Keep metadata as plain single-line text: `{` starts an ASS override block and `\N`/`\n`/`\h`
+-- are line/space escapes. A zero-width space after a literal backslash stops it forming one.
+local ASS_ZWSP = "\226\128\139"
+local function escape_ass_text(s)
+    s = tostring(s or ""):gsub("%c", " ")
+    s = s:gsub("\\", "\\" .. ASS_ZWSP)
+    return (s:gsub("{", "\\{"))
+end
+
 -- SponsorBlock segments in normalized [0, 1] seek-bar coordinates, longest first so shorter
 -- segments paint on top (the app sends all categories; see src/backend/sponsorblock.rs).
 local function visible_segment_spans(list, dur)
@@ -347,7 +356,7 @@ local function render()
         if detailed then
             local y = ly1 + pad
             if title then
-                add(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs%d\\1c&H%s&}%s", i(hx), i(y + line_h / 2), i(14 * u), white, title))
+                add(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs%d\\1c&H%s&}%s", i(hx), i(y + line_h / 2), i(14 * u), white, escape_ass_text(title)))
                 y = y + line_h
             end
             for _, line in ipairs(label_lines) do
@@ -357,9 +366,9 @@ local function render()
                     local left = hx - (sw + gap + text_w) / 2
                     local top = i(y + (line_h - i(7 * u)) / 2)
                     add(rect(line.ass, 0x00, left, top, left + sw, top + sw))
-                    add(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs%d\\1c&H%s&}%s", i(left + sw + gap + text_w / 2), i(y + line_h / 2), i(13 * u), white, line.text))
+                    add(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs%d\\1c&H%s&}%s", i(left + sw + gap + text_w / 2), i(y + line_h / 2), i(13 * u), white, escape_ass_text(line.text)))
                 else
-                    add(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs%d\\1c&H%s&}%s", i(hx), i(y + line_h / 2), i(12 * u), grey, line.text))
+                    add(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs%d\\1c&H%s&}%s", i(hx), i(y + line_h / 2), i(12 * u), grey, escape_ass_text(line.text)))
                 end
                 y = y + line_h
             end
