@@ -462,10 +462,33 @@ pub(crate) struct RecommendationFilters {
     pub blocked_channels: Vec<BlockedRecommendationChannel>,
 }
 
+/// Canonical channel page key (channel id, handle, or legacy path) without host,
+/// query, or tab suffix. Returns `None` for non-YouTube or unparseable URLs.
 fn channel_url_key(url: Option<&str>) -> Option<String> {
-    url.map(str::trim)
-        .filter(|url| !url.is_empty())
-        .map(|url| url.trim_end_matches('/').to_ascii_lowercase())
+    let parsed = url::Url::parse(url?.trim()).ok()?;
+    let host = parsed.host_str()?.trim_start_matches("www.").trim_start_matches("m.");
+    if host != "youtube.com" {
+        return None;
+    }
+    let mut path = parsed.path().trim_end_matches('/').to_string();
+    for suffix in ["/videos", "/shorts", "/streams"] {
+        if let Some(stripped) = path.strip_suffix(suffix) {
+            path = stripped.to_string();
+            break;
+        }
+    }
+    let path = path.trim_end_matches('/');
+    if let Some(rest) = path.strip_prefix("/channel/") {
+        let id = rest.split('/').next().filter(|id| !id.is_empty())?;
+        return Some(format!("channel:{id}"));
+    }
+    for prefix in ["/@", "/c/", "/user/"] {
+        if let Some(rest) = path.strip_prefix(prefix) {
+            let segment = rest.split('/').next().filter(|s| !s.is_empty())?;
+            return Some(format!("{prefix}{segment}").to_lowercase());
+        }
+    }
+    None
 }
 
 impl RecommendationFilters {
@@ -473,8 +496,9 @@ impl RecommendationFilters {
         load_data("recommendation_filters").unwrap_or_default()
     }
 
+    /// Persist through the shared store writer so UI handlers never block and edits apply in order.
     pub(crate) fn save(&self) {
-        let _ = save_data("recommendation_filters", self);
+        let _ = save_data_queued("recommendation_filters", self.clone());
     }
 
     pub(crate) fn video_hidden(&self, id: &str) -> bool {
@@ -485,9 +509,14 @@ impl RecommendationFilters {
         let url = channel_url_key(video.channel_url.as_deref());
         let name = video.channel.as_deref().map(str::trim).filter(|name| !name.is_empty());
         self.blocked_channels.iter().any(|blocked| {
-            let same_url = url.is_some() && url == channel_url_key(blocked.url.as_deref());
-            let same_name = name.is_some_and(|name| blocked.name.trim().eq_ignore_ascii_case(name));
-            same_url || same_name
+            let blocked_url = channel_url_key(blocked.url.as_deref());
+            match (url.as_deref(), blocked_url.as_deref()) {
+                (Some(video), Some(blocked)) => video == blocked,
+                // A blocked channel with a URL/ID must match by URL/ID: display names are not unique.
+                (None, Some(_)) => false,
+                // Legacy records without a URL can only be matched by name.
+                (_, None) => name.is_some_and(|name| blocked.name.trim().eq_ignore_ascii_case(name)),
+            }
         })
     }
 
@@ -1165,14 +1194,29 @@ mod tests {
             live: false,
         };
         let same_channel = Video { id: "bbbbbbbbbbb".into(), channel_url: None, ..video.clone() };
+        let same_channel_page = Video {
+            id: "ccccccccccc".into(),
+            channel_url: Some("https://www.youtube.com/channel/UCexample/videos?si=123".into()),
+            ..video.clone()
+        };
+        let different_channel_same_name = Video {
+            id: "ddddddddddd".into(),
+            channel_url: Some("https://www.youtube.com/channel/UCother/".into()),
+            ..video.clone()
+        };
         let mut filters = RecommendationFilters::default();
         assert!(!filters.hides(&video));
         assert!(filters.hide_video(&video).is_some());
         assert!(filters.hides(&video));
         assert!(filters.hide_video(&video).is_none());
         let blocked = filters.block_channel(&video).unwrap();
-        assert!(filters.hides(&same_channel));
+        assert!(!filters.hides(&same_channel));
+        assert!(filters.hides(&same_channel_page));
+        assert!(!filters.hides(&different_channel_same_name));
         assert!(filters.block_channel(&video).is_none());
+        let mut name_only = RecommendationFilters::default();
+        name_only.blocked_channels.push(BlockedRecommendationChannel { name: "Example Channel".into(), url: None });
+        assert!(name_only.channel_blocked(&same_channel));
         assert!(filters.restore_video(&video.id));
         assert!(!filters.video_hidden(&video.id));
         assert!(filters.hides(&video)); // the channel is still blocked
