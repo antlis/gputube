@@ -6,6 +6,7 @@ may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
 ## Unreleased
 
+- **Stable channel row while loading**: the player's channel row now reserves the avatar slot and the channel name/subscriber lines with fixed-size skeleton placeholders, so switching videos no longer changes the row height when the channel information or logo arrives. A minimum channel-column width also keeps the Subscribe button from shifting sideways as those details load.
 - **Channel Playlists and About tabs**: opening a channel now shows **Playlists** and **About** beside **Videos | Shorts | Live**. **Playlists** lists the channel's public playlists and opens them in the Playlists tab with the usual playlist actions (click to open, Play/Cast/Download from the right-click menu). **About** shows the channel description, links, subscriber/video/view counts and join date when YouTube provides them, with loading, empty and error/Retry states and a list filter on Playlists.
 
 ## 0.64.0 - 2026-12-26

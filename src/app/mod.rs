@@ -584,6 +584,8 @@ pub(crate) struct GpuTube {
     pub(crate) status: Option<(String, VideoStatus)>,
     /// Video whose state was last requested, so a failure isn't retried every tick.
     pub(crate) status_requested: Option<String>,
+    /// Video whose status request failed, so loading placeholders can stop.
+    pub(crate) status_failed: Option<String>,
     /// Video whose end already triggered autoplay.
     pub(crate) ended: Option<String>,
     /// Full-height picker over the right column.
@@ -960,6 +962,7 @@ impl GpuTube {
             data_import_attempt: 0,
             status: None,
             status_requested: None,
+            status_failed: None,
             ended: None,
             layout_anim: None,
             last_layout: LayoutMetrics::default(),

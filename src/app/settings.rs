@@ -265,6 +265,8 @@ impl GpuTube {
         self.recs_more_requested = false;
         self.status = None;
         self.status_requested = None;
+        self.status_failed = None;
+        *self.generations.entry("status").or_default() += 1;
         self.playlist_owner = None;
         self.picker = None;
         self.closing_picker = None;
