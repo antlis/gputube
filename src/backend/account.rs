@@ -2083,10 +2083,6 @@ fn parse_channel_header(page: &Value) -> ChannelAbout {
         avatar,
         banner,
         handle,
-        description_preview: vm["description"]["descriptionPreviewViewModel"]["description"]["content"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string(),
         subscribers,
         videos,
         ..ChannelAbout::default()
@@ -2104,9 +2100,6 @@ fn merge_channel_about(header: ChannelAbout, mut about: ChannelAbout) -> Channel
     }
     if about.handle.is_none() {
         about.handle = header.handle;
-    }
-    if about.description_preview.is_empty() {
-        about.description_preview = header.description_preview;
     }
     if about.description.is_empty() {
         about.description = header.description;
@@ -3223,15 +3216,13 @@ mod tests {
                     { "text": { "content": "4.36M subscribers" } },
                     { "text": { "content": "881 videos" } }
                 ] }
-            ] } },
-            "description": { "descriptionPreviewViewModel": { "description": { "content": "Short preview" } } }
+            ] } }
         });
         let page = json!({ "header": { "pageHeaderRenderer": { "content": { "pageHeaderViewModel": vm } } } });
         let header = parse_channel_header(&page);
         assert_eq!(header.avatar.as_deref(), Some("https://example/avatar-120.jpg"));
         assert_eq!(header.banner.as_deref(), Some("https://example/banner-1060.jpg"));
         assert_eq!(header.handle.as_deref(), Some("@Fireship"));
-        assert_eq!(header.description_preview, "Short preview");
         assert_eq!(header.subscribers, Some(4_360_000));
         assert_eq!(header.videos, Some(881));
 
@@ -3241,7 +3232,6 @@ mod tests {
             ..ChannelAbout::default()
         });
         assert_eq!(about.description, "Full bio");
-        assert_eq!(about.description_preview, "Short preview");
         assert_eq!(about.avatar.as_deref(), Some("https://example/avatar-120.jpg"));
         assert_eq!(about.banner.as_deref(), Some("https://example/banner-1060.jpg"));
         assert_eq!(about.handle.as_deref(), Some("@Fireship"));

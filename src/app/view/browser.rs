@@ -1971,11 +1971,6 @@ impl GpuTube {
             stats.push(format!("Joined {joined}"));
         }
         let description = info.description.trim().to_string();
-        let preview = if !info.description_preview.trim().is_empty() {
-            info.description_preview.trim().to_string()
-        } else {
-            description.chars().take(240).collect()
-        };
         let handle = info.handle.clone().filter(|h| !h.trim().is_empty());
         let links = info.links;
         let avatar_url = info.avatar.clone().or_else(|| group.as_ref().and_then(|g| g.thumb.clone()));
@@ -2077,6 +2072,8 @@ impl GpuTube {
             .flex()
             .flex_col()
             .flex_1()
+            .w_full()
+            .min_w_0()
             .min_h_0()
             .overflow_y_scroll()
             .px_3()
@@ -2087,13 +2084,14 @@ impl GpuTube {
             content = content.child(div().flex().items_start().gap_3().child(avatar).child(identity));
         }
         if !description.is_empty() {
-            let expanded = self.subs.channel_about_expanded;
-            let can_expand = description != preview || description.contains('\n');
-            let mut desc = div().flex().flex_col().gap_2().child(section("DESCRIPTION"));
-            if can_expand && !expanded {
-                desc = desc.child(div().text_sm().text_color(themed(TEXT)).line_clamp(2).child(preview));
-            } else {
-                desc = desc.children(
+            let desc = div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(section("DESCRIPTION"))
+                .children(
                     description
                         .split("\n\n")
                         .map(str::trim)
@@ -2101,27 +2099,13 @@ impl GpuTube {
                         .enumerate()
                         .map(|(i, paragraph)| {
                             div()
+                                .w_full()
+                                .min_w_0()
                                 .text_sm()
                                 .text_color(themed(TEXT))
                                 .child(self.linked_text(format!("channel-about-description-{i}"), paragraph.to_string(), cx))
                         }),
                 );
-            }
-            if can_expand {
-                desc = desc.child(
-                    div()
-                        .id("channel-about-expand")
-                        .text_xs()
-                        .text_color(themed(ACCENT_TEXT))
-                        .cursor_pointer()
-                        .hover(|d| d.opacity(0.8))
-                        .child(if expanded { "Show less" } else { "Show more" })
-                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
-                            this.subs.channel_about_expanded = !this.subs.channel_about_expanded;
-                            cx.notify();
-                        }),
-                );
-            }
             content = content.child(desc);
         }
         if !links.is_empty() {

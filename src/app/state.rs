@@ -274,8 +274,6 @@ pub(crate) struct Browser {
     pub(crate) channel_playlists: Load<Group>,
     /// About details of the open channel.
     pub(crate) channel_about: Load<yt::ChannelAbout>,
-    /// Whether the About tab's description preview is expanded.
-    pub(crate) channel_about_expanded: bool,
 }
 
 impl Browser {
@@ -287,7 +285,6 @@ impl Browser {
             view: ChannelView::Videos,
             channel_playlists: Load::Idle,
             channel_about: Load::Idle,
-            channel_about_expanded: false,
         }
     }
 
