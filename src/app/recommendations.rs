@@ -75,7 +75,7 @@ impl GpuTube {
     fn flush_recommendation_feedback(&self, undo: RecommendationUndo, cx: &mut Context<Self>) {
         let generation = self.data_generation.load(Ordering::Relaxed);
         if let Some(token) = undo.feedback_for(generation) {
-            self.send_recommendation_feedback(Some(token.to_string()), cx);
+            self.send_recommendation_feedback(token.to_string(), generation, cx);
         }
     }
 
@@ -141,14 +141,21 @@ impl GpuTube {
         }
     }
 
-    fn send_recommendation_feedback(&self, token: Option<String>, cx: &mut Context<Self>) {
-        let Some(token) = token else { return };
+    fn send_recommendation_feedback(&self, token: String, generation: u64, cx: &mut Context<Self>) {
         if !self.cfg.has_auth() {
             return;
         }
         let cfg = self.cfg.clone();
+        let data_generation = self.data_generation.clone();
+        if data_generation.load(Ordering::Relaxed) != generation {
+            return;
+        }
         cx.background_executor().spawn(async move {
-            let _ = blocking::unblock(move || yt::recommendation_feedback(&cfg, &token)).await;
+            let _ = blocking::unblock(move || {
+                if data_generation.load(Ordering::Relaxed) == generation {
+                    let _ = yt::recommendation_feedback(&cfg, &token);
+                }
+            }).await;
         }).detach();
     }
 }

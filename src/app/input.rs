@@ -158,7 +158,13 @@ impl GpuTube {
             && self.channel_menu.is_none()
             && self.playlist_menu.is_none()
         {
-            if self.history_undo.is_some() {
+            let history_is_latest = match (&self.history_undo, &self.rec_undo) {
+                (Some(history), Some(recommendation)) => history.at >= recommendation.at,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => false,
+            };
+            if history_is_latest {
                 self.undo_history_removal(cx);
             } else {
                 self.undo_recommendation_change(cx);

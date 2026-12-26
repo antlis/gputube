@@ -1257,7 +1257,6 @@ mod tests {
         assert!(filters.hides(&same_channel));
         assert!(filters.hides(&same_channel_page));
         assert!(!filters.hides(&different_channel_same_name));
-        assert!(!filters.hides(&same_channel));
         assert!(filters.block_channel(&video).is_none());
         let mut name_only = RecommendationFilters::default();
         name_only.blocked_channels.push(BlockedRecommendationChannel { name: "Example Channel".into(), url: None });
