@@ -82,6 +82,16 @@ impl GpuTube {
     /// Publish the stores read off the UI thread. Fields already changed before the read
     /// arrived stay as the user left them; read-only lists only fill empty slots.
     pub(crate) fn finish_startup_load(&mut self, data: StartupLoaded, data_generation: u64, cx: &mut Context<Self>) {
+        if self.data_generation.load(std::sync::atomic::Ordering::Relaxed) != data_generation {
+            // The account or Local only mode changed while the stores were loading: discard the
+            // whole snapshot instead of publishing older account/local state over the change.
+            self.startup_history_loaded = true;
+            self.startup_local_loaded = true;
+            self.startup_stores_loaded = true;
+            self.start_startup_content(cx);
+            cx.notify();
+            return;
+        }
         if self.history.items.is_empty() {
             self.history = data.history;
         } else {
@@ -150,19 +160,17 @@ impl GpuTube {
         if self.startup_store_untouched(STARTUP_BROWSER) {
             self.connect_browser = data.connect_browser;
         }
-        if self.data_generation.load(std::sync::atomic::Ordering::Relaxed) == data_generation {
-            if let Some(items) = data.subs_cache.filter(|_| matches!(self.subs.groups, Load::Idle | Load::Failed(_))) {
-                self.subs.groups = Load::Ready(items);
-            }
-            if let Some(items) = data.playlists_cache.filter(|_| matches!(self.playlists.groups, Load::Idle | Load::Failed(_))) {
-                self.playlists.groups = Load::Ready(items);
-            }
-            if let Some(items) = data.yt_history_cache.filter(|_| self.yt_history.items().is_empty()) {
-                self.yt_history = Load::Ready(items);
-            }
-            if let Some(items) = data.anon_cache.filter(|_| self.anon.items().is_empty()) {
-                self.anon = Load::Ready(items);
-            }
+        if let Some(items) = data.subs_cache.filter(|_| matches!(self.subs.groups, Load::Idle | Load::Failed(_))) {
+            self.subs.groups = Load::Ready(items);
+        }
+        if let Some(items) = data.playlists_cache.filter(|_| matches!(self.playlists.groups, Load::Idle | Load::Failed(_))) {
+            self.playlists.groups = Load::Ready(items);
+        }
+        if let Some(items) = data.yt_history_cache.filter(|_| self.yt_history.items().is_empty()) {
+            self.yt_history = Load::Ready(items);
+        }
+        if let Some(items) = data.anon_cache.filter(|_| self.anon.items().is_empty()) {
+            self.anon = Load::Ready(items);
         }
         if data.deduped_local_subs && self.local_subs_version == 0 {
             let rx = store::save_data_queued("local_subscriptions", self.local_subs.clone());
