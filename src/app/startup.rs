@@ -175,6 +175,12 @@ impl GpuTube {
 
     /// Whether the first list on screen is populated enough to be usable.
     pub(crate) fn startup_list_ready(&self) -> bool {
+        if self.settings.recommendations && matches!(self.recs, Load::Ready(_)) {
+            return true;
+        }
+        if self.settings.subscriptions && matches!(self.feed, Load::Ready(_)) {
+            return true;
+        }
         match self.tab {
             Tab::History if self.history_local() => self.startup_history_loaded,
             Tab::History => matches!(self.yt_history, Load::Ready(_)),
