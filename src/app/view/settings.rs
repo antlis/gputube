@@ -1037,6 +1037,109 @@ impl GpuTube {
             )
     }
 
+    /// Searchable Settings rows for the local recommendation filters, with Restore/Unblock actions.
+    fn recommendation_filter_rows(&self, cx: &mut Context<Self>) -> Vec<SettingsRow> {
+        let hidden = self.rec_filters.hidden_videos.clone();
+        let blocked = self.rec_filters.blocked_channels.clone();
+        let section = |title: &'static str, id: &'static str, cx: &mut Context<Self>| {
+            div()
+                .px_4()
+                .pt_4()
+                .pb_2()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(themed(MUTED))
+                        .child(self.selectable(id, title, cx)),
+                )
+        };
+        let mut rows = Vec::new();
+        rows.push(plain_setting_row(
+            section("REMOVED FROM RECOMMENDED", "settings-removed-recs", cx)
+                .when(!hidden.is_empty(), |d| {
+                    d.child(
+                        self.chip("restore-all-recommended", "Restore all", false)
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.restore_all_hidden_recommendations(cx)),
+                    )
+                }),
+        ));
+        if hidden.is_empty() {
+            rows.push(plain_setting_row(
+                div().px_4().pb_2().text_xs().text_color(themed(MUTED)).child("No removed recommended videos."),
+            ));
+        } else {
+            for (i, rec) in hidden.into_iter().enumerate() {
+                let id = rec.id.clone();
+                let mut detail = div().flex().flex_col().gap(px(2.)).flex_1().min_w_0()
+                    .child(div().text_sm().text_color(themed(TEXT)).line_clamp(2).child(rec.title));
+                if let Some(channel) = rec.channel.filter(|c| !c.trim().is_empty()) {
+                    detail = detail.child(div().text_xs().text_color(themed(MUTED)).truncate().child(channel));
+                }
+                rows.push(keyed_setting_row(
+                    format!("rec-removed-{}", rec.id),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .px_4()
+                        .py_2()
+                        .child(detail)
+                        .child(
+                            self.chip(("restore-recommended", i), "Restore", false)
+                                .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                                    this.restore_hidden_recommendation(&id, cx);
+                                }),
+                        ),
+                ));
+            }
+        }
+        rows.push(plain_setting_row(
+            section("BLOCKED RECOMMENDATION CHANNELS", "settings-blocked-rec-channels", cx)
+                .when(!blocked.is_empty(), |d| {
+                    d.child(
+                        self.chip("unblock-all-recommended", "Unblock all", false)
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.unblock_all_recommendation_channels(cx)),
+                    )
+                }),
+        ));
+        if blocked.is_empty() {
+            rows.push(plain_setting_row(
+                div().px_4().pb_2().text_xs().text_color(themed(MUTED)).child("No blocked recommendation channels."),
+            ));
+        } else {
+            for (i, channel) in blocked.into_iter().enumerate() {
+                let record = channel.clone();
+                let detail = div().flex().flex_col().gap(px(2.)).flex_1().min_w_0()
+                    .child(div().text_sm().text_color(themed(TEXT)).truncate().child(channel.name))
+                    .child(div().text_xs().text_color(themed(MUTED)).truncate().child(
+                        channel.url.unwrap_or_else(|| "Blocked from Recommended".into()),
+                    ));
+                rows.push(keyed_setting_row(
+                    format!("rec-blocked-{i}"),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .px_4()
+                        .py_2()
+                        .child(detail)
+                        .child(
+                            self.chip(("unblock-recommended", i), "Unblock", false)
+                                .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                                    this.unblock_recommendation_channel(&record, cx);
+                                }),
+                        ),
+                ));
+            }
+        }
+        rows
+    }
+
     pub(crate) fn render_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         use SettingsSection::*;
         let query = self.settings_filter.to_lowercase();
@@ -1067,7 +1170,11 @@ impl GpuTube {
         let local = self.local_data();
         let has_account = self.cfg.has_auth() || local;
         let custom = self.settings.recommendations && self.settings.custom_recs;
-        let show_recs = show("Recommendations", "source youtube home feed under the player custom topics interests disabled mix evenly hide watched videos", Recommendations);
+        let show_recs = show(
+            "Recommendations",
+            "source youtube home feed under the player custom topics interests disabled mix evenly hide watched videos removed hidden blocked channels restore unblock",
+            Recommendations,
+        );
         let mut toggle_row = |i: usize, table: &str, &(label, hint, field): &Toggle, cx: &mut Context<Self>| {
             let editing_topics = label == "Mix topics evenly" && self.topics_changed;
             let on = *field(&mut self.settings);
@@ -1170,6 +1277,7 @@ impl GpuTube {
                     }, cx,
                 ),
             ));
+            rec_rows.extend(self.recommendation_filter_rows(cx));
         }
         if show("Scrollbars", "hidden on hover always visible", Appearance) {
             use store::ScrollbarMode::*;
@@ -1431,6 +1539,7 @@ impl GpuTube {
             Downloads => "Download changes apply immediately; no restart is needed.",
             Notifications => "Notification changes apply to the next background check immediately; no restart is needed.",
             Account => "Account and import changes apply immediately; no restart is needed.",
+            Recommendations => "Removed recommended videos and blocked channels are saved locally and can be restored below; no restart is needed.",
             Advanced => "Advanced changes apply immediately; the Network connection applies to new requests; no app restart is needed.",
             _ => "",
         }).filter(|note| !note.is_empty());

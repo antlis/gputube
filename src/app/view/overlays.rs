@@ -347,10 +347,33 @@ impl GpuTube {
                 )
                 .into_any_element()
         });
+        let rec_undo = self.rec_undo.as_ref().map(|u| {
+            let message = u.message.clone();
+            div()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .bg(themed(HOVER))
+                .border_1()
+                .border_l_4()
+                .border_color(themed(ACCENT))
+                .shadow_lg()
+                .flex()
+                .items_center()
+                .gap_3()
+                .max_w(px(560.))
+                .child(div().text_sm().text_color(themed(TEXT)).child(message))
+                .child(
+                    self.chip("recommendation-undo", "Undo", true)
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.undo_recommendation_change(cx)),
+                )
+                .into_any_element()
+        });
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         lines.hash(&mut hasher);
         self.history_undo.as_ref().map(|u| (&u.id, &u.message)).hash(&mut hasher);
+        self.rec_undo.as_ref().map(|u| &u.message).hash(&mut hasher);
         let toast_box = || {
             div()
                 .px_3()
@@ -421,6 +444,7 @@ impl GpuTube {
             }
         }
         rows.extend(undo);
+        rows.extend(rec_undo);
         (!rows.is_empty()).then(|| {
             let toast = div()
                 .absolute()

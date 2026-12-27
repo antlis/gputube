@@ -36,6 +36,7 @@ impl GpuTube {
             && f32::from(pos.x) < content_x + self.column_fraction() * content_w;
         self.video_menu = Some((video, pos, !left_only, Instant::now()));
         self.player_menu = player;
+        self.menu_in_recs = false;
         self.gear_menu = false;
         self.quality_menu = false;
         self.speed_menu = false;
@@ -85,12 +86,14 @@ impl GpuTube {
         queue: Arc<[Video]>,
         pos: gpui::Point<Pixels>,
         in_history: bool,
+        in_recs: bool,
         playlist: Option<Group>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
         self.open_video_menu(video, Some(queue), pos, false, window, cx);
         self.menu_history = in_history;
+        self.menu_in_recs = in_recs;
         self.menu_playlist = playlist;
         cx.notify();
     }

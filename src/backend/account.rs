@@ -188,6 +188,22 @@ pub struct HistoryPage {
 pub struct BrowsePage {
     pub videos: Vec<Video>,
     pub next: Option<String>,
+    /// Feedback tokens for recommendation actions, keyed by video id.
+    pub feedback: std::collections::HashMap<String, RecommendationFeedback>,
+}
+
+/// Tokens YouTube returned for a recommended video's negative feedback actions.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RecommendationFeedback {
+    pub not_interested: Option<String>,
+    pub block_channel: Option<String>,
+}
+
+impl RecommendationFeedback {
+    pub fn merge(&mut self, other: Self) {
+        self.not_interested = self.not_interested.take().or(other.not_interested);
+        self.block_channel = self.block_channel.take().or(other.block_channel);
+    }
 }
 
 /// The signed-in account as far as YouTube's guide endpoint shows it: handle like
@@ -511,19 +527,33 @@ impl Account {
         let mut videos = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut tokens = std::collections::HashSet::new();
+        let mut feedback = std::collections::HashMap::new();
         if let Some(token) = continuation {
             tokens.insert(token.to_string());
         }
         for _ in 0..50 {
             collect_browse_page(&resp, &mut seen, &mut videos);
+            collect_recommendation_feedback(&resp, &mut feedback);
             let next = continuation_token(&resp).filter(|token| !token.is_empty() && tokens.insert(token.clone()));
             if videos.len() >= limit || next.is_none() {
-                return Ok(BrowsePage { videos, next });
+                return Ok(BrowsePage { videos, next, feedback });
             }
             body = json!({ "continuation": next.expect("checked above") });
             resp = self.account_post("browse", body.clone())?;
         }
-        Ok(BrowsePage { videos, next: None })
+        Ok(BrowsePage { videos, next: None, feedback })
+    }
+
+    /// Record YouTube's negative feedback for a recommended video using its feedback token.
+    pub fn recommendation_feedback(&self, token: &str) -> Result<(), String> {
+        if token.is_empty() {
+            return Ok(());
+        }
+        let response = self.account_post("feedback", json!({ "feedbackTokens": [token] }))?;
+        if let Some(error) = response.get("error").filter(|error| !error.is_null()) {
+            return Err(format!("YouTube refused recommendation feedback: {error}"));
+        }
+        Ok(())
     }
 
     /// Search results, page by page, until `limit`. `params` is the base64 protobuf of the UI's filters.
@@ -1257,6 +1287,42 @@ fn collect_browse_page(page: &Value, seen: &mut std::collections::HashSet<String
             out.push(video);
         }
     }
+}
+
+/// Pull recommendation feedback tokens out of the menus YouTube attached to each video.
+fn collect_recommendation_feedback(page: &Value, out: &mut std::collections::HashMap<String, RecommendationFeedback>) {
+    walk(page, &mut |key, node| {
+        let id = match key {
+            "videoRenderer" | "gridVideoRenderer" | "compactVideoRenderer" | "playlistVideoRenderer" => node["videoId"].as_str(),
+            "lockupViewModel" => node["contentId"].as_str(),
+            _ => None,
+        };
+        let Some(id) = id.filter(|id| id.len() == 11) else { return };
+        let mut found = RecommendationFeedback::default();
+        walk(node, &mut |_, item| {
+            let token = item["serviceEndpoint"]["feedbackEndpoint"]["feedbackToken"].as_str()
+                .or_else(|| item["navigationEndpoint"]["feedbackEndpoint"]["feedbackToken"].as_str())
+                .or_else(|| item["feedbackEndpoint"]["feedbackToken"].as_str());
+            let Some(token) = token.filter(|token| !token.is_empty()) else { return };
+            let label = node_text(&item["text"]).unwrap_or_default().to_ascii_lowercase();
+            if label.contains("not interested") && found.not_interested.is_none() {
+                found.not_interested = Some(token.to_string());
+            } else if (label.contains("don't recommend") || label.contains("dont recommend") || label.contains("hide channel"))
+                && found.block_channel.is_none()
+            {
+                found.block_channel = Some(token.to_string());
+            }
+        });
+        if found.not_interested.is_none() && found.block_channel.is_none() {
+            return;
+        }
+        match out.get_mut(id) {
+            Some(existing) => existing.merge(found),
+            None => {
+                out.insert(id.to_string(), found);
+            }
+        }
+    });
 }
 
 /// A `videoRenderer`-like node; None without an id and a title (or for an unplayable playlist
@@ -2523,6 +2589,30 @@ mod tests {
             }
         })).collect();
         json!({ "items": items, "continuationCommand": { "token": next } })
+    }
+
+    #[test]
+    fn recommendation_feedback_parses_not_interested_and_channel_block_tokens() {
+        let page = json!({
+            "videoRenderer": {
+                "videoId": "aaaaaaaaaaa",
+                "menu": { "menuRenderer": { "items": [
+                    { "menuServiceItemRenderer": {
+                        "text": { "runs": [{ "text": "Not interested" }] },
+                        "serviceEndpoint": { "feedbackEndpoint": { "feedbackToken": "not-interested-token" } }
+                    } },
+                    { "menuServiceItemRenderer": {
+                        "text": { "simpleText": "Don't recommend channel" },
+                        "serviceEndpoint": { "feedbackEndpoint": { "feedbackToken": "channel-token" } }
+                    } }
+                ] } }
+            }
+        });
+        let mut found = std::collections::HashMap::new();
+        collect_recommendation_feedback(&page, &mut found);
+        let feedback = found.get("aaaaaaaaaaa").unwrap();
+        assert_eq!(feedback.not_interested.as_deref(), Some("not-interested-token"));
+        assert_eq!(feedback.block_channel.as_deref(), Some("channel-token"));
     }
 
     #[test]

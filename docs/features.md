@@ -23,6 +23,8 @@ Switch to **YouTube** for your home feed or **Disabled** to hide the tab. When s
 choose **Default** for uploads from the current channel or the anonymous mix. Your topics
 stay saved on this device whichever mode you choose.
 
+- **Remove or block recommendations**: right-click a video in **Recommended** (or use its **More** button) and choose **Remove from recommended** or **Don't recommend this channel**. The change applies immediately across YouTube home, custom topics and the anonymous mix, survives restarts, and offers **Undo** in a toast. When signed in and YouTube provides feedback tokens, the same action is sent to YouTube once the Undo window expires unless undone. **Settings → Recommendations** lists removed videos and blocked channels with **Restore**, **Unblock**, **Restore all** and **Unblock all** so choices can be reversed.
+
 ## Browsing
 
 - **Workspace tabs**: open a second tab with **Ctrl+T** (opens a fresh Home / Subscriptions page) or **Open in new tab** in any video's right-click/More menu, or hold Ctrl/Cmd and click a video row. The tab strip appears as soon as a second default-top tab exists, is always visible when placed on another side, stays visible after changing tab placement even back to Top with one tab, and can be hidden entirely with **Tab position → Hidden** (shortcuts and Ctrl+K switching still work). **Ctrl+W** closes the active tab (in Vim mode use **Ctrl+Shift+W** to keep Ctrl+W for resizing), **Ctrl+Shift+T** reopens recently closed tabs, and **Ctrl+Tab / Ctrl+Shift+Tab** or **Ctrl+1–9** switch. Each tab remembers its left page, channel/playlist, search, filter, scroll position, lower-pane tab and open video; the shared embedded player resumes that tab's video at its saved position, while account, Up next, downloads and caches stay app-wide. Settings → Appearance → **Tab position** places the strip at **Top**, **Bottom**, **Left** or **Right**; **Vertical tabs** switches between **Icons** (narrow initials rail), **Expanded** (wide names) and **Reveal on hover** (a slim edge that opens on hover). Truncated tab titles show the full video/page name on hover, close with the × in
@@ -156,7 +158,7 @@ stay saved on this device whichever mode you choose.
   in new tab** and **Play in separate window**, **Open in browser**, **Download** (or **Delete
   downloaded file** once saved), **Copy link** and **Copy link at current time** together, **Add
   to Up next** (or remove it),
-  **Save to Watch later**, and below a divider your own playlists in a scrolling list (the ones
+  **Remove from recommended** and **Don't recommend this channel** on Recommended rows, **Save to Watch later**, and below a divider your own playlists in a scrolling list (the ones
   YouTube's Save menu offers), ticked where the video already is; a filter field narrows the
   playlists, and clicking one adds the video or a ticked one removes it. History rows also offer
   **Remove from history**; open playlists offer **Remove from …**. Cast, Open in browser, Download,
@@ -390,7 +392,7 @@ restarts the current video in place. The footer repeats that no app restart is n
 | Playback | Max quality (480p–4K), autoplay, **audio only**, prefer hardware-friendly codecs (skip AV1), hardware decoding, Load videos ahead, hover controls on the video, mpv's own controls and hotkeys, **Skip sponsored segments** and its categories, **mpv source**, extra mpv options, default speed, subtitles (on/off, languages, auto-generated captions, size) |
 | Controls | Back / forward, Subscribe, Save to playlist, Watch later, Like, Dislike, Volume, Subtitles (under-player button), plus Cast, Share, Share at current time, Open in browser and Download as entries in the video's right-click menu, and the Cast command |
 | Browsing | Chapters, Description, Transcript, Comments and Watch later tabs, and **Views**, **upload date**, **likes and dislikes** (playing video), **subscriber counts** (channels) |
-| Recommendations | Source, comma-separated topics, **Mix topics evenly**, **Hide watched videos** |
+| Recommendations | Source, comma-separated topics, **Mix topics evenly**, **Hide watched videos**, and lists of removed recommended videos and blocked recommendation channels with Restore / Unblock actions |
 | Downloads | **Downloads tab** and download folder |
 | Notifications | Upload notifications and their check interval |
 | Shortcuts | Vim mode and the full keyboard shortcut list |

@@ -39,6 +39,7 @@ mod navigation;
 mod palette;
 mod playback;
 mod playlist_edit;
+mod recommendations;
 mod segments;
 mod session;
 mod settings;
@@ -125,6 +126,32 @@ pub(crate) struct PlaybackError {
     pub(crate) detail: Option<String>,
 }
 
+/// The last recommendation curation action, so its toast can restore it.
+pub(crate) struct RecommendationUndo {
+    pub(crate) message: String,
+    pub(crate) action: RecommendationUndoAction,
+    /// YouTube feedback token sent only after the undo window expires.
+    pub(crate) feedback_token: Option<String>,
+    /// Account/data generation when the action happened; stale feedback is never sent.
+    pub(crate) data_generation: u64,
+    pub(crate) at: Instant,
+}
+
+impl RecommendationUndo {
+    pub(crate) fn feedback_for(&self, data_generation: u64) -> Option<&str> {
+        if self.data_generation == data_generation {
+            self.feedback_token.as_deref()
+        } else {
+            None
+        }
+    }
+}
+
+pub(crate) enum RecommendationUndoAction {
+    Video(store::HiddenRecommendation),
+    Channel(store::BlockedRecommendationChannel),
+}
+
 /// The last History removal, enough to put the exact entry and its neighbors back.
 pub(crate) struct HistoryUndo {
     pub(crate) id: String,
@@ -185,6 +212,16 @@ pub(crate) struct GpuTube {
     /// A bottom scroll already requested the next recommendations page.
     pub(crate) recs_more_requested: bool,
     pub(crate) topics_changed: bool,
+    /// Locally removed videos and blocked channels for Recommended.
+    pub(crate) rec_filters: store::RecommendationFilters,
+    /// Recommendation filters are still loading from disk.
+    rec_filters_loading: bool,
+    /// Recommendation filter edits made while loading, replayed once the file arrives.
+    rec_filter_ops: Vec<store::RecommendationFilterOp>,
+    /// YouTube feedback tokens from the recommendation pages currently cached.
+    pub(crate) rec_feedback: HashMap<String, account::RecommendationFeedback>,
+    /// Last recommendation removal or channel block, for Undo.
+    pub(crate) rec_undo: Option<RecommendationUndo>,
     /// Watch later, for its tab under the player; fetched when the tab is first shown.
     pub(crate) watch_later: Load<Video>,
     /// Description of the video `description_for` (one item); fetched when its tab is first shown.
@@ -403,6 +440,8 @@ pub(crate) struct GpuTube {
     /// when the pointer was last on it: like the subscription menu, it closes by itself after the
     /// pointer has been away for 2 seconds.
     pub(crate) video_menu: Option<(Video, gpui::Point<Pixels>, bool, Instant)>,
+    /// Whether the open video menu belongs to a row in Recommended.
+    pub(crate) menu_in_recs: bool,
     /// Right-click menu of a playlist in the list of playlists (Cast); closes like the others.
     pub(crate) playlist_menu: Option<(Group, gpui::Point<Pixels>, Instant)>,
     /// Whether the open playlist menu was opened on the Playlists tab, where its entries are editable.
@@ -739,6 +778,11 @@ impl GpuTube {
             recs_next: None,
             recs_more_requested: false,
             topics_changed: false,
+            rec_filters: store::RecommendationFilters::default(),
+            rec_filters_loading: true,
+            rec_filter_ops: Vec::new(),
+            rec_feedback: HashMap::new(),
+            rec_undo: None,
             watch_later: Load::Idle,
             description: Load::Idle,
             description_for: None,
@@ -812,6 +856,7 @@ impl GpuTube {
             right_collapsed: false,
             channel_menu: None,
             video_menu: None,
+            menu_in_recs: false,
             playlist_menu: None,
             playlist_menu_editable: false,
             confirm_delete_playlist: None,
@@ -1002,6 +1047,12 @@ impl GpuTube {
                 .ok();
         })
         .detach();
+        let rec_filters = blocking::unblock(store::RecommendationFilters::load);
+        cx.spawn(async move |this, cx| {
+            let filters = rec_filters.await;
+            this.update(cx, |this, cx| this.finish_rec_filters_load(filters, cx)).ok();
+        })
+        .detach();
         if deduped_local_subs {
             let rx = store::save_data_queued("local_subscriptions", app.local_subs.clone());
             blocking::unblock(move || {
@@ -1066,6 +1117,10 @@ impl GpuTube {
         let now = std::time::Instant::now();
         if self.history_undo.as_ref().is_some_and(|u| u.at.elapsed() > Duration::from_secs(15)) {
             self.history_undo = None;
+            cx.notify();
+        }
+        if self.rec_undo.as_ref().is_some_and(|u| u.at.elapsed() > Duration::from_secs(15)) {
+            self.expire_recommendation_undo(cx);
             cx.notify();
         }
         match (&self.notice, &self.notice_seen) {

@@ -966,6 +966,7 @@ impl GpuTube {
         self.recs = Load::Idle;
         self.recs_next = None;
         self.recs_more_requested = false;
+        self.rec_feedback.clear();
         self.load_recs(cx);
         cx.notify();
     }
@@ -977,6 +978,7 @@ impl GpuTube {
         }
         self.recs_next = None;
         self.recs_more_requested = false;
+        self.rec_feedback.clear();
         if self.settings.custom_recs {
             let topics = yt::parse_topics(&self.settings.rec_topics);
             if topics.is_empty() {
@@ -992,7 +994,7 @@ impl GpuTube {
                 |s| &mut s.recs,
                 None,
                 Refresh::Replace,
-                move |cfg, on| yt::topic_recommendations(cfg, topics, mix, on).map(|_| None::<String>),
+                move |cfg, on| yt::topic_recommendations(cfg, topics, mix, on).map(|_| yt::RecommendationPage::default()),
                 |_, _| {},
             );
             return;
@@ -1021,14 +1023,17 @@ impl GpuTube {
             move |cfg, on| {
                 if auth {
                     match yt::recommendations_first(cfg, 60, on) {
-                        Ok(next) => return Ok(next),
+                        Ok(page) => return Ok(page),
                         Err(e) if channel.is_none() => return Err(e),
                         Err(_) => {}
                     }
                 }
-                yt::channel_uploads(cfg, &channel.unwrap(), on).map(|_| None)
+                yt::channel_uploads(cfg, &channel.unwrap(), on).map(|_| yt::RecommendationPage::default())
             },
-            |this, next| this.recs_next = next,
+            |this, page| {
+                this.recs_next = page.next;
+                this.rec_feedback = page.feedback;
+            },
         );
     }
 
@@ -1051,7 +1056,7 @@ impl GpuTube {
         });
     }
 
-    fn load_more_recs(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn load_more_recs(&mut self, cx: &mut Context<Self>) {
         let Some(token) = self.recs_next.clone() else {
             self.recs_more_requested = false;
             return;
@@ -1073,8 +1078,9 @@ impl GpuTube {
                     }
                 })
             },
-            |this, next| {
-                this.recs_next = next.filter(|next| Some(next) != this.recs_next.as_ref());
+            |this, page| {
+                this.recs_next = page.next.filter(|next| Some(next) != this.recs_next.as_ref());
+                this.merge_recommendation_feedback(page.feedback);
                 this.recs_more_requested = false;
             },
         );

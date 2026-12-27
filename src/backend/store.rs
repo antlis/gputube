@@ -3,6 +3,8 @@
 use crate::backend::auth::Auth;
 use crate::backend::yt::{Group, Video};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -433,6 +435,241 @@ impl LocalPlaylists {
 
     pub fn watch_later(&self) -> Vec<Video> {
         self.get("WL").map(|p| p.videos.clone()).unwrap_or_default()
+    }
+}
+
+/// A video removed from Recommended, kept with enough metadata to show in Settings.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub(crate) struct HiddenRecommendation {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub channel: Option<String>,
+}
+
+/// A channel blocked from Recommended. Both name and URL are kept because YouTube feeds
+/// sometimes omit one; matching either one keeps the block effective across sources.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub(crate) struct BlockedRecommendationChannel {
+    pub name: String,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// Locally hidden recommendation videos and blocked recommendation channels.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct RecommendationFilters {
+    pub hidden_videos: Vec<HiddenRecommendation>,
+    pub blocked_channels: Vec<BlockedRecommendationChannel>,
+    /// Channel display name → canonical channel key seen this session; `None` means ambiguous.
+    #[serde(skip)]
+    channel_aliases: RefCell<HashMap<String, Option<String>>>,
+}
+
+/// An edit made while persisted recommendation filters were still loading.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum RecommendationFilterOp {
+    HideVideo(HiddenRecommendation),
+    RestoreVideo(String),
+    ClearHiddenVideos,
+    BlockChannel(BlockedRecommendationChannel),
+    UnblockChannel(BlockedRecommendationChannel),
+    ClearBlockedChannels,
+}
+
+/// Canonical channel page key (channel id, handle, or legacy path) without host,
+/// query, or tab suffix. Returns `None` for non-YouTube or unparseable URLs.
+fn channel_url_key(url: Option<&str>) -> Option<String> {
+    let parsed = url::Url::parse(url?.trim()).ok()?;
+    let host = parsed.host_str()?.trim_start_matches("www.").trim_start_matches("m.");
+    if host != "youtube.com" {
+        return None;
+    }
+    let mut path = parsed.path().trim_end_matches('/').to_string();
+    for suffix in ["/videos", "/shorts", "/streams"] {
+        if let Some(stripped) = path.strip_suffix(suffix) {
+            path = stripped.to_string();
+            break;
+        }
+    }
+    let path = path.trim_end_matches('/');
+    if let Some(rest) = path.strip_prefix("/channel/") {
+        let id = rest.split('/').next().filter(|id| !id.is_empty())?;
+        return Some(format!("channel:{id}"));
+    }
+    for prefix in ["/@", "/c/", "/user/"] {
+        if let Some(rest) = path.strip_prefix(prefix) {
+            let segment = rest.split('/').next().filter(|s| !s.is_empty())?;
+            return Some(format!("{prefix}{segment}").to_lowercase());
+        }
+    }
+    None
+}
+
+fn channel_name_key(name: &str) -> Option<String> {
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_lowercase())
+}
+
+impl RecommendationFilters {
+    fn learn_channel(&self, name: &str, key: &str) {
+        let Some(name) = channel_name_key(name) else { return };
+        let mut aliases = self.channel_aliases.borrow_mut();
+        let entry = aliases.entry(name).or_insert_with(|| Some(key.to_string()));
+        if entry.as_deref().is_some_and(|known| known != key) {
+            *entry = None;
+        }
+    }
+
+    /// Resolve a missing channel URL by a previously observed identity for this display name.
+    /// If only blocked records provide the identity, require all matching records to agree.
+    fn inferred_channel_key(&self, name: &str) -> Option<String> {
+        let normalized = channel_name_key(name)?;
+        let observed = self.channel_aliases.borrow().get(&normalized).cloned();
+        if matches!(observed, Some(None)) {
+            return None;
+        }
+        let mut keys: Vec<String> = self
+            .blocked_channels
+            .iter()
+            .filter(|blocked| channel_name_key(&blocked.name).as_deref() == Some(normalized.as_str()))
+            .filter_map(|blocked| channel_url_key(blocked.url.as_deref()))
+            .collect();
+        if let Some(Some(known)) = observed {
+            keys.push(known);
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        (keys.len() == 1).then(|| keys.pop().unwrap())
+    }
+    pub(crate) fn load() -> Self {
+        load_data("recommendation_filters").unwrap_or_default()
+    }
+
+    /// Replace with persisted filters, then replay edits made while loading in order so removals
+    /// and undos are not reverted by the loaded file.
+    pub(crate) fn merge_loaded(&mut self, loaded: Self, ops: &[RecommendationFilterOp]) {
+        let aliases = self.channel_aliases.borrow().clone();
+        *self = loaded;
+        for (name, key) in aliases {
+            match key {
+                Some(key) => self.learn_channel(&name, &key),
+                None => {
+                    self.channel_aliases.borrow_mut().insert(name, None);
+                }
+            }
+        }
+        for op in ops {
+            self.apply_op(op);
+        }
+    }
+
+    fn apply_op(&mut self, op: &RecommendationFilterOp) {
+        match op {
+            RecommendationFilterOp::HideVideo(record) => {
+                if !self.video_hidden(&record.id) {
+                    self.hidden_videos.insert(0, record.clone());
+                }
+            }
+            RecommendationFilterOp::RestoreVideo(id) => {
+                self.restore_video(id);
+            }
+            RecommendationFilterOp::ClearHiddenVideos => {
+                self.clear_hidden_videos();
+            }
+            RecommendationFilterOp::BlockChannel(record) => {
+                if !self.blocked_channels.contains(record) {
+                    self.blocked_channels.insert(0, record.clone());
+                }
+            }
+            RecommendationFilterOp::UnblockChannel(record) => {
+                self.unblock_channel(record);
+            }
+            RecommendationFilterOp::ClearBlockedChannels => {
+                self.clear_blocked_channels();
+            }
+        }
+    }
+
+    /// Persist through the shared store writer so UI handlers never block and edits apply in order.
+    pub(crate) fn save(&self) {
+        let _ = save_data_queued("recommendation_filters", self.clone());
+    }
+
+    pub(crate) fn video_hidden(&self, id: &str) -> bool {
+        self.hidden_videos.iter().any(|v| v.id == id)
+    }
+
+    pub(crate) fn channel_blocked(&self, video: &Video) -> bool {
+        let url = channel_url_key(video.channel_url.as_deref());
+        let name = video.channel.as_deref().map(str::trim).filter(|name| !name.is_empty());
+        if let (Some(name), Some(url)) = (name, url.as_deref()) {
+            self.learn_channel(name, url);
+        }
+        let inferred = if url.is_none() { name.and_then(|name| self.inferred_channel_key(name)) } else { None };
+        self.blocked_channels.iter().any(|blocked| {
+            let blocked_url = channel_url_key(blocked.url.as_deref());
+            match (url.as_deref(), blocked_url.as_deref()) {
+                (Some(video), Some(blocked)) => video == blocked,
+                // Incomplete metadata can still match a blocked URL when the channel name maps to one identity.
+                (None, Some(blocked)) => inferred.as_deref() == Some(blocked),
+                // Legacy records without a URL can only be matched by name.
+                (_, None) => name.is_some_and(|name| blocked.name.trim().eq_ignore_ascii_case(name)),
+            }
+        })
+    }
+
+    pub(crate) fn hides(&self, video: &Video) -> bool {
+        self.video_hidden(&video.id) || self.channel_blocked(video)
+    }
+
+    pub(crate) fn hide_video(&mut self, video: &Video) -> Option<HiddenRecommendation> {
+        if self.video_hidden(&video.id) {
+            return None;
+        }
+        let record = HiddenRecommendation {
+            id: video.id.clone(),
+            title: video.title.clone(),
+            channel: video.channel.clone(),
+        };
+        self.hidden_videos.insert(0, record.clone());
+        Some(record)
+    }
+
+    pub(crate) fn restore_video(&mut self, id: &str) -> bool {
+        let before = self.hidden_videos.len();
+        self.hidden_videos.retain(|v| v.id != id);
+        self.hidden_videos.len() != before
+    }
+
+    pub(crate) fn clear_hidden_videos(&mut self) -> bool {
+        let had = !self.hidden_videos.is_empty();
+        self.hidden_videos.clear();
+        had
+    }
+
+    pub(crate) fn block_channel(&mut self, video: &Video) -> Option<BlockedRecommendationChannel> {
+        if self.channel_blocked(video) {
+            return None;
+        }
+        let name = video.channel.as_deref().map(str::trim).filter(|name| !name.is_empty()).map(str::to_string)
+            .or_else(|| video.channel_url.clone())?;
+        let record = BlockedRecommendationChannel { name, url: video.channel_url.clone() };
+        self.blocked_channels.insert(0, record.clone());
+        Some(record)
+    }
+
+    pub(crate) fn unblock_channel(&mut self, channel: &BlockedRecommendationChannel) -> bool {
+        let before = self.blocked_channels.len();
+        self.blocked_channels.retain(|c| c != channel);
+        self.blocked_channels.len() != before
+    }
+
+    pub(crate) fn clear_blocked_channels(&mut self) -> bool {
+        let had = !self.blocked_channels.is_empty();
+        self.blocked_channels.clear();
+        had
     }
 }
 
@@ -1041,6 +1278,152 @@ mod tests {
         assert!(lists.delete(&id));
         assert!(lists.get(&id).is_none());
         assert!(!lists.delete("WL"));
+    }
+
+    #[test]
+    fn recommendation_filters_hide_videos_and_block_channels() {
+        let video = Video {
+            id: "aaaaaaaaaaa".into(),
+            title: "Suggested".into(),
+            channel: Some("Example Channel".into()),
+            channel_url: Some("https://www.youtube.com/channel/UCexample/".into()),
+            duration: None,
+            short: false,
+            views: None,
+            watched: None,
+            live: false,
+        };
+        let same_channel = Video { id: "bbbbbbbbbbb".into(), channel_url: None, ..video.clone() };
+        let same_channel_page = Video {
+            id: "ccccccccccc".into(),
+            channel_url: Some("https://www.youtube.com/channel/UCexample/videos?si=123".into()),
+            ..video.clone()
+        };
+        let different_channel_same_name = Video {
+            id: "ddddddddddd".into(),
+            channel_url: Some("https://www.youtube.com/channel/UCother/".into()),
+            ..video.clone()
+        };
+        let mut filters = RecommendationFilters::default();
+        assert!(!filters.hides(&video));
+        assert!(filters.hide_video(&video).is_some());
+        assert!(filters.hides(&video));
+        assert!(filters.hide_video(&video).is_none());
+        let blocked = filters.block_channel(&video).unwrap();
+        assert!(filters.hides(&same_channel));
+        assert!(filters.hides(&same_channel_page));
+        assert!(!filters.hides(&different_channel_same_name));
+        assert!(filters.block_channel(&video).is_none());
+        let mut name_only = RecommendationFilters::default();
+        name_only.blocked_channels.push(BlockedRecommendationChannel { name: "Example Channel".into(), url: None });
+        assert!(name_only.channel_blocked(&same_channel));
+        assert!(filters.restore_video(&video.id));
+        assert!(!filters.video_hidden(&video.id));
+        assert!(filters.hides(&video)); // the channel is still blocked
+        assert!(filters.unblock_channel(&blocked));
+        assert!(!filters.hides(&same_channel));
+        assert!(!filters.hides(&video));
+    }
+
+    #[test]
+    fn url_less_recommendations_use_known_channel_identity() {
+        let filters = RecommendationFilters {
+            blocked_channels: vec![BlockedRecommendationChannel {
+                name: "Example Channel".into(),
+                url: Some("https://www.youtube.com/channel/UCexample".into()),
+            }],
+            ..Default::default()
+        };
+        let url_less = Video {
+            id: "aaaaaaaaaaa".into(),
+            title: "Suggested".into(),
+            channel: Some("Example Channel".into()),
+            channel_url: None,
+            duration: None,
+            short: false,
+            views: None,
+            watched: None,
+            live: false,
+        };
+        let other = Video {
+            id: "bbbbbbbbbbb".into(),
+            channel_url: Some("https://www.youtube.com/channel/UCother".into()),
+            ..url_less.clone()
+        };
+        assert!(filters.channel_blocked(&url_less));
+        assert!(!filters.channel_blocked(&other));
+        assert!(!filters.channel_blocked(&url_less));
+    }
+
+    #[test]
+    fn merging_loaded_recommendation_filters_keeps_changes_made_during_load() {
+        let new_video = HiddenRecommendation {
+            id: "new".into(),
+            title: "New".into(),
+            channel: None,
+        };
+        let new_channel = BlockedRecommendationChannel {
+            name: "New Channel".into(),
+            url: None,
+        };
+        let ops = vec![
+            RecommendationFilterOp::HideVideo(new_video.clone()),
+            RecommendationFilterOp::BlockChannel(new_channel.clone()),
+        ];
+        let mut loaded = RecommendationFilters::default();
+        loaded.hidden_videos.push(new_video);
+        loaded.hidden_videos.push(HiddenRecommendation {
+            id: "old".into(),
+            title: "Old".into(),
+            channel: None,
+        });
+        loaded.blocked_channels.push(new_channel);
+        loaded.blocked_channels.push(BlockedRecommendationChannel {
+            name: "Old Channel".into(),
+            url: Some("https://www.youtube.com/channel/UCold".into()),
+        });
+        let mut current = RecommendationFilters::default();
+
+        current.merge_loaded(loaded, &ops);
+
+        assert_eq!(
+            current.hidden_videos.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+            vec!["new", "old"]
+        );
+        assert_eq!(
+            current.blocked_channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec!["New Channel", "Old Channel"]
+        );
+    }
+
+    #[test]
+    fn undo_during_recommendation_filter_load_is_not_reverted() {
+        let video = HiddenRecommendation {
+            id: "old".into(),
+            title: "Old".into(),
+            channel: None,
+        };
+        let channel = BlockedRecommendationChannel {
+            name: "Old Channel".into(),
+            url: Some("https://www.youtube.com/channel/UCold".into()),
+        };
+        let loaded = RecommendationFilters {
+            hidden_videos: vec![video.clone()],
+            blocked_channels: vec![channel.clone()],
+            ..RecommendationFilters::default()
+        };
+        let ops = vec![
+            RecommendationFilterOp::HideVideo(video.clone()),
+            RecommendationFilterOp::RestoreVideo(video.id),
+            RecommendationFilterOp::BlockChannel(channel.clone()),
+            RecommendationFilterOp::UnblockChannel(channel),
+        ];
+        let mut current = RecommendationFilters::default();
+
+        current.merge_loaded(loaded, &ops);
+
+        assert!(current.hidden_videos.is_empty());
+        assert!(current.blocked_channels.is_empty());
     }
 
     #[test]

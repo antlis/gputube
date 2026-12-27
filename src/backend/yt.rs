@@ -383,6 +383,10 @@ struct Entry {
     #[serde(default)]
     uploader_url: Option<String>,
     #[serde(default)]
+    channel_id: Option<String>,
+    #[serde(default)]
+    uploader_id: Option<String>,
+    #[serde(default)]
     duration: Option<f64>,
     #[serde(default)]
     view_count: Option<u64>,
@@ -672,7 +676,9 @@ fn to_video(e: Entry) -> Option<Video> {
         title: e.title.unwrap_or_else(|| id.clone()),
         id,
         channel: e.channel.or(e.uploader),
-        channel_url: e.channel_url.or(e.uploader_url),
+        channel_url: e.channel_url
+            .or(e.uploader_url)
+            .or_else(|| e.channel_id.or(e.uploader_id).filter(|id| id.starts_with("UC")).map(|id| format!("https://www.youtube.com/channel/{id}"))),
         duration: e.duration,
         views: if live { e.concurrent_view_count } else { e.view_count },
         watched: None,
@@ -976,9 +982,16 @@ pub fn history_more(cfg: &Config, account: Option<Arc<Account>>, token: &str, li
     Ok(page.next)
 }
 
+/// A page of recommendations plus YouTube's continuation and per-video feedback tokens.
+#[derive(Clone, Debug, Default)]
+pub struct RecommendationPage {
+    pub next: Option<String>,
+    pub feedback: std::collections::HashMap<String, crate::backend::account::RecommendationFeedback>,
+}
+
 /// The signed-in home feed's first page, with its continuation token for later scrolls. Falls
 /// back to yt-dlp's `:ytrec` (which has no continuation) if InnerTube has nothing usable.
-pub fn recommendations_first(cfg: &Config, limit: usize, on: &mut dyn FnMut(Video)) -> Result<Option<String>, String> {
+pub fn recommendations_first(cfg: &Config, limit: usize, on: &mut dyn FnMut(Video)) -> Result<RecommendationPage, String> {
     let start = std::time::Instant::now();
     let result = crate::backend::account::with_shared(cfg, |a| a.browse_page(Some("FEwhat_to_watch"), None, limit));
     match result {
@@ -988,21 +1001,21 @@ pub fn recommendations_first(cfg: &Config, limit: usize, on: &mut dyn FnMut(Vide
                 on(video);
             }
             timing(&format!("innertube recommendations ({count})"), start);
-            Ok(page.next)
+            Ok(RecommendationPage { next: page.next, feedback: page.feedback })
         }
         Err(e) if e == crate::backend::account::SIGNED_OUT => Err(e),
         other => {
             if let Err(e) = other {
                 timing(&format!("innertube recommendations failed ({e})"), start);
             }
-            videos(cfg, ":ytrec", limit, on).map(|_| None)
+            videos(cfg, ":ytrec", limit, on).map(|_| RecommendationPage::default())
         }
     }
 }
 
 /// One later page of the signed-in home feed from the token `recommendations_first` or an
 /// earlier call returned.
-pub fn recommendations_more(cfg: &Config, token: &str, limit: usize, on: &mut dyn FnMut(Video)) -> Result<Option<String>, String> {
+pub fn recommendations_more(cfg: &Config, token: &str, limit: usize, on: &mut dyn FnMut(Video)) -> Result<RecommendationPage, String> {
     let start = std::time::Instant::now();
     let page = crate::backend::account::with_shared(cfg, |a| a.browse_page(None, Some(token), limit))?;
     let count = page.videos.len();
@@ -1010,7 +1023,12 @@ pub fn recommendations_more(cfg: &Config, token: &str, limit: usize, on: &mut dy
         on(video);
     }
     timing(&format!("innertube recommendations more ({count})"), start);
-    Ok(page.next)
+    Ok(RecommendationPage { next: page.next, feedback: page.feedback })
+}
+
+/// Send YouTube's own negative recommendation feedback for a token from `RecommendationPage`.
+pub fn recommendation_feedback(cfg: &Config, token: &str) -> Result<(), String> {
+    crate::backend::account::with_shared(cfg, |a| a.recommendation_feedback(token))
 }
 
 /// Fallback "recommendations" without login: latest uploads of the given channel.
@@ -2145,6 +2163,19 @@ mod tests {
         answer["title"] = "Sample".into();
         answer["is_live"] = true.into();
         assert!(parse(&answer).is_none());
+    }
+
+    #[test]
+    fn entry_channel_id_supplies_channel_url() {
+        let entry: Entry = serde_json::from_value(serde_json::json!({
+            "id": "jNQXAC9IVRw",
+            "title": "Sample",
+            "channel": "Creator",
+            "channel_id": "UCabc123"
+        }))
+        .unwrap();
+        let video = to_video(entry).unwrap();
+        assert_eq!(video.channel_url.as_deref(), Some("https://www.youtube.com/channel/UCabc123"));
     }
 
     fn video(short: bool, duration: f64) -> Video {
