@@ -233,7 +233,7 @@ impl GpuTube {
                 }
             }
             Tab::Search => matches!(self.search, Load::Ready(_)),
-            Tab::Downloads => !self.library_loading,
+            Tab::Downloads => self.startup_content_started && !self.library_loading,
             _ => false,
         }
     }
