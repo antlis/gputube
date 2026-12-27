@@ -48,6 +48,23 @@ The map of the code, how it fits together and where new code goes: [ARCHITECTURE
   heading, bump `version` in Cargo.toml (and let Cargo.lock follow), commit "Release X.Y.Z",
   then tag it: `git tag -a vX.Y.Z -m "gputube X.Y.Z"`. Push the tag only when asked.
 
+## Issues
+Use the software-factory format so an agent can pick up an issue without asking for missing details.
+Bodies use `##` sections in this order (GitHub forms: `.github/ISSUE_TEMPLATE/bug.yml`, `feature.yml`):
+
+- `## Problem` — what is wrong or missing, current behavior and scope. Bugs add
+  `## Reproduction`, `## Expected behavior` and `## Actual behavior`.
+- `## Acceptance criteria` — observable results that make the issue done.
+- `## Affected surface` — UI/backend areas, files, settings, docs or packaging touched.
+- `## Constraints` — safety and scope limits (fixture-only tests, no real account data, no UI-thread blocking).
+- `## Verification` — unit/UI tests, fixtures, manual checks or measurements expected.
+- `## Notes` / `## References` — optional background, design detail, related issues and docs.
+
+Keep titles imperative and specific. Describe the desired behavior directly; do not name or
+compare against other apps or competitors. Write `Not specified — needs triage.` for unknown
+fields instead of inventing requirements; an issue is ready for factory work only when every
+required section is filled.
+
 ## Conventions
 - Minimal, surgical changes; match the surrounding style and comment density.
 - Don't commit or push unless asked.
