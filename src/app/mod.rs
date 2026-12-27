@@ -563,6 +563,8 @@ pub(crate) struct GpuTube {
     pub(crate) gpu_opt_in: bool,
     pub(crate) gpu_fallback: Option<String>,
     pub(crate) gpu_wake: async_channel::Sender<()>,
+    /// GPU videos whose render thread is stopping; their GPUI textures are destroyed once it exits.
+    pub(crate) gpu_cleanups: Vec<crate::platform::GpuShutdown>,
     /// The last-watched video has been loaded (paused) into mpv at startup.
     pub(crate) preloaded: bool,
     /// The video the pointer rests on, and when each video was last resolved ahead of time.
@@ -1076,6 +1078,7 @@ impl GpuTube {
             gpu_opt_in,
             gpu_fallback,
             gpu_wake,
+            gpu_cleanups: Vec::new(),
         };
         cx.spawn(async move |this, cx| {
             while gpu_wake_rx.recv().await.is_ok() {
@@ -1162,8 +1165,18 @@ impl GpuTube {
     }
 
     pub(crate) fn tick(&mut self, state: Option<player::State>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.gpu_cleanups.is_empty() {
+            let cleanups = std::mem::take(&mut self.gpu_cleanups);
+            for cleanup in cleanups {
+                if cleanup.finished() {
+                    cleanup.destroy(window);
+                } else {
+                    self.gpu_cleanups.push(cleanup);
+                }
+            }
+        }
         if self.embed.as_ref().is_some_and(|e| e.borrow().gpu_error().is_some()) {
-            self.fallback_gpu(window, cx);
+            self.fallback_gpu(cx);
             return;
         }
         self.ticks += 1;

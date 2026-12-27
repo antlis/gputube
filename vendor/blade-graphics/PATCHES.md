@@ -1,0 +1,10 @@
+Patched from crates.io blade-graphics 0.7.1 for the opt-in GPU video textures (`#190`):
+
+- `src/vulkan/{init,mod}.rs`: enable `VK_KHR_external_semaphore`/`_fd` when the adapter
+  supports it, create/export opaque-FD Vulkan semaphores (`ExternalSemaphore`), and destroy
+  them.
+- `src/vulkan/mod.rs`: `CommandEncoder::wait_external_semaphore` and
+  `signal_external_semaphore` add binary semaphore waits/signals to the frame's queue submit.
+  GPUI waits for the producer's semaphore before sampling a new video frame and signals the
+  slot's return semaphore after that frame; the GL producer waits for the return signal before
+  overwriting the slot.

@@ -701,11 +701,12 @@ pub fn set_window(_: &gpui::Window) {}
 impl Embed {
     /// None if there is no window to put the video in yet (X11: not in the window manager's list).
     /// The second value explains why the opt-in GPU path fell back to the native window.
-    pub fn cleanup(&mut self, _window: &mut gpui::Window) {
+    pub fn cleanup(&mut self) -> Option<crate::platform::GpuShutdown> {
         #[cfg(target_os = "linux")]
         if let Self::Gpu(video) = self {
-            video.shutdown(_window);
+            return Some(video.begin_shutdown());
         }
+        None
     }
 
     pub fn new(gpu: bool, wake: async_channel::Sender<()>) -> (Option<Self>, Option<String>) {

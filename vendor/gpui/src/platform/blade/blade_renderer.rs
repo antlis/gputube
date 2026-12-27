@@ -357,6 +357,16 @@ pub struct BladeSurfaceConfig {
 // so that they are shared between windows. E.g. `pipelines`.
 // But that is complicated by the fact that pipelines depend on
 // the format and alpha mode.
+#[cfg(target_os = "linux")]
+struct GpuTextureEntry {
+    texture: gpu::Texture,
+    view: gpu::TextureView,
+    ready: gpu::ExternalSemaphore,
+    done: gpu::ExternalSemaphore,
+    /// Last producer frame sequence submitted to the GPU for this texture.
+    last_seq: u32,
+}
+
 pub struct BladeRenderer {
     gpu: Arc<gpu::Context>,
     surface: gpu::Surface,
@@ -369,7 +379,7 @@ pub struct BladeRenderer {
     atlas_sampler: gpu::Sampler,
     video_sampler: gpu::Sampler,
     #[cfg(target_os = "linux")]
-    gpu_textures: HashMap<u32, (gpu::Texture, gpu::TextureView)>,
+    gpu_textures: HashMap<u32, GpuTextureEntry>,
     #[cfg(target_os = "linux")]
     next_gpu_texture_id: u32,
     #[cfg(target_os = "macos")]
@@ -707,6 +717,21 @@ impl BladeRenderer {
             this.gpu.destroy_texture_view(view);
             this.gpu.destroy_texture(texture);
         };
+        let (ready, ready_fd) = match self.gpu.create_external_semaphore() {
+            Ok(pair) => pair,
+            Err(e) => {
+                cleanup(self);
+                anyhow::bail!("create external semaphore: {e}");
+            }
+        };
+        let (done, done_fd) = match self.gpu.create_external_semaphore() {
+            Ok(pair) => pair,
+            Err(e) => {
+                self.gpu.destroy_external_semaphore(ready);
+                cleanup(self);
+                anyhow::bail!("create external semaphore: {e}");
+            }
+        };
         let gpu::ExternalMemorySource::Fd(Some(fd)) = self
             .gpu
             .get_external_texture_source(texture)
@@ -721,14 +746,21 @@ impl BladeRenderer {
         let len = unsafe { libc::lseek(std::os::fd::AsRawFd::as_raw_fd(&owned), 0, libc::SEEK_END) };
         if len <= 0 {
             drop(owned);
+            self.gpu.destroy_external_semaphore(ready);
+            self.gpu.destroy_external_semaphore(done);
             cleanup(self);
             anyhow::bail!("could not measure the external texture allocation");
         }
+        // SAFETY: both descriptors were exported from live Vulkan semaphores.
+        let ready_fd = unsafe { OwnedFd::from_raw_fd(ready_fd) };
+        let done_fd = unsafe { OwnedFd::from_raw_fd(done_fd) };
         self.next_gpu_texture_id += 1;
-        self.gpu_textures.insert(id.0, (texture, view));
+        self.gpu_textures.insert(id.0, GpuTextureEntry { texture, view, ready, done, last_seq: 0 });
         Ok(ExternalGpuTexture {
             id,
             fd: owned,
+            ready_fd,
+            done_fd,
             len: len as u64,
             width,
             height,
@@ -737,9 +769,11 @@ impl BladeRenderer {
 
     #[cfg(target_os = "linux")]
     pub fn destroy_gpu_texture(&mut self, id: GpuTextureId) {
-        if let Some((texture, view)) = self.gpu_textures.remove(&id.0) {
-            self.gpu.destroy_texture_view(view);
-            self.gpu.destroy_texture(texture);
+        if let Some(entry) = self.gpu_textures.remove(&id.0) {
+            self.gpu.destroy_texture_view(entry.view);
+            self.gpu.destroy_texture(entry.texture);
+            self.gpu.destroy_external_semaphore(entry.ready);
+            self.gpu.destroy_external_semaphore(entry.done);
         }
     }
 
@@ -750,9 +784,11 @@ impl BladeRenderer {
         self.gpu.destroy_sampler(self.video_sampler);
         #[cfg(target_os = "linux")]
         {
-            for (_, (texture, view)) in self.gpu_textures.drain() {
-                self.gpu.destroy_texture_view(view);
-                self.gpu.destroy_texture(texture);
+            for (_, entry) in self.gpu_textures.drain() {
+                self.gpu.destroy_texture_view(entry.view);
+                self.gpu.destroy_texture(entry.texture);
+                self.gpu.destroy_external_semaphore(entry.ready);
+                self.gpu.destroy_external_semaphore(entry.done);
             }
         }
         self.instance_belt.destroy(&self.gpu);
@@ -792,6 +828,8 @@ impl BladeRenderer {
             pad: 0,
         };
 
+        let mut external_waits = Vec::new();
+        let mut external_signals = Vec::new();
         let mut pass = self.command_encoder.render(
             "main",
             gpu::RenderTargetSet {
@@ -944,9 +982,21 @@ impl BladeRenderer {
                     encoder.draw(0, 4, 0, sprites.len() as u32);
                 }
                 PrimitiveBatch::GpuTextures { texture_id, quads } => {
-                    let Some(&(_, view)) = self.gpu_textures.get(&texture_id) else {
+                    let Some(entry) = self.gpu_textures.get_mut(&texture_id) else {
                         continue;
                     };
+                    let frame_seq = quads
+                        .iter()
+                        .find_map(|quad| (quad.pad_b != 0).then_some(quad.pad_b))
+                        .unwrap_or(0);
+                    let view = entry.view;
+                    if frame_seq != 0 && frame_seq != entry.last_seq {
+                        entry.last_seq = frame_seq;
+                        if !external_waits.contains(&entry.ready) {
+                            external_waits.push(entry.ready);
+                            external_signals.push(entry.done);
+                        }
+                    }
                     let instance_buf =
                         unsafe { self.instance_belt.alloc_typed(quads, &self.gpu) };
                     let mut encoder = pass.with(&self.pipelines.gpu_textures);
@@ -1054,6 +1104,12 @@ impl BladeRenderer {
         }
         drop(pass);
 
+        for semaphore in external_waits {
+            self.command_encoder.wait_external_semaphore(semaphore);
+        }
+        for semaphore in external_signals {
+            self.command_encoder.signal_external_semaphore(semaphore);
+        }
         self.command_encoder.present(frame);
         let sync_point = self.gpu.submit(&mut self.command_encoder);
 

@@ -24,16 +24,23 @@ shape hole in the video window. This experiment samples video textures inside GP
 3. **Frames.** mpv's render update callback wakes the render thread; it renders into a free
    framebuffer with `MPV_RENDER_PARAM_OPENGL_FBO` and `MPV_RENDER_PARAM_FLIP_Y=0` (the shared
    Vulkan texture is sampled directly with normal UVs, so this flip gives an upright image),
-   calls `glFinish` and `mpv_render_context_report_swap`. The slot is marked ready and the UI is
-   woken over an `async_channel`.
+   signals the slot's Vulkan exportable `ready` semaphore (`glSignalSemaphoreEXT`) and calls
+   `mpv_render_context_report_swap`; an external semaphore carries the release to Vulkan (no
+   per-frame `glFinish`/readback). The slot is marked ready and the UI is woken over an
+   `async_channel`. Before overwriting a used slot the GL thread waits the slot's `done`
+   semaphore (`glWaitSemaphoreEXT`), which Blade signals after sampling the slot.
 4. **Consumption.** `GpuVideo::paint` (called from the player's canvas paint) adopts the ready
    slot as `current` and calls `Window::paint_gpu_texture`, which fits the frame into the pane
    and paints a black backdrop behind it. GPUI inserts a `GpuTextureQuad` primitive; Blade
    samples it with a dedicated shader pipeline and content mask. Slots are never sampled and
    written at once: the producer only picks a slot that is neither `current` nor `ready`, and the
-   UI clears `ready` when it adopts the frame. Slot creation and import acknowledge back to the
-   UI asynchronously; the UI thread only destroys old textures once the render thread confirms
-   the new ones are imported, and never waits for the render thread.
+   UI clears `ready` when it adopts the frame. Each adopted frame carries a monotonic frame
+   sequence in the quad, so Blade waits the producer semaphore and signals the reuse semaphore
+   once per produced frame; GPUI's repeated presentation of the same scene (it re-presents the
+   last frame for one second after input) does not wait or signal a binary semaphore twice. Slot
+   creation and import acknowledge back to the UI asynchronously; the UI thread only destroys
+   old textures once the render thread confirms the new ones are imported, and never waits for
+   the render thread.
 5. **Overlays and input.** Because video is now an ordinary GPUI primitive at the back of the
    player canvas, the existing loading/PiP overlays, Quick jump, help, player menus and dialogs
    draw above it without holes or visibility toggles. The pointer layer still forwards hover
@@ -52,8 +59,11 @@ shape hole in the video window. This experiment samples video textures inside GP
 - `vendor/gpui/src/gpu_texture.rs`: `GpuTextureId` and Linux `ExternalGpuTexture`.
 - `vendor/gpui/src/scene.rs`, `window.rs`, `platform.rs`: `GpuTextureQuad` primitive,
   `Window::create_gpu_texture`/`destroy_gpu_texture`/`paint_gpu_texture`, platform hooks.
-- `vendor/gpui/src/platform/blade/blade_renderer.rs`, `shaders.wgsl`: external texture creation,
-  GPU texture pipeline and draw batch.
+- `vendor/blade-graphics/src/vulkan/{init,mod}.rs`: patched Blade copy that enables
+  `VK_KHR_external_semaphore`/`_fd` and adds encoder wait/signal hooks for video frames
+  (see `vendor/blade-graphics/PATCHES.md`).
+- `vendor/gpui/src/platform/blade/blade_renderer.rs`, `shaders.wgsl`: external texture/semaphore
+  creation, GPU texture pipeline and draw batch.
 - `vendor/gpui/src/platform/linux/{x11,wayland}/window.rs`: platform texture creation.
 - `src/platform/gpu_video.rs`: EGL/GL interop, render loop, two-slot state machine and
   `GpuVideo`.
@@ -84,7 +94,9 @@ Verified directly:
   thumbnail showing through), and the moving box advances in real time.
 - Quick jump opens above the playing video (video remains visible through the scrim), closes,
   and survives 100 open/close cycles while looping playback: `rss 186600->186912 kB`,
-  `fds 57->57`, `threads 55->55` in the committed test; no panic and backend stays gpu-texture.
+  `fds 57->57`, `threads 55->55` in an earlier run and `rss 187400->187676 kB`, `fds 57->57`,
+  `threads 52->52` on the final external-semaphore build; no panic and backend stays
+  gpu-texture.
 - Pause/play/seek through the CLI (`gputube pause`, `play`, `seek`) updates position and frames;
   history-row clicks switch source; window resize scales the video without losing aspect or
   colors; end-of-file leaves the last frame paused.
@@ -105,8 +117,8 @@ Not implemented or not verified (remaining #190 acceptance work):
 
 - Native X11, Wayland and Windows baselines for overlays/resize/focus/idle/battery; Windows
   D3D11 path.
-- Explicit external semaphore synchronization (the shortcut is `glFinish` on the render thread
-  plus Blade's frame wait) and device matching by UUID (the first EGL device is used).
+- Device matching by UUID (the first EGL device is used); Vulkan/GL external queue-family
+  ownership transitions are not explicit (validated on Mesa Intel; other drivers untested).
 - p50/p95 first-frame and seek latency vs native; 24/30/60 fps, 1×/2×, 1080p/4K, A/V drift and
   dropped-frame measurements; 10-minute playback/paused/minimized/audio-only CPU and power runs.
 - Subtitles (including embedded/external tracks), live streams, tab restoration, hardware
@@ -120,6 +132,6 @@ Not implemented or not verified (remaining #190 acceptance work):
   and the unmodified master debug binary showed the same 1-of-3 intermittent failure, so this
   is a pre-existing animation timing flake rather than a GPU-path regression. Both themes'
   added `gpu-fallback` cases passed.
-- `tests/ui_gpu_linux.py` passed on the final build for X11/Xwayland and Wayland
+- `tests/ui_gpu_linux.py` passed twice on the final build for X11/Xwayland and Wayland
   (`x11-100-quick-jump-cycles`, `x11-playback-pause-seek-resize`,
   `wayland-playback-pause-seek`, `GPU texture playback on X11/Xwayland and Wayland`).

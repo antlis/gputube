@@ -19,6 +19,12 @@ pub struct ExternalGpuTexture {
     pub id: GpuTextureId,
     /// Opaque file descriptor for the GPU allocation.
     pub fd: std::os::fd::OwnedFd,
+    /// External semaphore the producer signals after writing a new frame and the GPU renderer
+    /// waits on before sampling that frame.
+    pub ready_fd: std::os::fd::OwnedFd,
+    /// External semaphore the GPU renderer signals after sampling a new frame and the producer
+    /// waits on before overwriting the texture.
+    pub done_fd: std::os::fd::OwnedFd,
     /// Allocation size in bytes.
     pub len: u64,
     /// Texture width in pixels.

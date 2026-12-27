@@ -11,8 +11,9 @@ use gpui::{Bounds, GpuTextureId, Pixels, Window, fill};
 use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::os::fd::{IntoRawFd, OwnedFd};
+use std::thread::JoinHandle;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
+use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 
 type EglDisplay = *mut c_void;
@@ -34,10 +35,14 @@ type Glsizei = c_int;
 type Glenum = c_uint;
 
 const GL_TEXTURE_2D: Glenum = 0x0DE1;
+const GL_TEXTURE_TILING_EXT: Glenum = 0x9580;
+const GL_OPTIMAL_TILING_EXT: Glint = 0x9584;
 const GL_FRAMEBUFFER: Glenum = 0x8D40;
 const GL_COLOR_ATTACHMENT0: Glenum = 0x8CE0;
 const GL_FRAMEBUFFER_COMPLETE: Glenum = 0x8CD5;
 const GL_HANDLE_TYPE_OPAQUE_FD_EXT: Glenum = 0x9586;
+const GL_LAYOUT_GENERAL_EXT: Glenum = 0x958D;
+const GL_LAYOUT_COLOR_ATTACHMENT_EXT: Glenum = 0x958E;
 const GL_RENDERER: Glenum = 0x1F01;
 
 type GlCreateMemoryObjects = unsafe extern "C" fn(Glsizei, *mut Gluint);
@@ -47,6 +52,8 @@ type GlTextureStorageMem2D =
 type GlDeleteMemoryObjects = unsafe extern "C" fn(Glsizei, *const Gluint);
 type GlCreateTextures = unsafe extern "C" fn(Glenum, Glsizei, *mut Gluint);
 type GlDeleteTextures = unsafe extern "C" fn(Glsizei, *const Gluint);
+type GlBindTexture = unsafe extern "C" fn(Glenum, Gluint);
+type GlTexParameteri = unsafe extern "C" fn(Glenum, Glenum, Glint);
 type GlCreateFramebuffers = unsafe extern "C" fn(Glsizei, *mut Gluint);
 type GlDeleteFramebuffers = unsafe extern "C" fn(Glsizei, *const Gluint);
 type GlBindFramebuffer = unsafe extern "C" fn(Glenum, Gluint);
@@ -55,6 +62,11 @@ type GlCheckFramebufferStatus = unsafe extern "C" fn(Glenum) -> Glenum;
 type GlFinish = unsafe extern "C" fn();
 type GlGetError = unsafe extern "C" fn() -> Glenum;
 type GlGetString = unsafe extern "C" fn(Glenum) -> *const u8;
+type GlGenSemaphores = unsafe extern "C" fn(Glsizei, *mut Gluint);
+type GlDeleteSemaphores = unsafe extern "C" fn(Glsizei, *const Gluint);
+type GlImportSemaphoreFd = unsafe extern "C" fn(Gluint, Glenum, Glint);
+type GlSemaphoreOp = unsafe extern "C" fn(Gluint, Gluint, *const Gluint, Gluint, *const Gluint, *const Glenum);
+type GlFlush = unsafe extern "C" fn();
 
 struct Gl {
     create_memory_objects: GlCreateMemoryObjects,
@@ -63,6 +75,8 @@ struct Gl {
     delete_memory_objects: GlDeleteMemoryObjects,
     create_textures: GlCreateTextures,
     delete_textures: GlDeleteTextures,
+    bind_texture: GlBindTexture,
+    tex_parameter_i: GlTexParameteri,
     create_framebuffers: GlCreateFramebuffers,
     delete_framebuffers: GlDeleteFramebuffers,
     bind_framebuffer: GlBindFramebuffer,
@@ -71,6 +85,12 @@ struct Gl {
     finish: GlFinish,
     get_error: GlGetError,
     get_string: GlGetString,
+    gen_semaphores: GlGenSemaphores,
+    delete_semaphores: GlDeleteSemaphores,
+    import_semaphore_fd: GlImportSemaphoreFd,
+    wait_semaphore: GlSemaphoreOp,
+    signal_semaphore: GlSemaphoreOp,
+    flush: GlFlush,
 }
 
 struct Egl {
@@ -209,6 +229,8 @@ impl Egl {
                 delete_memory_objects: glfn!("glDeleteMemoryObjectsEXT", GlDeleteMemoryObjects),
                 create_textures: glfn!("glCreateTextures", GlCreateTextures),
                 delete_textures: glfn!("glDeleteTextures", GlDeleteTextures),
+                bind_texture: glfn!("glBindTexture", GlBindTexture),
+                tex_parameter_i: glfn!("glTexParameteri", GlTexParameteri),
                 create_framebuffers: glfn!("glCreateFramebuffers", GlCreateFramebuffers),
                 delete_framebuffers: glfn!("glDeleteFramebuffers", GlDeleteFramebuffers),
                 bind_framebuffer: glfn!("glBindFramebuffer", GlBindFramebuffer),
@@ -217,6 +239,12 @@ impl Egl {
                 finish: glfn!("glFinish", GlFinish),
                 get_error: glfn!("glGetError", GlGetError),
                 get_string: glfn!("glGetString", GlGetString),
+                gen_semaphores: glfn!("glGenSemaphoresEXT", GlGenSemaphores),
+                delete_semaphores: glfn!("glDeleteSemaphoresEXT", GlDeleteSemaphores),
+                import_semaphore_fd: glfn!("glImportSemaphoreFdEXT", GlImportSemaphoreFd),
+                wait_semaphore: glfn!("glWaitSemaphoreEXT", GlSemaphoreOp),
+                signal_semaphore: glfn!("glSignalSemaphoreEXT", GlSemaphoreOp),
+                flush: glfn!("glFlush", GlFlush),
             };
             drain_gl_errors(&gl);
             let renderer_ptr = (gl.get_string)(GL_RENDERER);
@@ -252,17 +280,47 @@ struct GlSlot {
     fbo: Gluint,
     texture: Gluint,
     memory: Gluint,
+    ready: Gluint,
+    done: Gluint,
+    used: bool,
 }
 
-fn import_slot(gl: &Gl, fd: OwnedFd, len: u64, width: u32, height: u32) -> Result<GlSlot, String> {
-    let raw_fd = fd.into_raw_fd();
+fn cleanup_gl_slot(gl: &Gl, fbo: &mut Gluint, texture: &mut Gluint, memory: &mut Gluint, ready: &mut Gluint, done: &mut Gluint) {
+    unsafe {
+        if *fbo != 0 {
+            (gl.delete_framebuffers)(1, fbo);
+            *fbo = 0;
+        }
+        if *texture != 0 {
+            (gl.delete_textures)(1, texture);
+            *texture = 0;
+        }
+        if *memory != 0 {
+            (gl.delete_memory_objects)(1, memory);
+            *memory = 0;
+        }
+        if *ready != 0 {
+            (gl.delete_semaphores)(1, ready);
+            *ready = 0;
+        }
+        if *done != 0 {
+            (gl.delete_semaphores)(1, done);
+            *done = 0;
+        }
+    }
+}
+
+fn import_slot(gl: &Gl, import: SlotImport) -> Result<GlSlot, String> {
+    let raw_fd = import.fd.into_raw_fd();
     let mut memory = 0;
     let mut texture = 0;
     let mut fbo = 0;
+    let mut ready = 0;
+    let mut done = 0;
     unsafe {
         (gl.create_memory_objects)(1, &mut memory);
         // GL takes ownership of the descriptor on a successful import.
-        (gl.import_memory_fd)(memory, len, GL_HANDLE_TYPE_OPAQUE_FD_EXT, raw_fd);
+        (gl.import_memory_fd)(memory, import.len, GL_HANDLE_TYPE_OPAQUE_FD_EXT, raw_fd);
         let err = (gl.get_error)();
         if err != 0 {
             // Ownership stays with the caller when the import fails.
@@ -271,11 +329,12 @@ fn import_slot(gl: &Gl, fd: OwnedFd, len: u64, width: u32, height: u32) -> Resul
             return Err(format!("glImportMemoryFdEXT failed: {}", gl_error_string(err)));
         }
         (gl.create_textures)(GL_TEXTURE_2D, 1, &mut texture);
-        (gl.texture_storage_mem_2d)(texture, 1, GL_RGBA8, width as c_int, height as c_int, memory, 0);
+        (gl.bind_texture)(GL_TEXTURE_2D, texture);
+        (gl.tex_parameter_i)(GL_TEXTURE_2D, GL_TEXTURE_TILING_EXT, GL_OPTIMAL_TILING_EXT);
+        (gl.texture_storage_mem_2d)(texture, 1, GL_RGBA8, import.width as c_int, import.height as c_int, memory, 0);
         let err = (gl.get_error)();
         if err != 0 {
-            (gl.delete_textures)(1, &texture);
-            (gl.delete_memory_objects)(1, &memory);
+            cleanup_gl_slot(gl, &mut fbo, &mut texture, &mut memory, &mut ready, &mut done);
             return Err(format!("glTextureStorageMem2DEXT failed: {}", gl_error_string(err)));
         }
         (gl.create_framebuffers)(1, &mut fbo);
@@ -284,22 +343,41 @@ fn import_slot(gl: &Gl, fd: OwnedFd, len: u64, width: u32, height: u32) -> Resul
         let status = (gl.check_framebuffer_status)(GL_FRAMEBUFFER);
         (gl.bind_framebuffer)(GL_FRAMEBUFFER, 0);
         if status != GL_FRAMEBUFFER_COMPLETE {
-            (gl.delete_framebuffers)(1, &fbo);
-            (gl.delete_textures)(1, &texture);
-            (gl.delete_memory_objects)(1, &memory);
+            cleanup_gl_slot(gl, &mut fbo, &mut texture, &mut memory, &mut ready, &mut done);
             return Err(format!("shared texture framebuffer incomplete: 0x{status:04x}"));
         }
+        (gl.gen_semaphores)(1, &mut ready);
+        (gl.gen_semaphores)(1, &mut done);
+        let err = (gl.get_error)();
+        if err != 0 || ready == 0 || done == 0 {
+            cleanup_gl_slot(gl, &mut fbo, &mut texture, &mut memory, &mut ready, &mut done);
+            return Err(format!("glGenSemaphoresEXT failed: {}", gl_error_string(err)));
+        }
+        let raw_ready = import.ready_fd.into_raw_fd();
+        (gl.import_semaphore_fd)(ready, GL_HANDLE_TYPE_OPAQUE_FD_EXT, raw_ready);
+        let err = (gl.get_error)();
+        if err != 0 {
+            libc::close(raw_ready);
+            cleanup_gl_slot(gl, &mut fbo, &mut texture, &mut memory, &mut ready, &mut done);
+            return Err(format!("glImportSemaphoreFdEXT (ready) failed: {}", gl_error_string(err)));
+        }
+        let raw_done = import.done_fd.into_raw_fd();
+        (gl.import_semaphore_fd)(done, GL_HANDLE_TYPE_OPAQUE_FD_EXT, raw_done);
+        let err = (gl.get_error)();
+        if err != 0 {
+            libc::close(raw_done);
+            cleanup_gl_slot(gl, &mut fbo, &mut texture, &mut memory, &mut ready, &mut done);
+            return Err(format!("glImportSemaphoreFdEXT (done) failed: {}", gl_error_string(err)));
+        }
     }
-    Ok(GlSlot { fbo, texture, memory })
+    Ok(GlSlot { fbo, texture, memory, ready, done, used: false })
 }
 
 fn destroy_gl_slots(gl: &Gl, slots: &mut [Option<GlSlot>; 2]) {
     unsafe {
         (gl.finish)();
         for slot in slots.iter_mut().flatten() {
-            (gl.delete_framebuffers)(1, &slot.fbo);
-            (gl.delete_textures)(1, &slot.texture);
-            (gl.delete_memory_objects)(1, &slot.memory);
+            cleanup_gl_slot(gl, &mut slot.fbo, &mut slot.texture, &mut slot.memory, &mut slot.ready, &mut slot.done);
         }
         (gl.finish)();
     }
@@ -330,14 +408,16 @@ struct SharedState {
 
 struct SlotImport {
     fd: OwnedFd,
+    ready_fd: OwnedFd,
+    done_fd: OwnedFd,
     len: u64,
     width: u32,
     height: u32,
 }
 
 enum Msg {
-    Start(Vec<(String, String)>, String, SyncSender<Result<(), String>>),
-    Stop(SyncSender<()>),
+    Start(Vec<(String, String)>, String),
+    Stop,
     Command(Vec<String>),
     Update,
     Retry,
@@ -369,7 +449,11 @@ fn frame_dimensions(lib: &LibMpv, handle: *mut c_void) -> Option<(u32, u32)> {
 }
 
 fn free_slot(current: Option<usize>, ready: Option<usize>) -> Option<usize> {
-    (0..2).find(|slot| Some(*slot) != current && Some(*slot) != ready)
+    // Only one frame may wait for the UI: overwriting `ready` would lose its semaphore signal.
+    if ready.is_some() {
+        return None;
+    }
+    (0..2).find(|slot| Some(*slot) != current)
 }
 
 fn fit_rect(pane: (i32, i32, u32, u32), video: (u32, u32)) -> (f32, f32, f32, f32) {
@@ -442,7 +526,7 @@ fn try_render(
     gl: &Gl,
     lib: &Option<LibMpv>,
     playing: &mut Option<Playing>,
-    slots: &[Option<GlSlot>; 2],
+    slots: &mut [Option<GlSlot>; 2],
     slots_size: Option<(u32, u32)>,
     shared: &Arc<Mutex<SharedState>>,
     pending: &mut bool,
@@ -480,7 +564,12 @@ fn try_render(
     })() else {
         return;
     };
-    let Some(gl_slot) = slots[slot].as_ref() else { return };
+    let Some(gl_slot) = slots[slot].as_mut() else { return };
+    if gl_slot.used {
+        unsafe {
+            (gl.wait_semaphore)(gl_slot.done, 0, std::ptr::null(), 1, &gl_slot.texture, &GL_LAYOUT_COLOR_ATTACHMENT_EXT);
+        }
+    }
     if let Err(e) = lib.render_to(playing.render, gl_slot.fbo as c_int, width as c_int, height as c_int, GL_RGBA8, false) {
         shared.lock().unwrap().error = Some(e);
         let _ = wake.try_send(());
@@ -488,10 +577,10 @@ fn try_render(
         return;
     }
     unsafe {
-        // shortcut: full GPU finish instead of external semaphores; upgrade when profiling shows
-        // frame latency or tearing on high-refresh displays.
-        (gl.finish)();
+        (gl.signal_semaphore)(gl_slot.ready, 0, std::ptr::null(), 1, &gl_slot.texture, &GL_LAYOUT_GENERAL_EXT);
+        (gl.flush)();
     }
+    gl_slot.used = true;
     lib.render_report_swap(playing.render);
     {
         let mut state = shared.lock().unwrap();
@@ -509,6 +598,7 @@ fn run_render_loop(
     rx: Receiver<Msg>,
     wake: async_channel::Sender<()>,
     shared: Arc<Mutex<SharedState>>,
+    alive: Arc<AtomicBool>,
 ) {
     let proc_addr = ProcAddr(egl.get_proc_address);
     let gl = &egl.gl;
@@ -528,27 +618,26 @@ fn run_render_loop(
                 destroy_gl_slots(gl, &mut slots);
                 break;
             }
-            Msg::Start(options, url, reply) => {
+            Msg::Start(options, url) => {
                 if let Some(p) = playing.take() {
                     stop_playing(lib.as_ref(), p);
                 }
                 pending = false;
-                let result = match start_playing(&mut lib, options, &url, tx.clone(), &proc_addr) {
-                    Ok(p) => {
-                        playing = Some(p);
-                        Ok(())
+                match start_playing(&mut lib, options, &url, tx.clone(), &proc_addr) {
+                    Ok(p) => playing = Some(p),
+                    Err(e) => {
+                        alive.store(false, Ordering::SeqCst);
+                        shared.lock().unwrap().error = Some(format!("start mpv: {e}"));
+                        let _ = wake.try_send(());
                     }
-                    Err(e) => Err(e),
-                };
-                let _ = reply.send(result);
+                }
             }
-            Msg::Stop(reply) => {
+            Msg::Stop => {
                 if let Some(p) = playing.take() {
                     stop_playing(lib.as_ref(), p);
                 }
                 pending = false;
                 shared.lock().unwrap().ready = None;
-                let _ = reply.send(());
             }
             Msg::Command(args) => {
                 if let (Some(p), Some(l)) = (&playing, &lib) {
@@ -582,7 +671,7 @@ fn run_render_loop(
                     gl,
                     &lib,
                     &mut playing,
-                    &slots,
+                    &mut slots,
                     slots_size,
                     &shared,
                     &mut pending,
@@ -595,7 +684,7 @@ fn run_render_loop(
                     gl,
                     &lib,
                     &mut playing,
-                    &slots,
+                    &mut slots,
                     slots_size,
                     &shared,
                     &mut pending,
@@ -608,7 +697,7 @@ fn run_render_loop(
                 let mut result = Ok(());
                 for (i, import) in imports.into_iter().enumerate().take(2) {
                     let size = (import.width, import.height);
-                    match import_slot(gl, import.fd, import.len, import.width, import.height) {
+                    match import_slot(gl, import) {
                         Ok(slot) => {
                             slots[i] = Some(slot);
                             slots_size = Some(size);
@@ -631,7 +720,7 @@ fn run_render_loop(
                     gl,
                     &lib,
                     &mut playing,
-                    &slots,
+                    &mut slots,
                     slots_size,
                     &shared,
                     &mut pending,
@@ -649,26 +738,21 @@ fn run_render_loop(
 
 struct Host {
     tx: Sender<Msg>,
-    alive: AtomicBool,
+    alive: Arc<AtomicBool>,
 }
 
 impl VideoHost for Host {
     fn start(&self, options: Vec<(String, String)>, url: String) -> Result<(), String> {
-        let (reply, answer) = sync_channel(1);
         self.tx
-            .send(Msg::Start(options, url, reply))
+            .send(Msg::Start(options, url))
             .map_err(|_| "the video thread is gone".to_string())?;
-        let result = answer.recv().map_err(|_| "the video thread is gone".to_string())?;
-        self.alive.store(result.is_ok(), Ordering::SeqCst);
-        result
+        self.alive.store(true, Ordering::SeqCst);
+        Ok(())
     }
 
     fn stop(&self) {
-        let (reply, answer) = sync_channel(1);
-        if self.tx.send(Msg::Stop(reply)).is_ok() {
-            let _ = answer.recv();
-        }
         self.alive.store(false, Ordering::SeqCst);
+        let _ = self.tx.send(Msg::Stop);
     }
 
     fn alive(&self) -> bool {
@@ -690,6 +774,7 @@ pub struct GpuVideo {
     rect: (i32, i32, u32, u32),
     scale: f32,
     pending: Option<PendingSlots>,
+    frame_seq: u32,
 }
 
 struct PendingSlots {
@@ -708,13 +793,15 @@ impl GpuVideo {
         let (init_tx, init_rx) = sync_channel::<Result<String, String>>(1);
         let thread_shared = shared.clone();
         let thread_tx = tx.clone();
+        let alive = Arc::new(AtomicBool::new(false));
+        let thread_alive = alive.clone();
         let thread = std::thread::Builder::new()
             .name("gpu-video".into())
             .spawn(move || match Egl::load() {
                 Ok(egl) => {
                     let renderer = egl.renderer.clone();
                     let _ = init_tx.send(Ok(renderer));
-                    run_render_loop(egl, thread_tx, rx, wake, thread_shared);
+                    run_render_loop(egl, thread_tx, rx, wake, thread_shared, thread_alive);
                 }
                 Err(e) => {
                     let _ = init_tx.send(Err(e));
@@ -732,7 +819,7 @@ impl GpuVideo {
                 return Err("the video thread stopped during startup".into());
             }
         };
-        let host = Arc::new(Host { tx: tx.clone(), alive: AtomicBool::new(false) });
+        let host = Arc::new(Host { tx: tx.clone(), alive });
         Ok(Self {
             shared,
             tx,
@@ -742,6 +829,7 @@ impl GpuVideo {
             rect: (0, 0, 16, 9),
             scale: 1.,
             pending: None,
+            frame_seq: 0,
         })
     }
 
@@ -880,8 +968,8 @@ impl GpuVideo {
             state.generation
         };
         let imports = vec![
-            SlotImport { fd: first.fd, len: first.len, width, height },
-            SlotImport { fd: second.fd, len: second.len, width, height },
+            SlotImport { fd: first.fd, ready_fd: first.ready_fd, done_fd: first.done_fd, len: first.len, width, height },
+            SlotImport { fd: second.fd, ready_fd: second.ready_fd, done_fd: second.done_fd, len: second.len, width, height },
         ];
         let (reply, answer) = channel();
         if self
@@ -906,29 +994,43 @@ impl GpuVideo {
     }
 
     pub fn paint(&mut self, window: &mut Window, bounds: Bounds<Pixels>) {
+        if self.thread.is_none() {
+            return;
+        }
         self.ensure_textures(window);
-        let (frame, retry) = {
+        let (frame, adopted) = {
             let mut state = self.shared.lock().unwrap();
             if !state.visible {
                 return;
             }
             let mut changed = false;
             if let Some(ready) = state.ready {
-                if state.current != Some(ready) {
-                    state.current = Some(ready);
-                    changed = true;
+                if state.slots.get(ready).and_then(|slot| slot.as_ref()).is_some() {
+                    if state.current != Some(ready) {
+                        state.current = Some(ready);
+                        changed = true;
+                    }
+                    state.ready = None;
                 }
-                state.ready = None;
             }
             let frame = state
                 .current
                 .and_then(|slot| state.slots[slot].as_ref().map(|m| (m.id, (m.width, m.height))));
             (frame, changed)
         };
+        let frame_seq = if adopted {
+            self.frame_seq = self.frame_seq.wrapping_add(1);
+            if self.frame_seq == 0 {
+                self.frame_seq = 1;
+            }
+            self.frame_seq
+        } else {
+            0
+        };
+        window.paint_quad(fill(bounds, gpui::black()));
         if let Some((id, size)) = frame {
-            window.paint_quad(fill(bounds, gpui::black()));
-            window.paint_gpu_texture(bounds, id, size);
-            if retry {
+            window.paint_gpu_texture(bounds, id, size, frame_seq);
+            if adopted {
                 let _ = self.tx.send(Msg::Retry);
             }
         }
@@ -940,13 +1042,10 @@ impl GpuVideo {
         format!("gpu-texture [{}; {slots}]", self.renderer)
     }
 
-    /// Stop the render thread before destroying its GPUI textures.
-    pub fn shutdown(&mut self, window: &mut Window) {
-        self.host.stop();
+    /// Signal the render thread to stop and return the work needed after it exits.
+    pub fn begin_shutdown(&mut self) -> GpuShutdown {
+        self.host.alive.store(false, Ordering::SeqCst);
         let _ = self.tx.send(Msg::Quit);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
         let mut ids = Vec::new();
         {
             let mut state = self.shared.lock().unwrap();
@@ -964,7 +1063,27 @@ impl GpuVideo {
         }
         ids.sort_by_key(|id| id.0);
         ids.dedup_by_key(|id| id.0);
-        for id in ids {
+        GpuShutdown { thread: self.thread.take(), ids }
+    }
+}
+
+/// Work left after a GPU video stops: join the render thread (after it finishes) and destroy its
+/// GPUI textures on the UI thread. Poll [`GpuShutdown::finished`] instead of blocking.
+pub struct GpuShutdown {
+    thread: Option<JoinHandle<()>>,
+    ids: Vec<GpuTextureId>,
+}
+
+impl GpuShutdown {
+    pub fn finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(|thread| thread.is_finished())
+    }
+
+    pub fn destroy(mut self, window: &mut Window) {
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        for id in self.ids.drain(..) {
             window.destroy_gpu_texture(id);
         }
     }
@@ -972,11 +1091,10 @@ impl GpuVideo {
 
 impl Drop for GpuVideo {
     fn drop(&mut self) {
-        self.host.stop();
+        self.host.alive.store(false, Ordering::SeqCst);
         let _ = self.tx.send(Msg::Quit);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        // The render thread stops on Quit; joining here would block window teardown.
+        drop(self.thread.take());
     }
 }
 
@@ -989,6 +1107,7 @@ mod tests {
         assert_eq!(free_slot(None, None), Some(0));
         assert_eq!(free_slot(Some(0), None), Some(1));
         assert_eq!(free_slot(Some(1), None), Some(0));
+        assert_eq!(free_slot(None, Some(0)), None);
         assert_eq!(free_slot(Some(0), Some(1)), None);
         assert_eq!(free_slot(Some(1), Some(0)), None);
     }

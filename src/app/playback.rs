@@ -543,15 +543,14 @@ impl GpuTube {
 
     /// Switch from the experimental GPU path to native playback after a texture failure, keeping
     /// the current video and position. Runs at most once because `gpu_opt_in` is cleared.
-    pub(crate) fn fallback_gpu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn fallback_gpu(&mut self, cx: &mut Context<Self>) {
         let Some(error) = self.embed.as_ref().and_then(|e| e.borrow().gpu_error()) else { return };
         eprintln!("gputube: GPU video failed ({error}); switching to native playback");
         self.gpu_fallback = Some(error);
         self.gpu_opt_in = false;
         if let Some(old) = self.embed.take() {
-            if let Ok(embed) = Rc::try_unwrap(old) {
-                let mut embed = embed.into_inner();
-                embed.cleanup(window);
+            if let Some(cleanup) = old.borrow_mut().cleanup() {
+                self.gpu_cleanups.push(cleanup);
             }
         }
         let (embed, reason) = Embed::new(false, self.gpu_wake.clone());

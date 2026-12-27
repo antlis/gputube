@@ -35,6 +35,17 @@ pub(crate) trait VideoHost: Send + Sync {
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) use gpu_video::GpuShutdown;
+#[cfg(not(target_os = "linux"))]
+pub(crate) struct GpuShutdown;
+#[cfg(not(target_os = "linux"))]
+impl GpuShutdown {
+    pub(crate) fn finished(&self) -> bool {
+        true
+    }
+    pub(crate) fn destroy(self, _window: &mut gpui::Window) {}
+}
+#[cfg(target_os = "linux")]
 pub(crate) use libmpv::Inline;
 #[cfg(not(target_os = "linux"))]
 pub(crate) use stubs::Inline;

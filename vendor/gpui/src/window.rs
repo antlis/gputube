@@ -3144,12 +3144,15 @@ impl Window {
 
     /// Paint an external GPU texture, scaled to fit `bounds` while preserving its aspect ratio.
     ///
+    /// `frame_seq` is non-zero when this paint carries a newly produced frame; repeated
+    /// presentations of the same scene with the same sequence do not wait/signal again.
     /// This method should only be called as part of the paint phase of element drawing.
     pub fn paint_gpu_texture(
         &mut self,
         bounds: Bounds<Pixels>,
         texture_id: GpuTextureId,
         source_size: (u32, u32),
+        frame_seq: u32,
     ) {
         self.invalidator.debug_assert_paint();
 
@@ -3179,7 +3182,7 @@ impl Window {
             order: 0,
             pad: 0,
             texture_id: texture_id.0,
-            pad_b: 0,
+            pad_b: frame_seq,
             bounds: draw_bounds,
             content_mask: self.content_mask().scale(scale_factor),
             corner_radii: Corners::default(),
