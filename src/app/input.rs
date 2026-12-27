@@ -33,7 +33,6 @@ impl GpuTube {
 
     /// Keyboard shortcuts; see SHORTCUTS. Text fields stop the keys they use from reaching here.
     pub(crate) fn shortcut(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        crate::backend::startup::first_keyboard_input();
         let k = &ev.keystroke;
         if self.quick_jump {
             self.quick_jump_key(ev, window, cx);
