@@ -17,6 +17,32 @@ impl GpuTube {
         self.rec_filters.hides(video)
     }
 
+    fn save_recommendation_filters(&mut self) {
+        self.rec_filters_changed = true;
+        if !self.rec_filters_loading {
+            self.rec_filters.save();
+        }
+    }
+
+    /// Publish recommendation filters loaded off the UI thread.
+    pub(crate) fn finish_rec_filters_load(&mut self, loaded: store::RecommendationFilters, cx: &mut Context<Self>) {
+        if !self.rec_filters_loading {
+            return;
+        }
+        let changed = self.rec_filters_changed;
+        if changed {
+            self.rec_filters.merge_loaded(loaded);
+        } else {
+            self.rec_filters = loaded;
+        }
+        self.rec_filters_loading = false;
+        self.rec_filters_changed = false;
+        if changed {
+            self.rec_filters.save();
+        }
+        cx.notify();
+    }
+
     /// Remove one recommended video locally, persist the choice and optionally tell YouTube.
     pub(crate) fn remove_from_recommended(&mut self, video: Video, cx: &mut Context<Self>) {
         let feedback = self.rec_feedback.get(&video.id).and_then(|f| f.not_interested.clone());
@@ -25,7 +51,7 @@ impl GpuTube {
             cx.notify();
             return;
         };
-        self.rec_filters.save();
+        self.save_recommendation_filters();
         self.replace_recommendation_undo(RecommendationUndo {
             message: format!("Removed from Recommended: {}", video.title),
             action: RecommendationUndoAction::Video(record),
@@ -46,7 +72,7 @@ impl GpuTube {
             cx.notify();
             return;
         };
-        self.rec_filters.save();
+        self.save_recommendation_filters();
         self.replace_recommendation_undo(RecommendationUndo {
             message: format!("Blocked {} from Recommended", record.name),
             action: RecommendationUndoAction::Channel(record),
@@ -85,12 +111,12 @@ impl GpuTube {
         match undo.action {
             RecommendationUndoAction::Video(record) => {
                 if self.rec_filters.restore_video(&record.id) {
-                    self.rec_filters.save();
+                    self.save_recommendation_filters();
                 }
             }
             RecommendationUndoAction::Channel(record) => {
                 if self.rec_filters.unblock_channel(&record) {
-                    self.rec_filters.save();
+                    self.save_recommendation_filters();
                 }
             }
         }
@@ -102,7 +128,7 @@ impl GpuTube {
         if !self.rec_filters.restore_video(id) {
             return;
         }
-        self.rec_filters.save();
+        self.save_recommendation_filters();
         if matches!(&self.rec_undo, Some(RecommendationUndo { action: RecommendationUndoAction::Video(v), .. }) if v.id == id) {
             self.rec_undo = None;
         }
@@ -111,7 +137,7 @@ impl GpuTube {
 
     pub(crate) fn restore_all_hidden_recommendations(&mut self, cx: &mut Context<Self>) {
         if self.rec_filters.clear_hidden_videos() {
-            self.rec_filters.save();
+            self.save_recommendation_filters();
             if matches!(&self.rec_undo, Some(RecommendationUndo { action: RecommendationUndoAction::Video(_), .. })) {
                 self.rec_undo = None;
             }
@@ -124,7 +150,7 @@ impl GpuTube {
         if !self.rec_filters.unblock_channel(channel) {
             return;
         }
-        self.rec_filters.save();
+        self.save_recommendation_filters();
         if matches!(&self.rec_undo, Some(RecommendationUndo { action: RecommendationUndoAction::Channel(c), .. }) if c == channel) {
             self.rec_undo = None;
         }
@@ -133,7 +159,7 @@ impl GpuTube {
 
     pub(crate) fn unblock_all_recommendation_channels(&mut self, cx: &mut Context<Self>) {
         if self.rec_filters.clear_blocked_channels() {
-            self.rec_filters.save();
+            self.save_recommendation_filters();
             if matches!(&self.rec_undo, Some(RecommendationUndo { action: RecommendationUndoAction::Channel(_), .. })) {
                 self.rec_undo = None;
             }

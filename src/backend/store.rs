@@ -536,6 +536,20 @@ impl RecommendationFilters {
         load_data("recommendation_filters").unwrap_or_default()
     }
 
+    /// Merge persisted filters into edits made while the file was loading.
+    pub(crate) fn merge_loaded(&mut self, loaded: Self) {
+        let have_videos: std::collections::HashSet<String> =
+            self.hidden_videos.iter().map(|v| v.id.clone()).collect();
+        self.hidden_videos
+            .extend(loaded.hidden_videos.into_iter().filter(|v| !have_videos.contains(&v.id)));
+        let new_channels: Vec<BlockedRecommendationChannel> = loaded
+            .blocked_channels
+            .into_iter()
+            .filter(|c| !self.blocked_channels.contains(c))
+            .collect();
+        self.blocked_channels.extend(new_channels);
+    }
+
     /// Persist through the shared store writer so UI handlers never block and edits apply in order.
     pub(crate) fn save(&self) {
         let _ = save_data_queued("recommendation_filters", self.clone());
@@ -1297,6 +1311,50 @@ mod tests {
         assert!(filters.channel_blocked(&url_less));
         assert!(!filters.channel_blocked(&other));
         assert!(!filters.channel_blocked(&url_less));
+    }
+
+    #[test]
+    fn merging_loaded_recommendation_filters_keeps_changes_made_during_load() {
+        let mut current = RecommendationFilters::default();
+        current.hidden_videos.push(HiddenRecommendation {
+            id: "new".into(),
+            title: "New".into(),
+            channel: None,
+        });
+        current.blocked_channels.push(BlockedRecommendationChannel {
+            name: "New Channel".into(),
+            url: None,
+        });
+        let mut loaded = RecommendationFilters::default();
+        loaded.hidden_videos.push(HiddenRecommendation {
+            id: "new".into(),
+            title: "New".into(),
+            channel: None,
+        });
+        loaded.hidden_videos.push(HiddenRecommendation {
+            id: "old".into(),
+            title: "Old".into(),
+            channel: None,
+        });
+        loaded.blocked_channels.push(BlockedRecommendationChannel {
+            name: "New Channel".into(),
+            url: None,
+        });
+        loaded.blocked_channels.push(BlockedRecommendationChannel {
+            name: "Old Channel".into(),
+            url: Some("https://www.youtube.com/channel/UCold".into()),
+        });
+
+        current.merge_loaded(loaded);
+
+        assert_eq!(
+            current.hidden_videos.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+            vec!["new", "old"]
+        );
+        assert_eq!(
+            current.blocked_channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec!["New Channel", "Old Channel"]
+        );
     }
 
     #[test]
