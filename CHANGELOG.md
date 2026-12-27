@@ -4,7 +4,7 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
-## Unreleased
+## 0.65.0 - 2026-12-27
 
 - **Keyboard-ready startup**: the window paints and accepts keyboard input before large local stores (history, local playlists and subscriptions, quick-jump/search history and saved lists) and browser detection finish loading on a background thread; late reads never overwrite early navigation, settings changes or a launch URL, and network/privacy settings are applied before any outbound startup work. `GPUTUBE_TIMING=1` now logs process start, first paint, first keyboard input and first usable list separately.
 - **Accent color**: Settings → Appearance now offers **Accent color** presets (Red, Pink, Purple, Blue, Teal, Green and Amber). Choosing one recolors switches, highlights, progress and seek bars immediately and is remembered across restarts; dark and light themes keep text and control contrast readable.
