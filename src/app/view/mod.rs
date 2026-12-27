@@ -44,6 +44,13 @@ fn filter_choice(
 
 impl Render for GpuTube {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.startup_first_paint_scheduled {
+            self.startup_first_paint_scheduled = true;
+            cx.on_next_frame(window, |_, _, _| crate::backend::startup::first_paint());
+        }
+        if self.startup_list_ready() {
+            crate::backend::startup::first_usable_list();
+        }
         #[cfg(target_os = "linux")]
         if let Some(embed) = &self.embed {
             Embed::sync_workspace(embed, window, cx);

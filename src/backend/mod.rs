@@ -21,6 +21,7 @@ pub(crate) mod proxy;
 pub(crate) mod sponsorblock;
 pub(crate) mod store;
 pub(crate) mod storyboard;
+pub(crate) mod startup;
 pub(crate) mod stream;
 pub(crate) mod thumbs;
 pub(crate) mod tools;

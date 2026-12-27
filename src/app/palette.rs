@@ -472,6 +472,7 @@ impl GpuTube {
     /// Ctrl+K: open (or close) the quick-jump palette. Captured before focused fields can
     /// consume the key.
     pub(crate) fn capture_shortcut(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        crate::backend::startup::first_keyboard_input();
         if self.download_confirm_open() {
             return;
         }

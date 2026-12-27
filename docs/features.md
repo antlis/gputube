@@ -211,9 +211,11 @@ stay saved on this device whichever mode you choose.
   mpv arguments take precedence, including `--hwdec=auto-safe` to try zero-copy.
 - Opens on **the last video you watched, at the position you left it**; every video resumes
    where you stopped.
-- **Fast startup** warms the player script and JavaScript runtime at launch.
-  Hovering a video or queueing Up next prefetches its player response, so the first frame appears
-  sooner.
+- **Fast startup** paints and accepts keyboard input before local stores and browser detection
+  finish loading off the UI thread; `GPUTUBE_TIMING=1` logs process start, first paint, first
+  keyboard input and first usable list. The player script and JavaScript runtime warm at launch,
+  and hovering a video or queueing Up next prefetches its player response, so the first frame
+  appears sooner.
 - **Up next** queue (add with the `+` on any row); otherwise Next/autoplay continues through the
   list you picked the video from. When Next takes a video from Up next, a notice says so (and
   the Next button's tooltip names it).

@@ -183,6 +183,11 @@ impl GpuTube {
         mutate: impl FnOnce(&mut Vec<Group>) -> R,
         done: impl FnOnce(&mut Self, R, &mut Context<Self>) + 'static,
     ) {
+        if !self.startup_local_loaded {
+            self.notice = Some("Local subscriptions are still loading — try again.".into());
+            cx.notify();
+            return;
+        }
         let generation = self.data_generation.load(Ordering::Relaxed);
         let previous = self.local_subs.clone();
         let version = self.local_subs_version.wrapping_add(1);
@@ -296,7 +301,11 @@ impl GpuTube {
 
     /// Desktop notifications for feed videos of channels with the bell on, not notified yet.
     pub(crate) fn notify_uploads(&mut self) {
+        if !self.startup_stores_loaded {
+            return;
+        }
         let words = self.hide_words();
+        self.flags_version = self.flags_version.wrapping_add(1);
         let fresh: Vec<Video> = self
             .feed
             .items()
@@ -335,6 +344,12 @@ impl GpuTube {
 
     /// Turn mute / notify on or off for a channel.
     pub(crate) fn toggle_flag(&mut self, notify: bool, channel: &str, cx: &mut Context<Self>) {
+        if !self.startup_stores_loaded {
+            self.notice = Some("Channel flags are still loading — try again.".into());
+            cx.notify();
+            return;
+        }
+        self.flags_version = self.flags_version.wrapping_add(1);
         let set = if notify { &mut self.flags.notify } else { &mut self.flags.muted };
         let on = set.insert(channel.to_string());
         if !on {

@@ -3,6 +3,7 @@ use super::*;
 impl GpuTube {
     /// A command from the command line (see backend/cli.rs); the answer it prints.
     pub(crate) fn run_command(&mut self, command: cli::Command, window: &mut Window, cx: &mut Context<Self>) -> cli::Reply {
+        self.note_startup_action();
         use cli::Command::*;
         let paused = self.casting.as_ref().map_or_else(
             || self.state.as_ref().filter(|s| s.playing).map(|s| s.paused),

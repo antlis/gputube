@@ -1474,6 +1474,11 @@ impl GpuTube {
     }
 
     pub(crate) fn render_history(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.history_local() && !self.startup_history_loaded {
+            return self
+                .placeholder(&Load::<Video>::Loading(Vec::new()), "No history yet.", Rows::Videos)
+                .unwrap_or_else(|| skeleton(Rows::Videos));
+        }
         let continuing_count = self.continuing().count();
         let collapsed = self.settings.continue_collapsed;
         let partial: Vec<_> = if collapsed { Vec::new() } else { self.continuing().cloned().collect() };

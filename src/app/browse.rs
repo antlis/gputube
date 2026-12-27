@@ -305,6 +305,9 @@ impl GpuTube {
 
     /// Put the local subscriptions into the Subscriptions browser.
     pub(crate) fn load_local_subs(&mut self, cx: &mut Context<Self>) {
+        if !self.startup_local_loaded {
+            return;
+        }
         let mut groups = self.local_subs.clone();
         groups.sort_by_key(|g| g.title.to_lowercase());
         self.subs.groups = Load::Ready(groups);
@@ -338,6 +341,9 @@ impl GpuTube {
     }
 
     pub(crate) fn load_local_playlists(&mut self, cx: &mut Context<Self>) {
+        if !self.startup_local_loaded {
+            return;
+        }
         self.refresh_local_playlists();
         cx.notify();
     }
@@ -394,6 +400,9 @@ impl GpuTube {
     }
 
     pub(crate) fn load_tab(&mut self, cx: &mut Context<Self>) {
+        if !self.startup_content_started {
+            return;
+        }
         match self.tab {
             Tab::Settings => {}
             Tab::Downloads => self.prune_library(cx),
@@ -640,6 +649,7 @@ impl GpuTube {
 
     /// Open a YouTube link: a video plays, a channel or playlist opens in the left column.
     pub(crate) fn open_link(&mut self, link: yt::YtLink, cx: &mut Context<Self>) {
+        self.note_startup_action();
         match link {
             yt::YtLink::Video(video) => self.open_video_link(video, cx),
             yt::YtLink::Channel { url } => {
@@ -659,6 +669,7 @@ impl GpuTube {
 
     /// Play a video link. A late metadata result must not replace a newer selection.
     pub(crate) fn open_video_link(&mut self, link: yt::VideoLink, cx: &mut Context<Self>) {
+        self.note_startup_action();
         self.notice = Some("Opening the link…".into());
         let (cfg, id) = (self.cfg.clone(), link.id.clone());
         let attempt = self.load_attempt;
@@ -897,6 +908,7 @@ impl GpuTube {
     }
 
     pub(crate) fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.startup_tab_switched = true;
         self.tab = tab;
         self.cycle_lower = false;
         self.left_collapsed = false;
