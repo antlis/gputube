@@ -123,6 +123,13 @@ impl GpuTube {
         }
         lines.extend(target.map(|t| format!("casting to: {t}")));
         lines.push(format!("up next: {}", self.up_next.len()));
+        match &self.embed {
+            Some(embed) => lines.push(format!("video backend: {}", embed.borrow().diagnostic())),
+            None => lines.push("video backend: not started".into()),
+        }
+        if let Some(reason) = &self.gpu_fallback {
+            lines.push(format!("video fallback: {reason}"));
+        }
         lines.join("\n")
     }
 }

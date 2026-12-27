@@ -1,0 +1,428 @@
+#!/usr/bin/env python3
+"""Real GPU-texture playback check on Linux (X11/Xwayland and Wayland).
+
+Runs the opt-in `GPUTUBE_GPU_VIDEO=1` path under a private headless Weston with a hardware
+Vulkan/EGL device. Covers orientation/letterbox, live frame updates, Quick jump above video,
+100 Quick jump cycles, pause/seek, window resize and both display servers. Needs weston,
+weston-screenshooter, Xwayland, xdotool, ffmpeg/ffprobe and a hardware Vulkan ICD.
+
+Run:  TEST_APP=target/debug/gputube GPUTUBE_GPU_ICD=/path/to/icd.json python3 tests/ui_gpu_linux.py
+Set WESTON=/path/to/weston if it is not on PATH. Screenshots go to E2E_GPU_OUT
+(default: e2e-artifacts/gpu) and the private test data is removed on exit.
+"""
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess as sp
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import ui_x11
+
+APP = Path(os.getenv("TEST_APP", "target/debug/gputube")).resolve()
+OUT = Path(os.getenv("E2E_GPU_OUT", "e2e-artifacts/gpu")).resolve()
+SOCKET = "wl-gpu-test"
+
+
+def need_tool(name, env_name=None):
+    value = os.getenv(env_name) if env_name else None
+    path = value or shutil.which(name)
+    if not path or not Path(path).exists():
+        raise SystemExit(f"SKIP: {name} not found" + (f" (set {env_name})" if env_name else ""))
+    return Path(path).resolve()
+
+
+def wait(check, timeout=10.0, interval=0.05):
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        try:
+            value = check()
+        except Exception as exc:
+            last = exc
+            value = None
+        if value:
+            return value
+        time.sleep(interval)
+    raise TimeoutError(f"timed out ({last})")
+
+
+def stop_group(proc):
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=4)
+    except sp.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait(timeout=4)
+
+
+def stop_proc(proc):
+    if proc is None or proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=4)
+    except sp.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=4)
+
+
+def make_dirs(root):
+    root.mkdir(parents=True, exist_ok=True)
+    for name in ("HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"):
+        (root / name).mkdir(mode=0o700, exist_ok=True)
+
+
+def make_clip(root):
+    clip = root / "gpu-test.mp4"
+    sp.run([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "lavfi", "-i", "color=c=red:s=160x120:r=30:d=30",
+        "-f", "lavfi", "-i", "color=c=lime:s=160x120:r=30:d=30",
+        "-f", "lavfi", "-i", "color=c=blue:s=160x120:r=30:d=30",
+        "-f", "lavfi", "-i", "color=c=yellow:s=160x120:r=30:d=30",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=30",
+        "-filter_complex",
+        "[0:v][1:v]hstack=inputs=2[top];[2:v][3:v]hstack=inputs=2[bot];"
+        "[top][bot]vstack=inputs=2,drawbox=x='mod(t*100,300)':y=110:w=20:h=20:color=white:t=fill[v]",
+        "-map", "[v]", "-map", "4:a", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "30",
+        "-preset", "veryfast", "-c:a", "aac", "-shortest", "-movflags", "+faststart", str(clip),
+    ], check=True)
+    return clip
+
+
+def make_fixture(root, clip, theme="dark"):
+    make_dirs(root)
+    ui_x11.write_fixture(root, theme, compact=True, reduce_motion=True)
+    settings = root / "XDG_CONFIG_HOME/gputube/settings.json"
+    data = json.loads(settings.read_text())
+    data["mpv_args"] = "--ao=null --loop-file=inf"
+    settings.write_text(json.dumps(data))
+    history = root / "XDG_DATA_HOME/gputube/history.json"
+    items = json.loads(history.read_text())
+    for item in items["items"]:
+        item["position"] = 0.0
+        item["finished"] = False
+    history.write_text(json.dumps(items))
+    return clip
+
+
+def status(env):
+    r = sp.run([str(APP), "status"], env=env, capture_output=True, text=True, timeout=5)
+    fields = {}
+    for line in r.stdout.splitlines():
+        if ": " in line:
+            key, value = line.split(": ", 1)
+            fields[key.strip()] = value.strip()
+    return fields
+
+
+def cli(env, *args):
+    r = sp.run([str(APP), *args], env=env, capture_output=True, text=True, timeout=5)
+    if r.returncode != 0:
+        raise AssertionError(f"gputube {' '.join(args)} failed: {r.stderr or r.stdout}")
+    return r.stdout.strip()
+
+
+def position_seconds(text):
+    value = text.split("/", 1)[0].strip()
+    minutes, seconds = value.split(":", 1)
+    return int(minutes) * 60 + float(seconds)
+
+
+def app_env(root, rt, icd, fixture, display=None, wayland=None):
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("GPUTUBE_") or k in ("GPUTUBE_LIBMPV", "GPUTUBE_SPONSORBLOCK")}
+    for name in ("HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"):
+        env[name] = str(root / name)
+    env.update(
+        XDG_RUNTIME_DIR=str(rt),
+        VK_ICD_FILENAMES=str(icd),
+        LIBGL_ALWAYS_SOFTWARE="0",
+        GPUTUBE_GPU_VIDEO="1",
+        GPUTUBE_VIDEO_FIXTURE=str(fixture),
+    )
+    if wayland:
+        env["WAYLAND_DISPLAY"] = wayland
+        env.pop("DISPLAY", None)
+    else:
+        env["DISPLAY"] = display
+        env.pop("WAYLAND_DISPLAY", None)
+    return env
+
+
+def launch(root, env, label):
+    log = (root / f"{label}.log").open("w")
+    proc = sp.Popen([str(APP)], env=env, stdout=log, stderr=log)
+    return proc, root / f"{label}.log"
+
+
+def shot(shot_env, out_dir, name):
+    work = out_dir / name
+    work.mkdir(parents=True, exist_ok=True)
+    sp.run([str(SHOT), ], env=shot_env, cwd=work, check=True,
+           stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+    files = sorted(work.glob("wayland-screenshot-*.png"), key=lambda p: p.stat().st_mtime)
+    if not files:
+        raise AssertionError(f"weston-screenshooter wrote no screenshot in {work}")
+    target = out_dir / f"{name}.png"
+    shutil.copy(files[-1], target)
+    return target
+
+
+def color_boxes(path, dimmed=False, region=None):
+    probe = sp.run([
+        "ffprobe", "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=width,height", "-of", "csv=p=0", str(path),
+    ], capture_output=True, text=True, check=True).stdout.strip().split(",")
+    w, h = int(probe[0]), int(probe[1])
+    raw = sp.check_output([
+        "ffmpeg", "-v", "error", "-i", str(path), "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+    ])
+    boxes = {}
+    step = 2
+    x0, y0, x1, y1 = region if region else (0, 0, w, h)
+    hi, lo = (90, 50) if dimmed else (220, 40)
+    for y in range(max(0, y0), min(h, y1), step):
+        row = y * w * 3
+        for x in range(max(0, x0), min(w, x1), step):
+            i = row + x * 3
+            r, g, b = raw[i], raw[i + 1], raw[i + 2]
+            if r > hi and g < lo and b < lo:
+                color = "red"
+            elif g > hi and r < lo and b < lo:
+                color = "green"
+            elif b > hi and r < lo and g < lo:
+                color = "blue"
+            elif r > hi and g > hi and b < lo:
+                color = "yellow"
+            else:
+                continue
+            box = boxes.get(color)
+            if box is None:
+                boxes[color] = [x, y, x, y]
+            else:
+                box[0] = min(box[0], x)
+                box[1] = min(box[1], y)
+                box[2] = max(box[2], x)
+                box[3] = max(box[3], y)
+    return boxes
+
+
+def verify_test_pattern(path):
+    boxes = color_boxes(path)
+    missing = [color for color in ("red", "green", "blue", "yellow") if color not in boxes]
+    if missing:
+        raise AssertionError(f"{path.name}: test pattern colors missing: {missing}")
+    r, g, b, y = (boxes[k] for k in ("red", "green", "blue", "yellow"))
+    if not (r[0] < g[0] and b[0] < y[0] and r[1] < b[1] and g[1] < y[1]):
+        raise AssertionError(f"{path.name}: video is mirrored or flipped: {boxes}")
+    left = min(r[0], b[0])
+    right = max(g[2], y[2])
+    top = min(r[1], g[1])
+    bottom = max(b[3], y[3])
+    aspect = (right - left) / max(1, bottom - top)
+    if abs(aspect - 4 / 3) > 0.25:
+        raise AssertionError(f"{path.name}: aspect {aspect:.2f} is not 4:3 ({boxes})")
+    return boxes
+
+
+def verify_video_visible_behind_overlay(path, video_boxes):
+    left = min(min(video_boxes[c][0], video_boxes[c][2]) for c in ("red", "blue"))
+    right = max(max(video_boxes[c][0], video_boxes[c][2]) for c in ("green", "yellow"))
+    top = min(min(video_boxes[c][1], video_boxes[c][3]) for c in ("red", "green"))
+    bottom = max(max(video_boxes[c][1], video_boxes[c][3]) for c in ("blue", "yellow"))
+    boxes = color_boxes(path, dimmed=True, region=(left - 4, top - 4, right + 4, bottom + 4))
+    if not all(color in boxes for color in ("green", "yellow")):
+        raise AssertionError(f"{path.name}: video disappeared behind Quick jump: {boxes}")
+
+
+def proc_stats(pid):
+    rss = None
+    for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+        if line.startswith("VmRSS:"):
+            rss = int(line.split()[1])
+    return rss, len(list(Path(f"/proc/{pid}/fd").iterdir())), len(list(Path(f"/proc/{pid}/task").iterdir()))
+
+
+def wait_gpu_ready(env, proc, log):
+    def ready():
+        if proc.poll() is not None:
+            raise AssertionError(f"app exited ({proc.returncode})\n{log.read_text()}")
+        fields = status(env)
+        if fields.get("state") in ("paused", "playing") and "video backend" in fields:
+            return fields
+        return None
+    time.sleep(2.5)
+    try:
+        fields = wait(ready, timeout=25, interval=0.25)
+    except TimeoutError as exc:
+        raise AssertionError(f"{exc}\nstatus={status(env)}\n{log.read_text()}") from None
+    if not fields["video backend"].startswith("gpu-texture"):
+        raise AssertionError(f"GPU backend was not active: {fields}\n{log.read_text()}")
+    return fields
+
+
+def run_x11(rt, display, shot_env, icd, root, clip, out_dir):
+    make_fixture(root, clip)
+    env = app_env(root, rt, icd, clip, display=display)
+    proc, log = launch(root, env, "x11")
+    try:
+        fields = wait_gpu_ready(env, proc, log)
+        assert fields["state"] == "paused", fields
+        assert "slots 320x240" in fields["video backend"], fields
+        wid = wait(lambda: sp.run(["xdotool", "search", "--onlyvisible", "--name", "GPUTube"],
+                                  env=env, capture_output=True, text=True).stdout.split()[-1:], timeout=5)[0]
+        cli(env, "play")
+
+        def is_playing():
+            state = status(env)
+            return state if state.get("state") == "playing" else None
+
+        fields = wait(is_playing, timeout=5, interval=0.2)
+        start = position_seconds(fields["position"])
+        time.sleep(1.2)
+        wait(lambda: position_seconds(status(env)["position"]) > start, timeout=5, interval=0.2)
+        boxes = verify_test_pattern(shot(shot_env, out_dir, "x11-playing"))
+
+        sp.run(["xdotool", "windowfocus", wid, "key", "ctrl+k"], env=env, check=True)
+        time.sleep(0.4)
+        verify_video_visible_behind_overlay(shot(shot_env, out_dir, "x11-quick-jump"), boxes)
+        sp.run(["xdotool", "key", "Escape"], env=env, check=True)
+        time.sleep(0.2)
+        verify_test_pattern(shot(shot_env, out_dir, "x11-after-quick-jump"))
+
+        rss0, fds0, threads0 = proc_stats(proc.pid)
+        started = time.monotonic()
+        for _ in range(100):
+            sp.run(["xdotool", "key", "ctrl+k"], env=env, check=True)
+            time.sleep(0.02)
+            sp.run(["xdotool", "key", "Escape"], env=env, check=True)
+            time.sleep(0.02)
+        elapsed = time.monotonic() - started
+        time.sleep(0.4)
+        rss1, fds1, threads1 = proc_stats(proc.pid)
+        fields = status(env)
+        assert fields["state"] == "playing" and fields["video backend"].startswith("gpu-texture"), fields
+        assert fds1 <= fds0 + 2, f"FDs grew across 100 Quick jump cycles: {fds0} -> {fds1}"
+        assert threads1 <= threads0 + 4, f"threads grew: {threads0} -> {threads1}"
+        if "panicked" in log.read_text().lower():
+            raise AssertionError(f"app panicked\n{log.read_text()}")
+        verify_test_pattern(shot(shot_env, out_dir, "x11-after-100-cycles"))
+        print(f"PASS x11-100-quick-jump-cycles ({elapsed:.1f}s, rss {rss0}->{rss1} kB, "
+              f"fds {fds0}->{fds1}, threads {threads0}->{threads1})")
+
+        cli(env, "pause")
+        wait(lambda: status(env).get("state") == "paused", timeout=3)
+        paused_at = position_seconds(status(env)["position"])
+        time.sleep(0.5)
+        assert abs(position_seconds(status(env)["position"]) - paused_at) < 0.1
+        cli(env, "seek", "10")
+        wait(lambda: abs(position_seconds(status(env)["position"]) - 10) < 1.0, timeout=3)
+        verify_test_pattern(shot(shot_env, out_dir, "x11-seek-10"))
+        cli(env, "play")
+        wait(lambda: status(env).get("state") == "playing", timeout=3)
+        wait(lambda: position_seconds(status(env)["position"]) > 10, timeout=3)
+
+        sp.run(["xdotool", "windowsize", wid, "1000", "650"], env=env, check=True)
+        time.sleep(0.8)
+        verify_test_pattern(shot(shot_env, out_dir, "x11-resized-1000x650"))
+        sp.run(["xdotool", "windowsize", wid, "1240", "800"], env=env, check=True)
+        time.sleep(0.8)
+        verify_test_pattern(shot(shot_env, out_dir, "x11-resized-back"))
+        fields = status(env)
+        assert fields["video backend"].startswith("gpu-texture"), fields
+        print(f"PASS x11-playback-pause-seek-resize (boxes={boxes})")
+    finally:
+        stop_proc(proc)
+        log.unlink(missing_ok=True)
+
+
+def run_wayland(rt, shot_env, icd, root, clip, out_dir):
+    make_fixture(root, clip)
+    env = app_env(root, rt, icd, clip, wayland=SOCKET)
+    proc, log = launch(root, env, "wayland")
+    try:
+        fields = wait_gpu_ready(env, proc, log)
+        assert fields["state"] == "paused", fields
+        cli(env, "play")
+        wait(lambda: status(env).get("state") == "playing", timeout=5)
+        time.sleep(0.6)
+        verify_test_pattern(shot(shot_env, out_dir, "wayland-playing"))
+        cli(env, "pause")
+        wait(lambda: status(env).get("state") == "paused", timeout=3)
+        cli(env, "seek", "8")
+        wait(lambda: abs(position_seconds(status(env)["position"]) - 8) < 1.0, timeout=3)
+        verify_test_pattern(shot(shot_env, out_dir, "wayland-seek-8"))
+        fields = status(env)
+        assert fields["video backend"].startswith("gpu-texture"), fields
+        if "panicked" in log.read_text().lower():
+            raise AssertionError(f"app panicked\n{log.read_text()}")
+        print("PASS wayland-playback-pause-seek")
+    finally:
+        stop_proc(proc)
+        log.unlink(missing_ok=True)
+
+
+def main():
+    if not APP.exists():
+        raise SystemExit(f"app binary not found: {APP} (build first)")
+    weston = need_tool("weston", "WESTON")
+    source = os.getenv("GPUTUBE_GPU_ICD", "/run/opengl-driver/share/vulkan/icd.d/intel_icd.x86_64.json")
+    icd = Path(source)
+    if not icd.exists():
+        raise SystemExit(f"SKIP: hardware Vulkan ICD not found: {icd} (set GPUTUBE_GPU_ICD)")
+    for tool in ("xdotool", "ffmpeg", "ffprobe"):
+        if not shutil.which(tool):
+            raise SystemExit(f"SKIP: {tool} not found")
+    global SHOT
+    SHOT = weston.parent / "weston-screenshooter"
+    if not SHOT.exists():
+        raise SystemExit(f"SKIP: weston-screenshooter not found next to {weston}")
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="gputube-gpu-") as tmp:
+        tmp = Path(tmp)
+        rt = tmp / "run"
+        rt.mkdir(mode=0o700)
+        clip = make_clip(tmp)
+        weston_env = os.environ.copy()
+        weston_env.update(XDG_RUNTIME_DIR=str(rt), LIBGL_ALWAYS_SOFTWARE="0")
+        weston_log = tmp / "weston.log"
+        weston_proc = sp.Popen([
+            str(weston), "--backend=headless", "--renderer=gl", "--width=1280", "--height=900",
+            "--fake-seat", "--xwayland", "--debug", f"--socket={SOCKET}", "--idle-time=0",
+            f"--log={weston_log}",
+        ], env=weston_env, stdout=sp.DEVNULL, stderr=sp.DEVNULL, start_new_session=True)
+        try:
+            log_text = wait(lambda: weston_log.read_text() if weston_log.exists() else None, timeout=5)
+            match = wait(lambda: re.search(r"xserver listening on display (:\d+)",
+                                           weston_log.read_text()), timeout=10)
+            display = match.group(1)
+            wait(lambda: (rt / SOCKET).exists(), timeout=5)
+            wait(lambda: Path(f"/tmp/.X11-unix/X{display.lstrip(':')}").exists(), timeout=5)
+            time.sleep(2.5)
+            shot_env = {"XDG_RUNTIME_DIR": str(rt), "WAYLAND_DISPLAY": SOCKET, "PATH": os.environ.get("PATH", "")}
+            run_x11(rt, display, shot_env, icd, tmp / "x11", clip, OUT)
+            run_wayland(rt, shot_env, icd, tmp / "wayland", clip, OUT)
+            print(f"PASS GPU texture playback on X11/Xwayland and Wayland; screenshots in {OUT}")
+        finally:
+            stop_group(weston_proc)
+
+
+if __name__ == "__main__":
+    main()

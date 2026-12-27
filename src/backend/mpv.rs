@@ -4,7 +4,7 @@
 use super::player::State;
 use crate::backend::store::{Config, Settings};
 use crate::backend::tools;
-use crate::platform::{Host, Inline, ipc, paths, process};
+use crate::platform::{Inline, VideoHost, ipc, paths, process};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ pub(crate) struct Mpv {
     socket: PathBuf,
     child: Option<Child>,
     /// mpv running in this process instead (`play` with a host: Wayland), and what runs it.
-    host: Option<Arc<Host>>,
+    host: Option<Arc<dyn VideoHost>>,
     inproc: bool,
     /// mpv running in process instead, drawing into an X11 window (`play` with `wid`).
     inline: Option<Inline>,
@@ -108,7 +108,7 @@ impl Mpv {
         start: f64,
         speed: f32,
         wid: Option<u32>,
-        host: Option<Arc<Host>>,
+        host: Option<Arc<dyn VideoHost>>,
         paused: bool,
         live: bool,
     ) -> Result<(), String> {
@@ -186,7 +186,7 @@ impl Mpv {
 
     /// Start mpv inside this process, drawing through `host` (see `embed_wayland.rs`), with the
     /// options the mpv program would get; its IPC socket is the same.
-    fn play_in_process(&mut self, host: Arc<Host>, options: &[String], url: &str, start: f64, speed: f32, paused: bool, live: bool) -> Result<(), String> {
+    fn play_in_process(&mut self, host: Arc<dyn VideoHost>, options: &[String], url: &str, start: f64, speed: f32, paused: bool, live: bool) -> Result<(), String> {
         // Windowing is the app's: these only mean something to the mpv program.
         let own = ["wid", "gpu-context", "gpu-api", "vo", "force-window", "ontop", "geometry"];
         let pairs = self.library_options(&[], options, speed, start, paused, &own);

@@ -38,7 +38,8 @@ pub(crate) mod scap_screen_capture;
 use crate::{
     Action, AnyWindowHandle, App, AsyncWindowContext, BackgroundExecutor, Bounds,
     DEFAULT_WINDOW_SIZE, DevicePixels, DispatchEventResult, Font, FontId, FontMetrics, FontRun,
-    ForegroundExecutor, GlyphId, GpuSpecs, ImageSource, Keymap, LineLayout, Pixels, PlatformInput,
+    ForegroundExecutor, GlyphId, GpuSpecs, GpuTextureId, ImageSource, Keymap, LineLayout, Pixels,
+    PlatformInput,
     Point, RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, Scene, ShapedGlyph,
     ShapedRun, SharedString, Size, SvgRenderer, SvgSize, SystemWindowTab, Task, TaskLabel, Window,
     WindowControlArea, hash, point, px, size,
@@ -547,6 +548,14 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
     fn set_client_inset(&self, _inset: Pixels) {}
     fn gpu_specs(&self) -> Option<GpuSpecs>;
+
+    #[cfg(target_os = "linux")]
+    fn create_gpu_texture(&mut self, _width: u32, _height: u32) -> Result<crate::ExternalGpuTexture> {
+        anyhow::bail!("GPU textures are not supported by this platform window")
+    }
+
+    #[cfg(target_os = "linux")]
+    fn destroy_gpu_texture(&mut self, _id: GpuTextureId) {}
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>);
 

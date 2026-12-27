@@ -193,6 +193,24 @@ pub struct Host {
     alive: AtomicBool,
 }
 
+impl crate::platform::VideoHost for Host {
+    fn start(&self, options: Vec<(String, String)>, url: String) -> Result<(), String> {
+        Host::start(self, options, url)
+    }
+
+    fn stop(&self) {
+        Host::stop(self)
+    }
+
+    fn alive(&self) -> bool {
+        Host::alive(self)
+    }
+
+    fn command(&self, args: Vec<String>) {
+        Host::command(self, args)
+    }
+}
+
 impl Host {
     /// Start mpv with `options` (name, value) and load `url`. Waits until it is up (a fraction of a
     /// second), so its IPC socket exists afterwards.
@@ -301,7 +319,7 @@ impl WaylandVideo {
     }
 
     /// The handle the player starts and stops mpv through.
-    pub fn host(&self) -> Arc<Host> {
+    pub fn host(&self) -> Arc<dyn crate::platform::VideoHost> {
         self.host.clone()
     }
 

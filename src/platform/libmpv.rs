@@ -13,6 +13,9 @@ pub const RENDER_PARAM_FLIP_Y: c_int = 4;
 pub const RENDER_PARAM_WL_DISPLAY: c_int = 9;
 /// `mpv_render_context_update` says a new frame is due.
 pub const RENDER_UPDATE_FRAME: u64 = 1;
+const MPV_FORMAT_INT64: c_int = 4;
+/// GL internal format of the RGBA8 shared video textures (`GL_RGBA8`).
+pub const GL_RGBA8: c_int = 0x8058;
 
 #[repr(C)]
 pub struct RenderParam {
@@ -41,6 +44,9 @@ pub struct LibMpv {
     initialize: unsafe extern "C" fn(*mut c_void) -> c_int,
     terminate_destroy: unsafe extern "C" fn(*mut c_void),
     command: unsafe extern "C" fn(*mut c_void, *mut *const c_char) -> c_int,
+    get_property: unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut c_void) -> c_int,
+    get_property_string: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char,
+    free: unsafe extern "C" fn(*mut c_void),
     error_string: unsafe extern "C" fn(c_int) -> *const c_char,
     render_create: unsafe extern "C" fn(*mut *mut c_void, *mut c_void, *mut RenderParam) -> c_int,
     render_free: unsafe extern "C" fn(*mut c_void),
@@ -81,6 +87,9 @@ impl LibMpv {
                 initialize: sym!("mpv_initialize"),
                 terminate_destroy: sym!("mpv_terminate_destroy"),
                 command: sym!("mpv_command"),
+                get_property: sym!("mpv_get_property"),
+                get_property_string: sym!("mpv_get_property_string"),
+                free: sym!("mpv_free"),
                 error_string: sym!("mpv_error_string"),
                 render_create: sym!("mpv_render_context_create"),
                 render_free: sym!("mpv_render_context_free"),
@@ -131,6 +140,29 @@ impl LibMpv {
         if code < 0 { Err(format!("{}: {}", args.first().unwrap_or(&""), self.error(code))) } else { Ok(()) }
     }
 
+    /// Read an integer option or runtime property (`dwidth`, `dheight`, ...).
+    pub fn get_int(&self, handle: *mut c_void, name: &str) -> Option<i64> {
+        let cname = CString::new(name).ok()?;
+        let mut value: i64 = 0;
+        // SAFETY: `handle` is live; `cname` is NUL-terminated and `value` is a live int64.
+        let code = unsafe { (self.get_property)(handle, cname.as_ptr(), MPV_FORMAT_INT64, (&mut value as *mut i64).cast()) };
+        (code >= 0).then_some(value)
+    }
+
+    /// Read a runtime string property (`video-params/gamma`, ...).
+    pub fn get_string(&self, handle: *mut c_void, name: &str) -> Option<String> {
+        let cname = CString::new(name).ok()?;
+        // SAFETY: `handle` is live; the returned string is owned until `mpv_free`.
+        let ptr = unsafe { (self.get_property_string)(handle, cname.as_ptr()) };
+        if ptr.is_null() {
+            return None;
+        }
+        // SAFETY: `ptr` is a live NUL-terminated string owned by mpv.
+        let value = unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
+        unsafe { (self.free)(ptr.cast()) };
+        Some(value)
+    }
+
     /// Stop the player and free it; waits for it to finish. The render context must be gone.
     pub fn terminate_destroy(&self, handle: *mut c_void) {
         // SAFETY: `handle` is live and not used again.
@@ -148,12 +180,14 @@ impl LibMpv {
     ) -> Result<*mut c_void, String> {
         let mut gl = OpenglInitParams { get_proc_address, ctx: proc_ctx };
         let api = CString::new("opengl").unwrap();
-        let mut params = [
+        let mut params = vec![
             RenderParam { kind: RENDER_PARAM_API_TYPE, data: api.as_ptr() as *mut c_void },
             RenderParam { kind: RENDER_PARAM_OPENGL_INIT_PARAMS, data: (&mut gl as *mut OpenglInitParams).cast() },
-            RenderParam { kind: RENDER_PARAM_WL_DISPLAY, data: wl_display },
-            RenderParam { kind: 0, data: std::ptr::null_mut() },
         ];
+        if !wl_display.is_null() {
+            params.push(RenderParam { kind: RENDER_PARAM_WL_DISPLAY, data: wl_display });
+        }
+        params.push(RenderParam { kind: 0, data: std::ptr::null_mut() });
         let mut ctx = std::ptr::null_mut();
         // SAFETY: the parameter array is terminated by an INVALID entry and, with `gl` and `api`,
         // lives through the call; libmpv copies what it needs.
@@ -175,8 +209,13 @@ impl LibMpv {
     /// Draw the current frame into the default framebuffer of `w` x `h` pixels (upside down, as
     /// that framebuffer is).
     pub fn render(&self, ctx: *mut c_void, w: i32, h: i32) -> Result<(), String> {
-        let mut fbo = OpenglFbo { fbo: 0, w, h, internal_format: 0 };
-        let mut flip: c_int = 1;
+        self.render_to(ctx, 0, w, h, 0, true)
+    }
+
+    /// Draw the current frame into the OpenGL framebuffer `fbo`, which is `w` x `h` pixels.
+    pub fn render_to(&self, ctx: *mut c_void, fbo_id: i32, w: i32, h: i32, internal_format: c_int, flip_y: bool) -> Result<(), String> {
+        let mut fbo = OpenglFbo { fbo: fbo_id, w, h, internal_format };
+        let mut flip: c_int = if flip_y { 1 } else { 0 };
         let mut params = [
             RenderParam { kind: RENDER_PARAM_OPENGL_FBO, data: (&mut fbo as *mut OpenglFbo).cast() },
             RenderParam { kind: RENDER_PARAM_FLIP_Y, data: (&mut flip as *mut c_int).cast() },

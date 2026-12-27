@@ -9,6 +9,8 @@ pub(crate) mod embed;
 #[cfg(target_os = "linux")]
 pub(crate) mod embed_wayland;
 pub(crate) mod fs;
+#[cfg(target_os = "linux")]
+pub(crate) mod gpu_video;
 pub(crate) mod ipc;
 #[cfg(target_os = "linux")]
 pub(crate) mod libmpv;
@@ -23,10 +25,15 @@ pub(crate) mod stubs;
 pub(crate) mod paths;
 pub(crate) mod process;
 
-#[cfg(target_os = "linux")]
-pub(crate) use embed_wayland::Host;
-#[cfg(not(target_os = "linux"))]
-pub(crate) use stubs::Host;
+/// An in-process mpv host (Wayland subsurface or the GPU scene path). Plain mpv processes are
+/// controlled through their IPC socket instead.
+pub(crate) trait VideoHost: Send + Sync {
+    fn start(&self, options: Vec<(String, String)>, url: String) -> Result<(), String>;
+    fn stop(&self);
+    fn alive(&self) -> bool;
+    fn command(&self, args: Vec<String>);
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) use libmpv::Inline;
 #[cfg(not(target_os = "linux"))]

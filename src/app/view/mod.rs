@@ -866,6 +866,40 @@ impl GpuTube {
             Thumb::Pending => screen = screen.child(pulse("screen-skeleton", div().size_full().bg(themed(HOVER)))),
             Thumb::Missing => {}
         }
+        if let Some(embed) = self.embed.clone() {
+            let clip_to_previous = self.embed_clip;
+            let place_seq = self.embed_place_seq.clone();
+            screen = screen.child(
+                canvas(|_, _, _| {}, move |b, _, window, cx| {
+                    let gpu = embed.borrow().draws_in_gpui();
+                    if gpu {
+                        embed.borrow_mut().paint_gpu_video(window, b);
+                        return;
+                    }
+                    let s = window.scale_factor();
+                    let px = |v: gpui::Pixels| (f32::from(v) * s).round();
+                    let x = px(b.origin.x) as i32;
+                    let y = px(b.origin.y) as i32;
+                    let r = px(b.origin.x + b.size.width) as i32;
+                    let bot = px(b.origin.y + b.size.height) as i32;
+                    let (w, h) = ((r - x).max(0) as u32, (bot - y).max(0) as u32);
+                    let embed = embed.clone();
+                    let seq = place_seq.get().wrapping_add(1);
+                    place_seq.set(seq);
+                    // A native X11 child sits above the GPU surface. Move it only after
+                    // this frame is presented so it stays aligned with animated panels.
+                    window.defer(cx, move |_, _| {
+                        if place_seq.get() == seq {
+                            embed.borrow_mut().place(x, y, w, h, s, clip_to_previous);
+                        }
+                    });
+                })
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            );
+        }
         if self.loading && !self.pip && self.casting.is_none() && self.playback_error.is_none() {
             screen = screen.child(
                 div()
@@ -1033,35 +1067,6 @@ impl GpuTube {
                             this.player.pointer(Some(at_down(ev.position, window)), Some(2), false);
                         }),
                     ),
-            );
-        }
-        if let Some(embed) = self.embed.clone() {
-            let clip_to_previous = self.embed_clip;
-            let place_seq = self.embed_place_seq.clone();
-            screen = screen.child(
-                canvas(|_, _, _| {}, move |b, _, window, cx| {
-                    let s = window.scale_factor();
-                    let px = |v: gpui::Pixels| (f32::from(v) * s).round();
-                    let x = px(b.origin.x) as i32;
-                    let y = px(b.origin.y) as i32;
-                    let r = px(b.origin.x + b.size.width) as i32;
-                    let bot = px(b.origin.y + b.size.height) as i32;
-                    let (w, h) = ((r - x).max(0) as u32, (bot - y).max(0) as u32);
-                    let embed = embed.clone();
-                    let seq = place_seq.get().wrapping_add(1);
-                    place_seq.set(seq);
-                    // A native X11 child sits above the GPU surface. Move it only after
-                    // this frame is presented so it stays aligned with animated panels.
-                    window.defer(cx, move |_, _| {
-                        if place_seq.get() == seq {
-                            embed.borrow_mut().place(x, y, w, h, s, clip_to_previous);
-                        }
-                    });
-                })
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
             );
         }
         if let Some(error) = self.playback_error.clone() {

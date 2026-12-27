@@ -1097,6 +1097,18 @@ impl PlatformWindow for WaylandWindow {
     fn gpu_specs(&self) -> Option<GpuSpecs> {
         self.borrow().renderer.gpu_specs().into()
     }
+
+    fn create_gpu_texture(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> anyhow::Result<crate::ExternalGpuTexture> {
+        self.borrow_mut().renderer.create_gpu_texture(width, height)
+    }
+
+    fn destroy_gpu_texture(&mut self, id: crate::GpuTextureId) {
+        self.borrow_mut().renderer.destroy_gpu_texture(id);
+    }
 }
 
 fn update_window(mut state: RefMut<WaylandWindowState>) {

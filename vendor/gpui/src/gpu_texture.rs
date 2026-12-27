@@ -1,0 +1,29 @@
+/// Identifies a GPU texture owned by a window's renderer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct GpuTextureId(pub u32);
+
+impl GpuTextureId {
+    /// Raw numeric id, used by the scene's GPU texture primitive.
+    pub fn raw(self) -> u32 {
+        self.0
+    }
+}
+
+/// An external-memory RGBA texture created by the window's renderer.
+///
+/// `fd` is an opaque file descriptor to the underlying GPU allocation; `len` is
+/// its size in bytes. The platform video path imports the allocation into OpenGL.
+#[cfg(target_os = "linux")]
+pub struct ExternalGpuTexture {
+    /// The renderer-owned texture id to paint in the scene.
+    pub id: GpuTextureId,
+    /// Opaque file descriptor for the GPU allocation.
+    pub fd: std::os::fd::OwnedFd,
+    /// Allocation size in bytes.
+    pub len: u64,
+    /// Texture width in pixels.
+    pub width: u32,
+    /// Texture height in pixels.
+    pub height: u32,
+}
+

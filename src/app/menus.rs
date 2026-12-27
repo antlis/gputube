@@ -102,8 +102,8 @@ impl GpuTube {
     fn embed_position(&self, at: (f64, f64), window: &Window) -> Option<gpui::Point<Pixels>> {
         let embed = self.embed.clone()?;
         let s = window.scale_factor() as f64;
-        let (ox, oy) = embed.borrow().origin();
-        Some(gpui::point(px(((ox as f64 + at.0) / s) as f32), px(((oy as f64 + at.1) / s) as f32)))
+        let (ox, oy) = embed.borrow().window_point(at);
+        Some(gpui::point(px((ox / s) as f32), px((oy / s) as f32)))
     }
 
     /// Right click on the playing video (mpv's window, so the position comes from mpv, in its

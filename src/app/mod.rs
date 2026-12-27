@@ -559,6 +559,10 @@ pub(crate) struct GpuTube {
     pub(crate) volume_set: Instant,
     /// X11 child window mpv renders into; None until created, or on Wayland.
     pub(crate) embed: Option<Rc<RefCell<Embed>>>,
+    /// Experimental GPU video opt-in (`GPUTUBE_GPU_VIDEO=1`) and the reason it fell back.
+    pub(crate) gpu_opt_in: bool,
+    pub(crate) gpu_fallback: Option<String>,
+    pub(crate) gpu_wake: async_channel::Sender<()>,
     /// The last-watched video has been loaded (paused) into mpv at startup.
     pub(crate) preloaded: bool,
     /// The video the pointer rests on, and when each video was last resolved ahead of time.
@@ -682,6 +686,27 @@ impl GpuTube {
         LIGHT.store(settings.light_theme, std::sync::atomic::Ordering::Relaxed);
         set_accent(settings.accent_color);
         crate::platform::embed::set_window(window);
+        let gpu_requested = std::env::var("GPUTUBE_GPU_VIDEO")
+            .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"));
+        let (gpu_opt_in, gpu_fallback) = if gpu_requested {
+            match window.gpu_specs() {
+                Some(specs) if specs.is_software_emulated => (
+                    false,
+                    Some(format!(
+                        "software Vulkan device ({}); GPU textures need a hardware GPU",
+                        specs.device_name
+                    )),
+                ),
+                Some(_) => (true, None),
+                None => (false, Some("the window has no GPU renderer".into())),
+            }
+        } else {
+            (false, None)
+        };
+        if let Some(reason) = &gpu_fallback {
+            eprintln!("gputube: GPU video unavailable ({reason}); using native playback");
+        }
+        let (gpu_wake, gpu_wake_rx) = async_channel::bounded(1);
         let root_focus = cx.focus_handle();
         window.focus(&root_focus);
         // A close from the window manager asks the same question as our close button.
@@ -1048,7 +1073,18 @@ impl GpuTube {
             ticks: 0,
             _poll: poll,
             wake_poll,
+            gpu_opt_in,
+            gpu_fallback,
+            gpu_wake,
         };
+        cx.spawn(async move |this, cx| {
+            while gpu_wake_rx.recv().await.is_ok() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         app.init_workspace_tabs();
         app.spawn_startup_load(cx);
         let load_revision = app.library_revision;
@@ -1126,6 +1162,10 @@ impl GpuTube {
     }
 
     pub(crate) fn tick(&mut self, state: Option<player::State>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.embed.as_ref().is_some_and(|e| e.borrow().gpu_error().is_some()) {
+            self.fallback_gpu(window, cx);
+            return;
+        }
         self.ticks += 1;
         self.expire_notices(cx);
         if self.ticks % 15 == 0 {

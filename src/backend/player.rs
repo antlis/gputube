@@ -3,7 +3,7 @@
 use super::mpv::{self, Mpv};
 use crate::backend::accent::accent_ass;
 use crate::backend::store::{Config, Settings};
-use crate::platform::Host;
+use crate::platform::VideoHost;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -84,7 +84,7 @@ pub struct PlayRequest<'a> {
     pub cfg: &'a Config,
     pub settings: &'a Settings,
     pub wid: Option<u32>,
-    pub host: Option<Arc<Host>>,
+    pub host: Option<Arc<dyn VideoHost>>,
     pub pip: bool,
 }
 

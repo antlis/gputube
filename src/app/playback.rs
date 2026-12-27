@@ -234,27 +234,30 @@ impl GpuTube {
     pub(crate) fn sync_embed(&mut self) {
         let menu_over_player = self.video_menu.as_ref().is_some_and(|m| m.2);
         let cut_hole = menu_over_player;
+        let in_scene = self.embed.as_ref().is_some_and(|e| e.borrow().draws_in_gpui());
         let can_overlay = self.embed.as_ref().is_some_and(|e| e.borrow().can_overlay());
-        let visible = self.player.alive()
+        let base_visible = self.player.alive()
             && !(self.loading && self.hide_while_loading)
             && self.playback_error.is_none()
-            && (self.picker.is_none() || self.picker_side)
-            && !self.quick_jump
-            && !self.show_keys
             && !self.pip
-            // On X11 the menu cuts its rectangle out of the video window instead, so the video
-            // keeps playing and the menu is drawn over it.
-            && !(menu_over_player && !can_overlay)
             && self.casting.is_none()
-            && !self.lower_full
-            && (!self.right_collapsed || self.picker_side)
-            // GPUI dialogs and the connect screen are overlays; a native child window would
-            // float above them.
-            && !self.download_confirm_open()
-            && !self.welcome_visible()
             // Audio only: keep showing the thumbnail.
             && !self.settings.audio_only
             && self.picked_quality() != Some(0);
+        let visible = base_visible
+            && (in_scene
+                || ((self.picker.is_none() || self.picker_side)
+                    && !self.quick_jump
+                    && !self.show_keys
+                    // On X11 the menu cuts its rectangle out of the video window instead, so the video
+                    // keeps playing and the menu is drawn over it.
+                    && !(menu_over_player && !can_overlay)
+                    && !self.lower_full
+                    && (!self.right_collapsed || self.picker_side)
+                    // GPUI dialogs and the connect screen are overlays; a native child window would
+                    // float above them.
+                    && !self.download_confirm_open()
+                    && !self.welcome_visible()));
         if let Some(e) = &self.embed {
             let mut e = e.borrow_mut();
             if !cut_hole {
@@ -538,13 +541,51 @@ impl GpuTube {
         }
     }
 
-    fn dispatch(&mut self, video: Video, paused: bool) {
+    /// Switch from the experimental GPU path to native playback after a texture failure, keeping
+    /// the current video and position. Runs at most once because `gpu_opt_in` is cleared.
+    pub(crate) fn fallback_gpu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(error) = self.embed.as_ref().and_then(|e| e.borrow().gpu_error()) else { return };
+        eprintln!("gputube: GPU video failed ({error}); switching to native playback");
+        self.gpu_fallback = Some(error);
+        self.gpu_opt_in = false;
+        if let Some(old) = self.embed.take() {
+            if let Ok(embed) = Rc::try_unwrap(old) {
+                let mut embed = embed.into_inner();
+                embed.cleanup(window);
+            }
+        }
+        let (embed, reason) = Embed::new(false, self.gpu_wake.clone());
+        if let Some(reason) = reason {
+            self.gpu_fallback = Some(reason);
+        }
+        self.embed = embed.map(|e| Rc::new(RefCell::new(e)));
+        let paused = self.state.as_ref().is_some_and(|s| s.paused);
+        let position = self.state.as_ref().map(|s| s.position).or_else(|| {
+            self.current.as_ref().map(|v| self.history.position(&v.id))
+        });
+        if let Some(video) = self.current.clone() {
+            self.link_start = position;
+            self.start(video, paused);
+        }
+        self.sync_embed();
+        cx.notify();
+    }
+
+    fn init_embed(&mut self) {
         if self.embed.is_none() {
-            self.embed = Embed::new().map(|e| Rc::new(RefCell::new(e)));
+            let (embed, fallback) = Embed::new(self.gpu_opt_in, self.gpu_wake.clone());
+            if let Some(reason) = fallback {
+                self.gpu_fallback = Some(reason);
+            }
+            self.embed = embed.map(|e| Rc::new(RefCell::new(e)));
             if self.embed.is_none() {
                 eprintln!("gputube: can't create a video window, using mpv's own window");
             }
         }
+    }
+
+    fn dispatch(&mut self, video: Video, paused: bool) {
+        self.init_embed();
         if let Some(e) = &self.embed {
             e.borrow_mut().set_input_transparent(false);
         }
@@ -1058,9 +1099,7 @@ impl GpuTube {
             return;
         }
         let Some(video) = self.current.clone() else { return };
-        if self.embed.is_none() {
-            self.embed = Embed::new().map(|e| Rc::new(RefCell::new(e)));
-        }
+        self.init_embed();
         if self.embed.is_some() {
             self.start(video, true);
             self.preloaded = true;

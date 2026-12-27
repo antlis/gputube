@@ -3,9 +3,17 @@
 
 use super::{BladeAtlas, BladeContext};
 use crate::{
-    Background, Bounds, DevicePixels, GpuSpecs, MonochromeSprite, Path, Point, PolychromeSprite,
-    PrimitiveBatch, Quad, ScaledPixels, Scene, Shadow, Size, Underline,
+    Background, Bounds, DevicePixels, GpuSpecs, GpuTextureId, GpuTextureQuad,
+    MonochromeSprite,
+    Path, Point, PolychromeSprite, PrimitiveBatch, Quad, ScaledPixels, Scene, Shadow, Size,
+    Underline,
 };
+#[cfg(target_os = "linux")]
+use crate::ExternalGpuTexture;
+#[cfg(target_os = "linux")]
+use std::collections::HashMap;
+#[cfg(target_os = "linux")]
+use std::os::fd::{FromRawFd, OwnedFd};
 use blade_graphics as gpu;
 use blade_util::{BufferBelt, BufferBeltDescriptor};
 use bytemuck::{Pod, Zeroable};
@@ -99,6 +107,14 @@ struct ShaderPolySpritesData {
 }
 
 #[derive(blade_macros::ShaderData)]
+struct ShaderGpuTexturesData {
+    globals: GlobalParams,
+    t_sprite: gpu::TextureView,
+    s_sprite: gpu::Sampler,
+    b_gpu_textures: gpu::BufferPiece,
+}
+
+#[derive(blade_macros::ShaderData)]
 struct ShaderSurfacesData {
     globals: GlobalParams,
     surface_locals: SurfaceParams,
@@ -130,6 +146,7 @@ struct BladePipelines {
     underlines: gpu::RenderPipeline,
     mono_sprites: gpu::RenderPipeline,
     poly_sprites: gpu::RenderPipeline,
+    gpu_textures: gpu::RenderPipeline,
     surfaces: gpu::RenderPipeline,
 }
 
@@ -153,6 +170,7 @@ impl BladePipelines {
         shader.check_struct_size::<Underline>();
         shader.check_struct_size::<MonochromeSprite>();
         shader.check_struct_size::<PolychromeSprite>();
+        shader.check_struct_size::<GpuTextureQuad>();
 
         // See https://apoorvaj.io/alpha-compositing-opengl-blending-and-premultiplied-alpha/
         let blend_mode = match surface_info.alpha {
@@ -286,6 +304,20 @@ impl BladePipelines {
                 color_targets,
                 multisample_state: gpu::MultisampleState::default(),
             }),
+            gpu_textures: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+                name: "gpu-textures",
+                data_layouts: &[&ShaderGpuTexturesData::layout()],
+                vertex: shader.at("vs_gpu_texture"),
+                vertex_fetches: &[],
+                primitive: gpu::PrimitiveState {
+                    topology: gpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                fragment: Some(shader.at("fs_gpu_texture")),
+                color_targets,
+                multisample_state: gpu::MultisampleState::default(),
+            }),
             surfaces: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
                 name: "surfaces",
                 data_layouts: &[&ShaderSurfacesData::layout()],
@@ -311,6 +343,7 @@ impl BladePipelines {
         gpu.destroy_render_pipeline(&mut self.underlines);
         gpu.destroy_render_pipeline(&mut self.mono_sprites);
         gpu.destroy_render_pipeline(&mut self.poly_sprites);
+        gpu.destroy_render_pipeline(&mut self.gpu_textures);
         gpu.destroy_render_pipeline(&mut self.surfaces);
     }
 }
@@ -334,6 +367,11 @@ pub struct BladeRenderer {
     instance_belt: BufferBelt,
     atlas: Arc<BladeAtlas>,
     atlas_sampler: gpu::Sampler,
+    video_sampler: gpu::Sampler,
+    #[cfg(target_os = "linux")]
+    gpu_textures: HashMap<u32, (gpu::Texture, gpu::TextureView)>,
+    #[cfg(target_os = "linux")]
+    next_gpu_texture_id: u32,
     #[cfg(target_os = "macos")]
     core_video_texture_cache: CVMetalTextureCache,
     path_intermediate_texture: gpu::Texture,
@@ -384,6 +422,12 @@ impl BladeRenderer {
             min_filter: gpu::FilterMode::Linear,
             ..Default::default()
         });
+        let video_sampler = context.gpu.create_sampler(gpu::SamplerDesc {
+            name: "video texture sampler",
+            mag_filter: gpu::FilterMode::Linear,
+            min_filter: gpu::FilterMode::Linear,
+            ..Default::default()
+        });
 
         let (path_intermediate_texture, path_intermediate_texture_view) =
             create_path_intermediate_texture(
@@ -420,6 +464,11 @@ impl BladeRenderer {
             instance_belt,
             atlas,
             atlas_sampler,
+            video_sampler,
+            #[cfg(target_os = "linux")]
+            gpu_textures: HashMap::new(),
+            #[cfg(target_os = "linux")]
+            next_gpu_texture_id: 1,
             #[cfg(target_os = "macos")]
             core_video_texture_cache,
             path_intermediate_texture,
@@ -621,10 +670,91 @@ impl BladeRenderer {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn create_gpu_texture(&mut self, width: u32, height: u32) -> anyhow::Result<ExternalGpuTexture> {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.create_gpu_texture_inner(width, height)
+        })) {
+            Ok(result) => result,
+            Err(_) => anyhow::bail!("the GPU driver could not export an external texture"),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn create_gpu_texture_inner(&mut self, width: u32, height: u32) -> anyhow::Result<ExternalGpuTexture> {
+        let id = GpuTextureId(self.next_gpu_texture_id);
+        let texture = self.gpu.create_texture(gpu::TextureDesc {
+            name: "video texture",
+            format: gpu::TextureFormat::Rgba8Unorm,
+            size: gpu::Extent { width, height, depth: 1 },
+            array_layer_count: 1,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: gpu::TextureDimension::D2,
+            usage: gpu::TextureUsage::RESOURCE,
+            external: Some(gpu::ExternalMemorySource::Fd(None)),
+        });
+        let view = self.gpu.create_texture_view(
+            texture,
+            gpu::TextureViewDesc {
+                name: "video texture view",
+                format: gpu::TextureFormat::Rgba8Unorm,
+                dimension: gpu::ViewDimension::D2,
+                subresources: &Default::default(),
+            },
+        );
+        let cleanup = |this: &mut Self| {
+            this.gpu.destroy_texture_view(view);
+            this.gpu.destroy_texture(texture);
+        };
+        let gpu::ExternalMemorySource::Fd(Some(fd)) = self
+            .gpu
+            .get_external_texture_source(texture)
+            .unwrap_or(gpu::ExternalMemorySource::Fd(None))
+        else {
+            cleanup(self);
+            anyhow::bail!("the GPU did not export an external texture descriptor");
+        };
+        // SAFETY: `vkGetMemoryFdKHR` transfers ownership of the descriptor to the caller and it
+        // is live until the Vulkan allocation is destroyed.
+        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+        let len = unsafe { libc::lseek(std::os::fd::AsRawFd::as_raw_fd(&owned), 0, libc::SEEK_END) };
+        if len <= 0 {
+            drop(owned);
+            cleanup(self);
+            anyhow::bail!("could not measure the external texture allocation");
+        }
+        self.next_gpu_texture_id += 1;
+        self.gpu_textures.insert(id.0, (texture, view));
+        Ok(ExternalGpuTexture {
+            id,
+            fd: owned,
+            len: len as u64,
+            width,
+            height,
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn destroy_gpu_texture(&mut self, id: GpuTextureId) {
+        if let Some((texture, view)) = self.gpu_textures.remove(&id.0) {
+            self.gpu.destroy_texture_view(view);
+            self.gpu.destroy_texture(texture);
+        }
+    }
+
     pub fn destroy(&mut self) {
         self.wait_for_gpu();
         self.atlas.destroy();
         self.gpu.destroy_sampler(self.atlas_sampler);
+        self.gpu.destroy_sampler(self.video_sampler);
+        #[cfg(target_os = "linux")]
+        {
+            for (_, (texture, view)) in self.gpu_textures.drain() {
+                self.gpu.destroy_texture_view(view);
+                self.gpu.destroy_texture(texture);
+            }
+        }
         self.instance_belt.destroy(&self.gpu);
         self.gpu.destroy_command_encoder(&mut self.command_encoder);
         self.pipelines.destroy(&self.gpu);
@@ -812,6 +942,24 @@ impl BladeRenderer {
                         },
                     );
                     encoder.draw(0, 4, 0, sprites.len() as u32);
+                }
+                PrimitiveBatch::GpuTextures { texture_id, quads } => {
+                    let Some(&(_, view)) = self.gpu_textures.get(&texture_id) else {
+                        continue;
+                    };
+                    let instance_buf =
+                        unsafe { self.instance_belt.alloc_typed(quads, &self.gpu) };
+                    let mut encoder = pass.with(&self.pipelines.gpu_textures);
+                    encoder.bind(
+                        0,
+                        &ShaderGpuTexturesData {
+                            globals,
+                            t_sprite: view,
+                            s_sprite: self.video_sampler,
+                            b_gpu_textures: instance_buf,
+                        },
+                    );
+                    encoder.draw(0, 4, 0, quads.len() as u32);
                 }
                 PrimitiveBatch::Surfaces(surfaces) => {
                     let mut _encoder = pass.with(&self.pipelines.surfaces);

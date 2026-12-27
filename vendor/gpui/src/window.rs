@@ -5,7 +5,8 @@ use crate::{
     AsyncWindowContext, AvailableSpace, Background, BorderStyle, Bounds, BoxShadow, Capslock,
     Context, Corners, CursorStyle, Decorations, DevicePixels, DispatchActionListener,
     DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity, EntityId, EventEmitter,
-    FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs, Hsla, InputHandler, IsZero,
+    FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs, GpuTextureId,
+    GpuTextureQuad, Hsla, InputHandler, IsZero,
     KeyBinding, KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId,
     LineLayoutIndex, Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent,
     MouseMoveEvent, MouseUpEvent, Path, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
@@ -3120,6 +3121,71 @@ impl Window {
         });
 
         Ok(())
+    }
+
+    /// Create an external-memory RGBA texture owned by this window's GPU renderer.
+    ///
+    /// Only available on Linux (Blade/Vulkan); the returned descriptor may be imported by an
+    /// OpenGL renderer on the same GPU to write video frames into the texture.
+    #[cfg(target_os = "linux")]
+    pub fn create_gpu_texture(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Result<crate::ExternalGpuTexture> {
+        self.platform_window.create_gpu_texture(width, height)
+    }
+
+    /// Destroy a texture previously created with [`Window::create_gpu_texture`].
+    #[cfg(target_os = "linux")]
+    pub fn destroy_gpu_texture(&mut self, id: GpuTextureId) {
+        self.platform_window.destroy_gpu_texture(id);
+    }
+
+    /// Paint an external GPU texture, scaled to fit `bounds` while preserving its aspect ratio.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_gpu_texture(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        texture_id: GpuTextureId,
+        source_size: (u32, u32),
+    ) {
+        self.invalidator.debug_assert_paint();
+
+        let scale_factor = self.scale_factor();
+        let bounds = bounds.scale(scale_factor);
+        let source_width = source_size.0.max(1) as f32;
+        let source_height = source_size.1.max(1) as f32;
+        let box_width = bounds.size.width.0;
+        let box_height = bounds.size.height.0;
+        if box_width <= 0.0 || box_height <= 0.0 {
+            return;
+        }
+        let scale = (box_width / source_width).min(box_height / source_height);
+        let draw_width = source_width * scale;
+        let draw_height = source_height * scale;
+        let draw_bounds = Bounds {
+            origin: Point {
+                x: ScaledPixels(bounds.origin.x.0 + (box_width - draw_width) * 0.5),
+                y: ScaledPixels(bounds.origin.y.0 + (box_height - draw_height) * 0.5),
+            },
+            size: Size {
+                width: ScaledPixels(draw_width),
+                height: ScaledPixels(draw_height),
+            },
+        };
+        self.next_frame.scene.insert_primitive(GpuTextureQuad {
+            order: 0,
+            pad: 0,
+            texture_id: texture_id.0,
+            pad_b: 0,
+            bounds: draw_bounds,
+            content_mask: self.content_mask().scale(scale_factor),
+            corner_radii: Corners::default(),
+            opacity: self.element_opacity(),
+            pad2: 0,
+        });
     }
 
     /// Paint an image into the scene for the next frame at the current z-index.
