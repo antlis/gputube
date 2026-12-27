@@ -301,6 +301,9 @@ impl GpuTube {
 
     /// Desktop notifications for feed videos of channels with the bell on, not notified yet.
     pub(crate) fn notify_uploads(&mut self) {
+        if !self.startup_stores_loaded {
+            return;
+        }
         let words = self.hide_words();
         self.flags_version = self.flags_version.wrapping_add(1);
         let fresh: Vec<Video> = self
