@@ -159,7 +159,7 @@ impl GpuTube {
             return;
         }
         self.startup_content_started = true;
-        crate::backend::stream::warm();
+        blocking::unblock(crate::backend::stream::warm).detach();
         self.load_tab(cx);
         if self.settings.subscriptions && self.cfg.has_auth() && !self.local_data() && !matches!(self.feed, Load::Loading(_)) {
             self.fetch(cx, "feed", |s| &mut s.feed, Some("feed".into()), |cfg, on| yt::feed(cfg, on));
