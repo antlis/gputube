@@ -143,7 +143,7 @@ impl GpuTube {
         }
         row.children(part(&text[..start]))
             .when(pos == start, |d| d.child(bar()))
-            .children(part(&text[start..end]).map(|d| d.bg(gpui::rgba((ACCENT << 8) | 0x66))))
+            .children(part(&text[start..end]).map(|d| d.bg(themed_accent_wash())))
             .when(pos == end && start != end, |d| d.child(bar()))
             .children(part(&text[end..]))
     }

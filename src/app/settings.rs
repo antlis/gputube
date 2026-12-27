@@ -1,6 +1,9 @@
 use super::*;
 use std::sync::atomic::Ordering;
 
+pub(crate) const ACCENT_LABEL: &str = "Accent color";
+pub(crate) const ACCENT_HINT: &str = "accent color switches highlights progress seek bar theme appearance";
+
 /// Route the app's connections as Settings → Network says (see backend/proxy.rs).
 pub(crate) fn apply_network(s: &Settings) -> Result<(), String> {
     let route = match s.connection.as_str() {
@@ -32,8 +35,8 @@ pub(crate) fn option_page(table: &str, label: &str) -> Option<SettingsSection> {
             "Local only" | "Hide videos with words" => Some(Advanced),
             "Chapters" | "Description" | "Transcript" | "Comments" | "Watch later tab" => Some(Browsing),
             "Downloads tab" => Some(Downloads),
-            "Compact video rows" | "Window buttons" | "Light theme" | "Reduce motion" | "Animations" | "Scrollbars"
-            | "Tab position" | "Vertical tabs" => Some(Appearance),
+            "Compact video rows" | "Window buttons" | "Light theme" | "Accent color" | "Reduce motion" | "Animations"
+            | "Scrollbars" | "Tab position" | "Vertical tabs" => Some(Appearance),
             "Vim mode" => Some(Shortcuts),
             _ => None,
         },
@@ -129,6 +132,7 @@ pub(crate) fn setting_jump_entries(settings: &Settings, has_account: bool, local
         }
     }
     for (label, hint, page, visible) in [
+        (ACCENT_LABEL, ACCENT_HINT, Appearance, true),
         ("Tab position", "tabs strip horizontal vertical top bottom left right sidebar hidden hide off", Appearance, true),
         ("Vertical tabs", "sidebar rail icons expanded reveal on hover", Appearance, true),
         ("Scrollbars", "hidden on hover always visible", Appearance, true),
@@ -229,6 +233,7 @@ impl GpuTube {
             return;
         }
         LIGHT.store(self.settings.light_theme, std::sync::atomic::Ordering::Relaxed);
+        set_accent(self.settings.accent_color);
         if self.settings.recommendations && matches!(self.recs, Load::Idle) {
             self.load_recs(cx);
         }
@@ -239,6 +244,17 @@ impl GpuTube {
             self.switch_local_data(cx);
         }
         self.apply_player_settings(cx);
+    }
+
+    pub(crate) fn set_accent_color(&mut self, color: store::AccentColor, cx: &mut Context<Self>) {
+        if self.settings.accent_color == color {
+            return;
+        }
+        self.settings.accent_color = color;
+        self.settings.save();
+        set_accent(color);
+        self.player.set_accent(&crate::backend::accent::accent_ass(color, self.settings.light_theme));
+        cx.notify();
     }
 
     /// Local only changed: drop account lists (and ignore their in-flight fetches), then load
@@ -325,6 +341,7 @@ impl GpuTube {
         let changed = self.player.config_changed(&self.cfg, &self.settings, self.pip);
         self.player.set_speed(self.settings.speed);
         self.player.set_autoplay(self.settings.autoplay);
+        self.player.set_accent(&crate::backend::accent::accent_ass(self.settings.accent_color, self.settings.light_theme));
         let reload_source = source_changed && self.casting.is_none();
         if (changed || reload_source) && self.current.is_some() {
             let paused = if reload_source {
@@ -411,6 +428,7 @@ mod tests {
         keys.dedup();
         assert_eq!(keys.len(), entries.len());
         assert!(entries.iter().any(|entry| entry.key == toggle_setting_key("QUICK JUMP", "Quick jump: commands")));
+        assert!(entries.iter().any(|entry| entry.key == choice_setting_key("Accent color")));
         assert!(entries.iter().any(|entry| entry.key == choice_setting_key("Scrollbars")));
         assert!(entries.iter().any(|entry| entry.key == choice_setting_key("Tab position")));
         assert!(entries.iter().any(|entry| entry.key == choice_setting_key("Vertical tabs")));

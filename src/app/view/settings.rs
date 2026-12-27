@@ -38,6 +38,78 @@ impl GpuTube {
         textsel::text(key.into(), text.into(), Vec::new(), Vec::new(), self.text_sel.as_ref(), |_, _| {}, cx).cursor_text()
     }
 
+    /// Settings → Appearance: accent color presets as labelled, keyboard-focusable swatches.
+    pub(crate) fn accent_row(&self, cx: &mut Context<Self>) -> gpui::Div {
+        use crate::backend::store::AccentColor;
+        let light = self.settings.light_theme;
+        let current = self.settings.accent_color;
+        div()
+            .px_4()
+            .py_3()
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_sm().text_color(themed(TEXT)).child(self.selectable("settings-accent-label", ACCENT_LABEL, cx)))
+                    .child(div().text_xs().text_color(themed(MUTED)).child(self.selectable(
+                        "settings-accent-hint",
+                        "Switches, highlights, progress and the seek bar",
+                        cx,
+                    ))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_end()
+                    .gap_2()
+                    .children(ACCENTS.iter().enumerate().map(|(i, &(color, name, _))| {
+                        let active = color == current;
+                        let fill = rgb(accent_fill(color, light));
+                        let on = rgb(accent_on(color, light));
+                        div()
+                            .id(("accent-swatch", i))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_1()
+                            .px_1()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|d| d.opacity(0.85))
+                            .tooltip(tip(name))
+                            .child(
+                                div()
+                                    .size(px(26.))
+                                    .rounded_full()
+                                    .border_2()
+                                    .border_color(if active { themed(TEXT) } else { themed(BORDER) })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .size(px(18.))
+                                            .rounded_full()
+                                            .bg(fill)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .when(active, |d| d.child(svg().path(icons::path("check")).size(px(11.)).text_color(on))),
+                                    ),
+                            )
+                            .child(div().text_xs().text_color(if active { themed(TEXT) } else { themed(MUTED) }).child(name))
+                            .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.set_accent_color(color, cx))
+                    })),
+            )
+    }
+
     /// Which SponsorBlock categories to skip (multi-select).
     pub(crate) fn segment_chips(&self, cx: &mut Context<Self>) -> gpui::Div {
         div()
@@ -1279,6 +1351,12 @@ impl GpuTube {
             ));
             rec_rows.extend(self.recommendation_filter_rows(cx));
         }
+        if show(ACCENT_LABEL, ACCENT_HINT, Appearance) {
+            sections[0].1.insert(0, keyed_setting_row(
+                choice_setting_key(ACCENT_LABEL),
+                self.accent_row(cx),
+            ));
+        }
         if show("Scrollbars", "hidden on hover always visible", Appearance) {
             use store::ScrollbarMode::*;
             const MODES: [(&str, store::ScrollbarMode); 3] = [("Hidden", Hidden), ("On hover", OnHover), ("Always visible", Always)];
@@ -1746,6 +1824,7 @@ mod tests {
         for (label, page) in show {
             assert_eq!(option_page("SHOW", label), Some(page), "{label}");
         }
+        assert_eq!(option_page("SHOW", "Accent color"), Some(Appearance));
         assert_eq!(option_page("SHOW", "Scrollbars"), Some(Appearance));
         assert_eq!(option_page("SHOW", "Tab position"), Some(Appearance));
         assert_eq!(option_page("SHOW", "Vertical tabs"), Some(Appearance));

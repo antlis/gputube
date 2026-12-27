@@ -381,14 +381,16 @@ login); like and dislike stay YouTube-only.
 The Settings page is split into subpages with a search box that still searches every page and
 shows matching settings directly. **Reduce motion** (Appearance) skips the short 170 ms fades on
 optional menus, panels, confirmations and toasts; seeking, dragging, selection and playback stay
-immediate either way. Affected pages note whether changes apply right away or restart playback in place:
+immediate either way. **Accent color** (Appearance) recolors active controls, highlights, progress
+and seek bars from a row of presets (Red, Pink, Purple, Blue, Teal, Green or Amber) with readable
+contrast in both themes. Affected pages note whether changes apply right away or restart playback in place:
 app settings apply without an app restart, while changing the mpv source or player options
 restarts the current video in place. The footer repeats that no app restart is needed.
 
 | Page | Options |
 | --- | --- |
 | General | Subscriptions, Playlists, History, **Tab counters**, **Shorts** |
-| Appearance | **Scrollbars** (Hidden, On hover, Always visible), **Compact video rows** (off gives 84 px Comfortable rows), **Window buttons** (Linux), **Light theme**, **Reduce motion** |
+| Appearance | **Accent color** (Red, Pink, Purple, Blue, Teal, Green, Amber), **Scrollbars** (Hidden, On hover, Always visible), **Compact video rows** (off gives 84 px Comfortable rows), **Window buttons** (Linux), **Light theme**, **Reduce motion** |
 | Playback | Max quality (480p–4K), autoplay, **audio only**, prefer hardware-friendly codecs (skip AV1), hardware decoding, Load videos ahead, hover controls on the video, mpv's own controls and hotkeys, **Skip sponsored segments** and its categories, **mpv source**, extra mpv options, default speed, subtitles (on/off, languages, auto-generated captions, size) |
 | Controls | Back / forward, Subscribe, Save to playlist, Watch later, Like, Dislike, Volume, Subtitles (under-player button), plus Cast, Share, Share at current time, Open in browser and Download as entries in the video's right-click menu, and the Cast command |
 | Browsing | Chapters, Description, Transcript, Comments and Watch later tabs, and **Views**, **upload date**, **likes and dislikes** (playing video), **subscriber counts** (channels) |

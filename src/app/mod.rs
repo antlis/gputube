@@ -671,6 +671,7 @@ impl GpuTube {
         let cfg = Arc::new(Config::load());
         let volume = settings.volume;
         LIGHT.store(settings.light_theme, std::sync::atomic::Ordering::Relaxed);
+        set_accent(settings.accent_color);
         crate::platform::embed::set_window(window);
         let root_focus = cx.focus_handle();
         window.focus(&root_focus);

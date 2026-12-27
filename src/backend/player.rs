@@ -1,6 +1,7 @@
 //! Playback state and controls for mpv.
 
 use super::mpv::{self, Mpv};
+use crate::backend::accent::accent_ass;
 use crate::backend::store::{Config, Settings};
 use crate::platform::Host;
 use serde_json::Value;
@@ -144,8 +145,10 @@ impl Player {
         let m = self.active.get_or_insert_with(|| Mpv::new(self.volume));
         let options = mpv::options_for(req.cfg, req.settings, req.pip, req.live);
         let format = mpv::format_at(req.settings, req.quality);
+        let accent = accent_ass(req.settings.accent_color, req.settings.light_theme);
         let done = m.play(&options, &format, req.url, req.start, req.speed, req.wid, req.host, req.paused, req.live);
         m.set_autoplay(req.settings.autoplay);
+        m.set_accent(accent);
         done
     }
 
@@ -209,6 +212,12 @@ impl Player {
     pub fn set_speed(&self, speed: f32) {
         if let Some(m) = &self.active {
             m.set_speed(speed);
+        }
+    }
+
+    pub fn set_accent(&mut self, accent: &str) {
+        if let Some(m) = &mut self.active {
+            m.set_accent(accent.to_string());
         }
     }
 

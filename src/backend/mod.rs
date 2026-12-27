@@ -1,5 +1,6 @@
 //! Everything that talks to YouTube, mpv, the cast receivers, the network or the disk, and has no GPUI in it.
 
+pub(crate) mod accent;
 pub(crate) mod account;
 pub(crate) mod auth;
 pub(crate) mod cast;
