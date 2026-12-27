@@ -86,12 +86,12 @@ impl GpuTube {
             self.history = data.history;
         }
         self.startup_history_loaded = true;
-        if self.startup_epoch == 0 && self.current.is_none() && self.nav.is_empty() {
+        if self.nav.is_empty() {
             self.nav_pos = data.nav.len().checked_sub(1);
             self.nav = data.nav;
-            if self.current.is_none() {
-                self.current = data.restore;
-            }
+        }
+        if self.startup_epoch == 0 && self.current.is_none() {
+            self.current = data.restore;
         }
         if self.local_playlists_version == 0 {
             self.local_playlists = data.local_playlists;
