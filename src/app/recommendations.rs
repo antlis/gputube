@@ -17,9 +17,10 @@ impl GpuTube {
         self.rec_filters.hides(video)
     }
 
-    fn save_recommendation_filters(&mut self) {
-        self.rec_filters_changed = true;
-        if !self.rec_filters_loading {
+    fn save_recommendation_filters(&mut self, op: store::RecommendationFilterOp) {
+        if self.rec_filters_loading {
+            self.rec_filter_ops.push(op);
+        } else {
             self.rec_filters.save();
         }
     }
@@ -29,15 +30,10 @@ impl GpuTube {
         if !self.rec_filters_loading {
             return;
         }
-        let changed = self.rec_filters_changed;
-        if changed {
-            self.rec_filters.merge_loaded(loaded);
-        } else {
-            self.rec_filters = loaded;
-        }
+        let ops = std::mem::take(&mut self.rec_filter_ops);
+        self.rec_filters.merge_loaded(loaded, &ops);
         self.rec_filters_loading = false;
-        self.rec_filters_changed = false;
-        if changed {
+        if !ops.is_empty() {
             self.rec_filters.save();
         }
         cx.notify();
@@ -51,7 +47,7 @@ impl GpuTube {
             cx.notify();
             return;
         };
-        self.save_recommendation_filters();
+        self.save_recommendation_filters(store::RecommendationFilterOp::HideVideo(record.clone()));
         self.replace_recommendation_undo(RecommendationUndo {
             message: format!("Removed from Recommended: {}", video.title),
             action: RecommendationUndoAction::Video(record),
@@ -72,7 +68,7 @@ impl GpuTube {
             cx.notify();
             return;
         };
-        self.save_recommendation_filters();
+        self.save_recommendation_filters(store::RecommendationFilterOp::BlockChannel(record.clone()));
         self.replace_recommendation_undo(RecommendationUndo {
             message: format!("Blocked {} from Recommended", record.name),
             action: RecommendationUndoAction::Channel(record),
@@ -111,12 +107,12 @@ impl GpuTube {
         match undo.action {
             RecommendationUndoAction::Video(record) => {
                 if self.rec_filters.restore_video(&record.id) {
-                    self.save_recommendation_filters();
+                    self.save_recommendation_filters(store::RecommendationFilterOp::RestoreVideo(record.id));
                 }
             }
             RecommendationUndoAction::Channel(record) => {
                 if self.rec_filters.unblock_channel(&record) {
-                    self.save_recommendation_filters();
+                    self.save_recommendation_filters(store::RecommendationFilterOp::UnblockChannel(record));
                 }
             }
         }
@@ -128,7 +124,7 @@ impl GpuTube {
         if !self.rec_filters.restore_video(id) {
             return;
         }
-        self.save_recommendation_filters();
+        self.save_recommendation_filters(store::RecommendationFilterOp::RestoreVideo(id.to_string()));
         if matches!(&self.rec_undo, Some(RecommendationUndo { action: RecommendationUndoAction::Video(v), .. }) if v.id == id) {
             self.rec_undo = None;
         }
@@ -137,7 +133,7 @@ impl GpuTube {
 
     pub(crate) fn restore_all_hidden_recommendations(&mut self, cx: &mut Context<Self>) {
         if self.rec_filters.clear_hidden_videos() {
-            self.save_recommendation_filters();
+            self.save_recommendation_filters(store::RecommendationFilterOp::ClearHiddenVideos);
             if matches!(&self.rec_undo, Some(RecommendationUndo { action: RecommendationUndoAction::Video(_), .. })) {
                 self.rec_undo = None;
             }
@@ -150,7 +146,7 @@ impl GpuTube {
         if !self.rec_filters.unblock_channel(channel) {
             return;
         }
-        self.save_recommendation_filters();
+        self.save_recommendation_filters(store::RecommendationFilterOp::UnblockChannel(channel.clone()));
         if matches!(&self.rec_undo, Some(RecommendationUndo { action: RecommendationUndoAction::Channel(c), .. }) if c == channel) {
             self.rec_undo = None;
         }
@@ -159,7 +155,7 @@ impl GpuTube {
 
     pub(crate) fn unblock_all_recommendation_channels(&mut self, cx: &mut Context<Self>) {
         if self.rec_filters.clear_blocked_channels() {
-            self.save_recommendation_filters();
+            self.save_recommendation_filters(store::RecommendationFilterOp::ClearBlockedChannels);
             if matches!(&self.rec_undo, Some(RecommendationUndo { action: RecommendationUndoAction::Channel(_), .. })) {
                 self.rec_undo = None;
             }

@@ -216,8 +216,8 @@ pub(crate) struct GpuTube {
     pub(crate) rec_filters: store::RecommendationFilters,
     /// Recommendation filters are still loading from disk.
     rec_filters_loading: bool,
-    /// A recommendation filter changed while loading, so merge and save on arrival.
-    rec_filters_changed: bool,
+    /// Recommendation filter edits made while loading, replayed once the file arrives.
+    rec_filter_ops: Vec<store::RecommendationFilterOp>,
     /// YouTube feedback tokens from the recommendation pages currently cached.
     pub(crate) rec_feedback: HashMap<String, account::RecommendationFeedback>,
     /// Last recommendation removal or channel block, for Undo.
@@ -780,7 +780,7 @@ impl GpuTube {
             topics_changed: false,
             rec_filters: store::RecommendationFilters::default(),
             rec_filters_loading: true,
-            rec_filters_changed: false,
+            rec_filter_ops: Vec::new(),
             rec_feedback: HashMap::new(),
             rec_undo: None,
             watch_later: Load::Idle,
