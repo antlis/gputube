@@ -251,7 +251,7 @@ impl GpuTube {
             return;
         }
         self.settings.accent_color = color;
-        self.settings.save();
+        store::save_settings_queued(self.settings.clone());
         set_accent(color);
         self.player.set_accent(&crate::backend::accent::accent_ass(color, self.settings.light_theme));
         cx.notify();

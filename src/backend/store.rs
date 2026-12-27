@@ -213,6 +213,25 @@ pub fn save_data_queued<T: Serialize + Send + 'static>(name: &str, value: T) -> 
     rx
 }
 
+/// Persist settings on the background store writer, in call order, without blocking a click.
+pub fn save_settings_queued(settings: Settings) {
+    let job = WriteJob {
+        run: Box::new(move || {
+            let bytes = serde_json::to_vec_pretty(&settings).map_err(|e| format!("settings.json: {e}"))?;
+            write_atomic(&Settings::path(), &bytes)
+        }),
+        reply: None,
+    };
+    match writer() {
+        Ok(tx) => {
+            if let Err(_e) = tx.send(job) {
+                eprintln!("gputube: settings writer stopped");
+            }
+        }
+        Err(e) => eprintln!("gputube: {e}"),
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Watched {
     pub video: Video,
