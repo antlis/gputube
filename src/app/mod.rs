@@ -678,8 +678,6 @@ impl GpuTube {
             eprintln!("gputube: {e}");
         }
         let cfg = Arc::new(Config::load());
-        let settings_for_startup = settings.clone();
-        let cfg_for_startup = cfg.clone();
         let volume = settings.volume;
         LIGHT.store(settings.light_theme, std::sync::atomic::Ordering::Relaxed);
         set_accent(settings.accent_color);
@@ -1052,13 +1050,7 @@ impl GpuTube {
             wake_poll,
         };
         app.init_workspace_tabs();
-        let startup_generation = app.data_generation.load(std::sync::atomic::Ordering::Relaxed);
-        let startup = blocking::unblock(move || StartupLoaded::load(&settings_for_startup, cfg_for_startup.has_auth()));
-        cx.spawn(async move |this, cx| {
-            let data = startup.await;
-            this.update(cx, |this, cx| this.finish_startup_load(data, startup_generation, cx)).ok();
-        })
-        .detach();
+        app.spawn_startup_load(cx);
         let load_revision = app.library_revision;
         let loaded = blocking::unblock(|| {
             (

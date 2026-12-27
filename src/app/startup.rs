@@ -66,6 +66,18 @@ impl StartupLoaded {
 }
 
 impl GpuTube {
+    pub(crate) fn spawn_startup_load(&mut self, cx: &mut Context<Self>) {
+        let settings = self.settings.clone();
+        let has_auth = self.cfg.has_auth();
+        let generation = self.data_generation.load(std::sync::atomic::Ordering::Relaxed);
+        let startup = blocking::unblock(move || StartupLoaded::load(&settings, has_auth));
+        cx.spawn(async move |this, cx| {
+            let data = startup.await;
+            this.update(cx, |this, cx| this.finish_startup_load(data, generation, cx)).ok();
+        })
+        .detach();
+    }
+
     /// Note an early action that a late startup read must not overwrite.
     pub(crate) fn note_startup_action(&mut self) {
         self.startup_epoch = self.startup_epoch.wrapping_add(1);
@@ -84,11 +96,8 @@ impl GpuTube {
     pub(crate) fn finish_startup_load(&mut self, data: StartupLoaded, data_generation: u64, cx: &mut Context<Self>) {
         if self.data_generation.load(std::sync::atomic::Ordering::Relaxed) != data_generation {
             // The account or Local only mode changed while the stores were loading: discard the
-            // whole snapshot instead of publishing older account/local state over the change.
-            self.startup_history_loaded = true;
-            self.startup_local_loaded = true;
-            self.startup_stores_loaded = true;
-            self.start_startup_content(cx);
+            // snapshot and read the new mode's stores instead of publishing stale state.
+            self.spawn_startup_load(cx);
             cx.notify();
             return;
         }
