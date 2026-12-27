@@ -545,6 +545,7 @@ pub(crate) struct GpuTube {
     pub(crate) startup_history_loaded: bool,
     pub(crate) startup_local_loaded: bool,
     pub(crate) startup_content_started: bool,
+    pub(crate) startup_first_paint_scheduled: bool,
     /// Bumped when Local only or the login changes; stale account/local completions are ignored.
     pub(crate) data_generation: Arc<std::sync::atomic::AtomicU64>,
     pub(crate) history: History,
@@ -967,6 +968,7 @@ impl GpuTube {
             startup_history_loaded: false,
             startup_local_loaded: false,
             startup_content_started: false,
+            startup_first_paint_scheduled: false,
             data_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             current: None,
             history: History::default(),
