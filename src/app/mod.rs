@@ -542,6 +542,8 @@ pub(crate) struct GpuTube {
     pub(crate) startup_epoch: u64,
     /// Per-store bits for stores changed before the deferred startup read returned.
     pub(crate) startup_touched: u32,
+    pub(crate) up_next_version: u64,
+    pub(crate) flags_version: u64,
     pub(crate) startup_history_loaded: bool,
     pub(crate) startup_local_loaded: bool,
     pub(crate) startup_stores_loaded: bool,
@@ -966,6 +968,8 @@ impl GpuTube {
             local_subs_version: 0,
             startup_epoch: 0,
             startup_touched: 0,
+            up_next_version: 0,
+            flags_version: 0,
             startup_history_loaded: false,
             startup_local_loaded: false,
             startup_stores_loaded: false,

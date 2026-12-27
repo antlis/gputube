@@ -293,6 +293,7 @@ impl GpuTube {
             self.nav_pos = self.nav.len().checked_sub(1);
         }
         if let Some(i) = self.up_next.iter().position(|v| v.id == video.id) {
+            self.up_next_version = self.up_next_version.wrapping_add(1);
             self.up_next.remove(i);
             let _ = store::save_data("up_next", &self.up_next);
         }

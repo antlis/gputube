@@ -39,6 +39,7 @@ impl GpuTube {
             return;
         }
         let videos = self.visible(&self.browser_videos(tab));
+        self.up_next_version = self.up_next_version.wrapping_add(1);
         let before = self.up_next.len();
         for v in videos {
             if !self.up_next.iter().any(|q| q.id == v.id) {
@@ -65,6 +66,7 @@ impl GpuTube {
             return;
         }
         if !self.up_next.iter().any(|v| v.id == video.id) {
+            self.up_next_version = self.up_next_version.wrapping_add(1);
             self.notice = Some(format!("Added to Up next: {}", video.title));
             self.up_next.push(video);
             let _ = store::save_data("up_next", &self.up_next);
@@ -78,6 +80,7 @@ impl GpuTube {
             cx.notify();
             return;
         }
+        self.up_next_version = self.up_next_version.wrapping_add(1);
         self.up_next.retain(|v| v.id != id);
         let _ = store::save_data("up_next", &self.up_next);
         cx.notify();
@@ -114,6 +117,7 @@ impl GpuTube {
         self.kb_focus = self.focus_return.take();
         window.focus(&self.root_focus);
         if !keep {
+            self.up_next_version = self.up_next_version.wrapping_add(1);
             self.up_next.clear();
             let _ = store::save_data("up_next", &self.up_next);
         }

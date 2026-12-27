@@ -102,8 +102,16 @@ impl GpuTube {
         }
         self.startup_local_loaded = true;
         self.startup_stores_loaded = true;
-        self.up_next = data.up_next;
-        self.flags = data.flags;
+        if self.up_next_version == 0 {
+            self.up_next = data.up_next;
+        }
+        if self.flags_version == 0 {
+            self.flags = data.flags;
+        }
+        if self.local_data() {
+            self.load_local_subs(cx);
+            self.refresh_local_playlists();
+        }
         for (id, date) in data.posted {
             self.posted.entry(id).or_insert(date);
         }
