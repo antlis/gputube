@@ -44,14 +44,15 @@ impl GpuTube {
         let light = self.settings.light_theme;
         let current = self.settings.accent_color;
         div()
+            .w_full()
             .px_4()
             .py_3()
             .flex()
-            .items_center()
+            .flex_col()
+            .gap_3()
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .w_full()
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -64,9 +65,10 @@ impl GpuTube {
             )
             .child(
                 div()
+                    .w_full()
                     .flex()
-                    .flex_none()
-                    .items_end()
+                    .flex_wrap()
+                    .items_start()
                     .gap_2()
                     .children(ACCENTS.iter().enumerate().map(|(i, &(color, name, _))| {
                         let active = color == current;
@@ -75,6 +77,7 @@ impl GpuTube {
                         div()
                             .id(("accent-swatch", i))
                             .flex()
+                            .flex_none()
                             .flex_col()
                             .items_center()
                             .gap_1()
