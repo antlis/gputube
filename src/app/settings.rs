@@ -222,7 +222,6 @@ impl GpuTube {
     }
 
     pub(crate) fn toggle(&mut self, field: fn(&mut Settings) -> &mut bool, cx: &mut Context<Self>) {
-        self.note_startup_action();
         let was_local = self.local_data();
         let mix = self.settings.mix_topics;
         let on = field(&mut self.settings);
@@ -248,7 +247,6 @@ impl GpuTube {
     }
 
     pub(crate) fn set_accent_color(&mut self, color: store::AccentColor, cx: &mut Context<Self>) {
-        self.note_startup_action();
         if self.settings.accent_color == color {
             return;
         }
@@ -336,7 +334,6 @@ impl GpuTube {
     }
 
     pub(crate) fn apply_player_settings_with_source(&mut self, source_changed: bool, cx: &mut Context<Self>) {
-        self.note_startup_action();
         if let Err(e) = self.refresh_network() {
             self.notice = Some(e);
         }

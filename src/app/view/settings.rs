@@ -196,7 +196,6 @@ impl GpuTube {
                         d.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     })
                     .on_click_hinted(&self.hint_reg(), cx, move |this, _, window, cx| {
-                        this.note_startup_action();
                         let editing_topics = label == "Source" && this.topics_changed;
                         let recs = (this.settings.recommendations, this.settings.custom_recs);
                         let previous = this.settings.native_sabr;
