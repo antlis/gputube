@@ -219,6 +219,7 @@ impl GpuTube {
                 let shown = now.and_then(|i| this.casting.as_ref().and_then(|c| c.items.get(i).cloned()));
                 if let Some(v) = shown.filter(|v| this.current.as_ref().is_none_or(|c| c.id != v.id)) {
                     if let Some(i) = this.up_next.iter().position(|q| q.id == v.id) {
+                        this.touch_startup_store(STARTUP_UP_NEXT);
                         this.up_next.remove(i);
                         let _ = store::save_data("up_next", &this.up_next);
                     }

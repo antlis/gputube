@@ -34,6 +34,7 @@ impl GpuTube {
     /// Add the open playlist's videos to Up next (skipping ones already queued).
     pub fn enqueue_all(&mut self, tab: Tab, cx: &mut Context<Self>) {
         let videos = self.visible(&self.browser_videos(tab));
+        self.touch_startup_store(STARTUP_UP_NEXT);
         let before = self.up_next.len();
         for v in videos {
             if !self.up_next.iter().any(|q| q.id == v.id) {
@@ -55,6 +56,7 @@ impl GpuTube {
 
     pub fn enqueue(&mut self, video: Video, cx: &mut Context<Self>) {
         if !self.up_next.iter().any(|v| v.id == video.id) {
+            self.touch_startup_store(STARTUP_UP_NEXT);
             self.notice = Some(format!("Added to Up next: {}", video.title));
             self.up_next.push(video);
             let _ = store::save_data("up_next", &self.up_next);
@@ -63,6 +65,7 @@ impl GpuTube {
     }
 
     pub fn dequeue(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.touch_startup_store(STARTUP_UP_NEXT);
         self.up_next.retain(|v| v.id != id);
         let _ = store::save_data("up_next", &self.up_next);
         cx.notify();
@@ -99,6 +102,7 @@ impl GpuTube {
         self.kb_focus = self.focus_return.take();
         window.focus(&self.root_focus);
         if !keep {
+            self.touch_startup_store(STARTUP_UP_NEXT);
             self.up_next.clear();
             let _ = store::save_data("up_next", &self.up_next);
         }

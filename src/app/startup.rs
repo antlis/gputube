@@ -1,5 +1,13 @@
 use super::*;
 
+pub(crate) const STARTUP_UP_NEXT: u32 = 1 << 0;
+pub(crate) const STARTUP_JUMP_RECENT: u32 = 1 << 1;
+pub(crate) const STARTUP_RECENT_SEARCHES: u32 = 1 << 2;
+pub(crate) const STARTUP_GROUPS: u32 = 1 << 3;
+pub(crate) const STARTUP_FLAGS: u32 = 1 << 4;
+pub(crate) const STARTUP_SEEN: u32 = 1 << 5;
+pub(crate) const STARTUP_BROWSER: u32 = 1 << 6;
+
 /// Stores read off the UI thread at startup. None of these are needed for the first paint or
 /// for early input; applying them is guarded so a late read cannot overwrite an early action.
 pub(crate) struct StartupLoaded {
@@ -69,6 +77,14 @@ impl GpuTube {
         self.startup_epoch = self.startup_epoch.wrapping_add(1);
     }
 
+    pub(crate) fn touch_startup_store(&mut self, store: u32) {
+        self.startup_touched |= store;
+    }
+
+    fn startup_store_untouched(&self, store: u32) -> bool {
+        self.startup_touched & store == 0
+    }
+
     /// Publish the stores read off the UI thread. Fields already changed before the read
     /// arrived stay as the user left them; read-only lists only fill empty slots.
     pub(crate) fn finish_startup_load(&mut self, data: StartupLoaded, cx: &mut Context<Self>) {
@@ -91,28 +107,28 @@ impl GpuTube {
             self.local_subs = data.local_subs;
         }
         self.startup_local_loaded = true;
-        if self.posted.is_empty() {
-            self.posted = data.posted;
+        for (id, date) in data.posted {
+            self.posted.entry(id).or_insert(date);
         }
-        if self.up_next.is_empty() {
+        if self.startup_store_untouched(STARTUP_UP_NEXT) {
             self.up_next = data.up_next;
         }
-        if self.jump_recent.is_empty() {
+        if self.startup_store_untouched(STARTUP_JUMP_RECENT) {
             self.jump_recent = data.jump_recent;
         }
-        if self.recent_searches.is_empty() {
+        if self.startup_store_untouched(STARTUP_RECENT_SEARCHES) {
             self.recent_searches = data.recent_searches;
         }
-        if self.groups.is_empty() {
+        if self.startup_store_untouched(STARTUP_GROUPS) {
             self.groups = data.groups;
         }
-        if self.flags.muted.is_empty() && self.flags.notify.is_empty() && self.flags.notified.is_empty() {
+        if self.startup_store_untouched(STARTUP_FLAGS) {
             self.flags = data.flags;
         }
-        if self.seen.ids.is_empty() && !self.seen.baseline {
+        if self.startup_store_untouched(STARTUP_SEEN) {
             self.seen = data.seen;
         }
-        if self.connect_browser == BROWSERS[0].1 {
+        if self.startup_store_untouched(STARTUP_BROWSER) {
             self.connect_browser = data.connect_browser;
         }
         if let Some(items) = data.subs_cache.filter(|_| matches!(self.subs.groups, Load::Idle | Load::Failed(_))) {

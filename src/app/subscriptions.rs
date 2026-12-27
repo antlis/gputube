@@ -302,6 +302,7 @@ impl GpuTube {
     /// Desktop notifications for feed videos of channels with the bell on, not notified yet.
     pub(crate) fn notify_uploads(&mut self) {
         let words = self.hide_words();
+        self.touch_startup_store(STARTUP_FLAGS);
         let fresh: Vec<Video> = self
             .feed
             .items()
@@ -340,6 +341,7 @@ impl GpuTube {
 
     /// Turn mute / notify on or off for a channel.
     pub(crate) fn toggle_flag(&mut self, notify: bool, channel: &str, cx: &mut Context<Self>) {
+        self.touch_startup_store(STARTUP_FLAGS);
         let set = if notify { &mut self.flags.notify } else { &mut self.flags.muted };
         let on = set.insert(channel.to_string());
         if !on {
@@ -392,6 +394,7 @@ impl GpuTube {
     }
 
     pub(crate) fn toggle_membership(&mut self, group: &str, channel: &str, cx: &mut Context<Self>) {
+        self.touch_startup_store(STARTUP_GROUPS);
         if let Some(g) = self.groups.iter_mut().find(|g| g.name == group) {
             match g.channels.iter().position(|c| c == channel) {
                 Some(i) => {
@@ -408,6 +411,7 @@ impl GpuTube {
         if self.confirm_delete_group.as_deref() != Some(name.as_str()) {
             self.confirm_delete_group = Some(name);
         } else {
+            self.touch_startup_store(STARTUP_GROUPS);
             self.groups.retain(|g| g.name != name);
             self.save_groups();
             self.active_group = None;
@@ -426,6 +430,7 @@ impl GpuTube {
                 window.blur();
                 if !name.is_empty() && !self.groups.iter().any(|g| g.name == name) {
                     let channel = self.subs.open.as_ref().filter(|g| g.id != FEED_ID).map(|g| g.id.clone());
+                    self.touch_startup_store(STARTUP_GROUPS);
                     self.groups.push(ChannelGroup { name: name.clone(), channels: channel.into_iter().collect() });
                     self.save_groups();
                     if self.subs.open.is_none() {

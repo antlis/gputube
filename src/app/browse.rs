@@ -281,6 +281,7 @@ impl GpuTube {
             }
             "feed" => {
                 if !self.seen.baseline && matches!(self.feed, Load::Ready(_)) {
+                    self.touch_startup_store(STARTUP_SEEN);
                     // First run: what's in the feed now is old news; count only what comes after.
                     self.seen.ids.extend(self.feed.items().iter().map(|v| v.id.clone()));
                     self.seen.baseline = true;
@@ -525,6 +526,7 @@ impl GpuTube {
             return;
         }
         self.tab = Tab::Search;
+        self.touch_startup_store(STARTUP_RECENT_SEARCHES);
         self.recent_searches.retain(|q| *q != query);
         self.recent_searches.insert(0, query.clone());
         self.recent_searches.truncate(10);
@@ -785,6 +787,7 @@ impl GpuTube {
             // Opening a channel shows its new videos, so they no longer count as new.
             let ids: Vec<String> = self.feed.items().iter().filter(|v| channel_of(v) == Some(&group.id)).map(|v| v.id.clone()).collect();
             if !ids.is_empty() {
+                self.touch_startup_store(STARTUP_SEEN);
                 self.seen.ids.extend(ids);
                 self.seen.save();
             }

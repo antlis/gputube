@@ -45,7 +45,7 @@ mod session;
 mod settings;
 mod startup;
 mod state;
-use startup::StartupLoaded;
+use startup::*;
 mod subscriptions;
 mod tabs;
 mod subtitles;
@@ -540,6 +540,8 @@ pub(crate) struct GpuTube {
     pub(crate) local_subs_version: u64,
     /// Incremented on early actions, so late startup reads cannot overwrite them.
     pub(crate) startup_epoch: u64,
+    /// Per-store bits for stores changed before the deferred startup read returned.
+    pub(crate) startup_touched: u32,
     pub(crate) startup_history_loaded: bool,
     pub(crate) startup_local_loaded: bool,
     pub(crate) startup_content_started: bool,
@@ -961,6 +963,7 @@ impl GpuTube {
             local_playlists_version: 0,
             local_subs_version: 0,
             startup_epoch: 0,
+            startup_touched: 0,
             startup_history_loaded: false,
             startup_local_loaded: false,
             startup_content_started: false,

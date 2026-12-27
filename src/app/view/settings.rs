@@ -740,6 +740,7 @@ impl GpuTube {
             .child(div().pt_2().flex().flex_wrap().gap_1().children(BROWSERS.iter().enumerate().map(|(i, (name, spec, _))| {
                 self.chip(("welcome-browser", i), *name, self.connect_browser == *spec)
                     .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                        this.touch_startup_store(STARTUP_BROWSER);
                         this.connect_browser = (*spec).to_string();
                         cx.notify();
                     })
@@ -918,6 +919,7 @@ impl GpuTube {
                         div().px_4().py_3().flex().flex_wrap().gap_1().children(BROWSERS.iter().enumerate().map(|(i, (name, spec, _))| {
                             self.chip(("browser", i), *name, self.connect_browser == *spec)
                                 .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
+                                    this.touch_startup_store(STARTUP_BROWSER);
                                     this.connect_browser = (*spec).to_string();
                                     cx.notify();
                                 })

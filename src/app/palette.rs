@@ -1087,6 +1087,7 @@ impl GpuTube {
             .iter()
             .find(|entry| entry.key == key)
             .map_or(1, |entry| entry.uses.saturating_add(1).min(999));
+        self.touch_startup_store(STARTUP_JUMP_RECENT);
         self.jump_recent.retain(|entry| entry.key != key);
         self.jump_recent.insert(0, JumpUse { key: key.to_string(), uses, last: unix_seconds() });
         self.jump_recent.truncate(60);
