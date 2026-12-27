@@ -908,7 +908,7 @@ impl GpuTube {
     }
 
     pub(crate) fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        self.note_startup_action();
+        self.startup_tab_switched = true;
         self.tab = tab;
         self.cycle_lower = false;
         self.left_collapsed = false;
