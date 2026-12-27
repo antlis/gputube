@@ -30,6 +30,7 @@ fn finish(reply: cli::Reply) -> ! {
 }
 
 fn main() {
+    backend::startup::begin();
     // mpv runs this program as its yt-dlp (see backend/prefetch.rs); nothing else of the app starts then.
     if std::env::var_os(prefetch::ENV).is_some() {
         prefetch::run_shim();
@@ -63,6 +64,10 @@ fn main() {
         }
     };
     store::migrate_old_dirs();
+    let startup_settings = store::Settings::load();
+    if let Err(e) = app::apply_network(&startup_settings) {
+        eprintln!("gputube: {e}");
+    }
     std::thread::spawn(|| {
         thumbs::migrate_hq();
         prefetch::sweep();
@@ -86,7 +91,7 @@ fn main() {
                 titlebar: Some(TitlebarOptions { title: Some("GPUTube".into()), ..Default::default() }),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| GpuTube::new(window, cx)),
+            |window, cx| cx.new(|cx| GpuTube::new(window, cx, startup_settings)),
         )
         .unwrap();
         // gpui 0.2.2 on X11 buffers the window's map events inside xcb during startup, so the

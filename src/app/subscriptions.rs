@@ -183,6 +183,11 @@ impl GpuTube {
         mutate: impl FnOnce(&mut Vec<Group>) -> R,
         done: impl FnOnce(&mut Self, R, &mut Context<Self>) + 'static,
     ) {
+        if !self.startup_local_loaded {
+            self.notice = Some("Local subscriptions are still loading — try again.".into());
+            cx.notify();
+            return;
+        }
         let generation = self.data_generation.load(Ordering::Relaxed);
         let previous = self.local_subs.clone();
         let version = self.local_subs_version.wrapping_add(1);

@@ -54,6 +54,7 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess as sp
 import tempfile
@@ -264,7 +265,7 @@ class Session:
     def __init__(self, root, theme, out_dir, compact=True, with_playlists=False, label=None,
                  split=0.45, extra_history=0, reduce_motion=True, with_channels=False, with_live=False,
                  tab_position="top", vertical_tabs="compact", with_comments=False, comments_cookie=True,
-                 with_downloads=False, screen=SCREEN):
+                 with_downloads=False, screen=SCREEN, slow_history=False, args=()):
         self.root = root
         self.theme = theme
         self.compact = compact
@@ -280,6 +281,10 @@ class Session:
         self.comments_cookie = comments_cookie
         self.with_downloads = with_downloads
         self.screen = screen
+        self.slow_history = slow_history
+        self.args = list(args)
+        self.history_path = root / "XDG_DATA_HOME/gputube/history.json"
+        self.history_json = None
         self.label = label or f"{theme}-{'compact' if compact else 'comfortable'}"
         self.out_dir = out_dir
         self.stack = ExitStack()
@@ -316,6 +321,10 @@ class Session:
         write_fixture(root, self.theme, self.compact, self.with_playlists, self.split, self.extra_history,
                       self.reduce_motion, self.with_channels, self.with_live,
                       self.tab_position, self.vertical_tabs, self.with_comments, self.with_downloads)
+        if self.slow_history:
+            self.history_json = self.history_path.read_text()
+            self.history_path.unlink()
+            os.mkfifo(self.history_path)
         if self.with_comments:
             env["GPUTUBE_COMMENTS_FIXTURE"] = str(root / "comments-fixture.json")
             env["GPUTUBE_COMMENTS_WRITE_FIXTURE"] = str(root / "comments-writes.jsonl")
@@ -380,7 +389,7 @@ echo "FILE $out"
         wait(lambda: Path(env["I3SOCK"]).exists())
 
         log = stack.enter_context((root / "app.log").open("w"))
-        proc = sp.Popen([str(APP)], env=env, stdout=log, stderr=log)
+        proc = sp.Popen([str(APP), *self.args], env=env, stdout=log, stderr=log)
         stack.callback(stop, proc)
         self.proc = proc
         wait(self.sock.exists, timeout=15)
@@ -392,6 +401,16 @@ echo "FILE $out"
         self.stop_recording()
         self.stack.close()
         return False
+
+    def release_history(self):
+        assert self.history_json is not None, "session was not created with slow_history"
+        done = threading.Event()
+        def write():
+            with self.history_path.open("w") as f:
+                f.write(self.history_json)
+            done.set()
+        threading.Thread(target=write, daemon=True).start()
+        assert done.wait(5), "slow history reader did not accept the fixture"
 
     def window_id(self):
         def find():
@@ -2479,6 +2498,91 @@ def run_accent_narrow_case(theme, root, out_dir):
     return case
 
 
+def startup_log(root):
+    try:
+        return (root / "app.log").read_text()
+    except OSError:
+        return ""
+
+
+def startup_marker_ms(root, name):
+    match = re.search(rf"startup {re.escape(name)}: (\d+) ms", startup_log(root))
+    return int(match.group(1)) if match else None
+
+
+def run_startup_case(theme, root, out_dir):
+    """Startup timing markers, slow history, and an early navigation key."""
+    palette = THEMES[theme]
+    label = f"{theme}-startup"
+    screenshots = []
+    case = dict(name=label, title=f"{theme.capitalize()} startup markers and slow history guard",
+                status="passed", duration_ms=0, screenshots=screenshots, video=None)
+    session = Session(root, theme, out_dir, False, False, label=label, slow_history=True, reduce_motion=True)
+    try:
+        with session:
+            try:
+                session.key("2")
+                wait(lambda: startup_marker_ms(root, "first paint") is not None, timeout=5)
+                wait(lambda: startup_marker_ms(root, "first keyboard input") is not None, timeout=5)
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["ACCENT"], 5),
+                                            4, 98, 82, 124) >= 200, timeout=5)
+                assert startup_marker_ms(root, "first usable list") is None, \
+                    f"{label}: list marker logged before the slow history arrived"
+                screenshots.append(session.save(f"{label}-early-settings.png"))
+                session.release_history()
+                time.sleep(0.4)
+                assert session.proc.poll() is None, f"{label}: app exited after history arrived"
+                assert count_matching(session.capture(), session.w, session.h,
+                                      lambda c: near(c, palette["ACCENT"], 5),
+                                      4, 98, 82, 124) >= 200, \
+                    f"{label}: delayed history overwrote early navigation"
+                assert startup_marker_ms(root, "first usable list") is None, \
+                    f"{label}: list marker logged while Settings was selected"
+                session.key("1")
+                wait(lambda: startup_marker_ms(root, "first usable list") is not None, timeout=5)
+                assert startup_marker_ms(root, "first paint") is not None
+                assert startup_marker_ms(root, "first keyboard input") < startup_marker_ms(root, "first usable list"), \
+                    f"{label}: keyboard input was not accepted before the list became usable"
+                screenshots.append(session.save(f"{label}-history.png"))
+            except Exception:
+                screenshots.append(session.save(f"{label}-failed.png"))
+                raise
+    except Exception as e:
+        case["status"] = "failed"
+        case["error"] = f"{type(e).__name__}: {e}"
+    return case
+
+
+def run_startup_launch_case(theme, root, out_dir):
+    """A launch URL is applied while the slow history read is still in flight."""
+    label = f"{theme}-startup-launch"
+    screenshots = []
+    case = dict(name=label, title=f"{theme.capitalize()} launch URL during slow startup history",
+                status="passed", duration_ms=0, screenshots=screenshots, video=None)
+    url = "https://www.youtube.com/watch?v=aaaaaaaaaaa"
+    session = Session(root, theme, out_dir, False, False, label=label, slow_history=True,
+                      args=[url], reduce_motion=True)
+    try:
+        with session:
+            try:
+                wait(lambda: startup_marker_ms(root, "first paint") is not None, timeout=5)
+                session.release_history()
+                time.sleep(0.4)
+                assert session.proc.poll() is None, f"{label}: app exited after launch URL/history"
+                assert "panicked at" not in startup_log(root), f"{label}: app panicked"
+                session.key("2")
+                wait(lambda: startup_marker_ms(root, "first keyboard input") is not None, timeout=5)
+                screenshots.append(session.save(f"{label}-after.png"))
+            except Exception:
+                screenshots.append(session.save(f"{label}-failed.png"))
+                raise
+    except Exception as e:
+        case["status"] = "failed"
+        case["error"] = f"{type(e).__name__}: {e}"
+    return case
+
+
 def main():
     if not APP.exists():
         raise SystemExit(f"app binary not found: {APP} (build first)")
@@ -2526,7 +2630,9 @@ def main():
                                  ("comments", run_comments_case),
                                  ("comments-readonly", run_comments_readonly_case),
                                  ("accent", run_accent_case),
-                                 ("accent-narrow", run_accent_narrow_case)):
+                                 ("accent-narrow", run_accent_narrow_case),
+                                 ("startup", run_startup_case),
+                                 ("startup-launch", run_startup_launch_case)):
                 started = time.monotonic()
                 root = Path(tmp) / f"{theme}-{name}"
                 root.mkdir()
