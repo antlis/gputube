@@ -47,6 +47,11 @@ The map of the code, how it fits together and where new code goes: [ARCHITECTURE
 - Semantic versioning. To release: move the changelog's entries under a new `## X.Y.Z - date`
   heading, bump `version` in Cargo.toml (and let Cargo.lock follow), commit "Release X.Y.Z",
   then tag it: `git tag -a vX.Y.Z -m "gputube X.Y.Z"`. Push the tag only when asked.
+- Maintainer's current Nix setup only: after releasing, update the personal Nix pin in
+  `~/dotfiles` (`cd ~/dotfiles && nix flake update gputube --flake path:$PWD/nix`), verify the
+  `gputube` lock node points at the release commit, then commit and push that dotfiles commit.
+  This is specific to that personal Nix setup, not part of the GPUTube repo or a general release
+  requirement.
 
 ## Issues
 Use the software-factory format so an agent can pick up an issue without asking for missing details.
