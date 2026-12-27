@@ -67,7 +67,6 @@ impl GpuTube {
                     .hover(|d| d.text_color(themed(TEXT)))
                     .child("Clear recent searches")
                     .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
-                        this.touch_startup_store(STARTUP_RECENT_SEARCHES);
                         this.recent_searches.clear();
                         let _ = store::save_data("searches", &this.recent_searches);
                         cx.notify();

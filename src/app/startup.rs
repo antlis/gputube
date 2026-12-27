@@ -1,11 +1,5 @@
 use super::*;
 
-pub(crate) const STARTUP_UP_NEXT: u32 = 1 << 0;
-pub(crate) const STARTUP_JUMP_RECENT: u32 = 1 << 1;
-pub(crate) const STARTUP_RECENT_SEARCHES: u32 = 1 << 2;
-pub(crate) const STARTUP_GROUPS: u32 = 1 << 3;
-pub(crate) const STARTUP_FLAGS: u32 = 1 << 4;
-pub(crate) const STARTUP_SEEN: u32 = 1 << 5;
 pub(crate) const STARTUP_BROWSER: u32 = 1 << 6;
 
 /// Stores read off the UI thread at startup. None of these are needed for the first paint or
@@ -107,27 +101,32 @@ impl GpuTube {
             self.local_subs = data.local_subs;
         }
         self.startup_local_loaded = true;
+        self.startup_stores_loaded = true;
+        self.up_next = data.up_next;
+        self.flags = data.flags;
         for (id, date) in data.posted {
             self.posted.entry(id).or_insert(date);
         }
-        if self.startup_store_untouched(STARTUP_UP_NEXT) {
-            self.up_next = data.up_next;
+        // Early searches/quick-jump uses/groups stay first; saved entries fill in behind them.
+        for entry in data.jump_recent {
+            if !self.jump_recent.iter().any(|have| have.key == entry.key) {
+                self.jump_recent.push(entry);
+            }
         }
-        if self.startup_store_untouched(STARTUP_JUMP_RECENT) {
-            self.jump_recent = data.jump_recent;
+        self.jump_recent.truncate(60);
+        for search in data.recent_searches {
+            if !self.recent_searches.contains(&search) {
+                self.recent_searches.push(search);
+            }
         }
-        if self.startup_store_untouched(STARTUP_RECENT_SEARCHES) {
-            self.recent_searches = data.recent_searches;
+        self.recent_searches.truncate(10);
+        for group in data.groups {
+            if !self.groups.iter().any(|have| have.name == group.name) {
+                self.groups.push(group);
+            }
         }
-        if self.startup_store_untouched(STARTUP_GROUPS) {
-            self.groups = data.groups;
-        }
-        if self.startup_store_untouched(STARTUP_FLAGS) {
-            self.flags = data.flags;
-        }
-        if self.startup_store_untouched(STARTUP_SEEN) {
-            self.seen = data.seen;
-        }
+        self.seen.ids.extend(data.seen.ids);
+        self.seen.baseline |= data.seen.baseline;
         if self.startup_store_untouched(STARTUP_BROWSER) {
             self.connect_browser = data.connect_browser;
         }
