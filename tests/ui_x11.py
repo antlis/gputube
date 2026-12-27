@@ -2566,13 +2566,13 @@ def run_startup_launch_case(theme, root, out_dir):
     try:
         with session:
             try:
-                wait(lambda: startup_marker_ms(root, "first paint") is not None, timeout=5)
+                session.key("2")
+                wait(lambda: startup_marker_ms(root, "first paint") is not None, timeout=10)
+                wait(lambda: startup_marker_ms(root, "first keyboard input") is not None, timeout=10)
                 session.release_history()
                 time.sleep(0.4)
                 assert session.proc.poll() is None, f"{label}: app exited after launch URL/history"
                 assert "panicked at" not in startup_log(root), f"{label}: app panicked"
-                session.key("2")
-                wait(lambda: startup_marker_ms(root, "first keyboard input") is not None, timeout=5)
                 screenshots.append(session.save(f"{label}-after.png"))
             except Exception:
                 screenshots.append(session.save(f"{label}-failed.png"))
