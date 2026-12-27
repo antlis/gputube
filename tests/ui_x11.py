@@ -82,6 +82,18 @@ THEMES = {
 }
 
 
+# Mirrors the Settings → Appearance accent presets (dark/light fill colors).
+ACCENT_PRESETS = {
+    "red": {"dark": (200, 65, 47), "light": (178, 58, 42)},
+    "pink": {"dark": (208, 25, 138), "light": (194, 24, 126)},
+    "purple": {"dark": (142, 68, 173), "light": (144, 49, 200)},
+    "blue": {"dark": (57, 73, 171), "light": (74, 91, 208)},
+    "teal": {"dark": (0, 121, 107), "light": (0, 122, 110)},
+    "green": {"dark": (46, 125, 50), "light": (46, 125, 50)},
+    "amber": {"dark": (161, 92, 0), "light": (161, 92, 0)},
+}
+
+
 def wait(check, timeout=10.0, interval=0.05):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -1321,7 +1333,7 @@ def run_settings_case(theme, root, out_dir):
                 time.sleep(0.25)
                 screenshots.append(session.save(f"{session.label}-appearance.png"))
                 assert not saved().get("reduce_motion"), f"{theme}-settings: reduce_motion started on"
-                session.click_client(544, 648)
+                session.click_client(544, 781)
                 wait(lambda: saved().get("reduce_motion") is True, timeout=3)
                 screenshots.append(session.save(f"{session.label}-motion-on.png"))
 
@@ -2329,6 +2341,144 @@ def run_vertical_tabs_case(theme, root, out_dir):
     return case
 
 
+def run_accent_case(theme, root, out_dir):
+    """Settings → Appearance accent swatches apply live, save, and paint the selected fill."""
+    palette = THEMES[theme]
+    label = f"{theme}-accent"
+    screenshots = []
+    case = dict(name=label, title=f"{theme.capitalize()} Settings accent color swatches",
+                status="passed", duration_ms=0, screenshots=screenshots, video=None)
+
+    def saved():
+        try:
+            return json.loads((root / "XDG_CONFIG_HOME/gputube/settings.json").read_text())
+        except (OSError, ValueError):
+            return {}
+
+    session = Session(root, theme, out_dir, False, False, label=label, reduce_motion=True)
+    try:
+        with session:
+            try:
+                time.sleep(0.8)
+                session.key("2")
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["ACCENT"], 5),
+                                            4, 98, 82, 124) >= 300, timeout=8)
+                session.click_client(119, 111)  # Appearance
+                session.move_client(session.w - 20, 40)
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["ACCENT"], 5),
+                                            86, 98, 154, 124) >= 300, timeout=8)
+                time.sleep(0.3)
+                screenshots.append(session.save(f"{label}-red.png"))
+
+                def active_pill(color):
+                    return count_matching(session.capture(), session.w, session.h,
+                                          lambda c: near(c, color, 4), 86, 98, 154, 124) >= 300
+
+                assert active_pill(ACCENT_PRESETS["red"][theme]), f"{label}: default accent not painted"
+                session.click_client(171, 474)  # Blue swatch
+                wait(lambda: saved().get("accent_color") == "blue", timeout=3)
+                wait(lambda: active_pill(ACCENT_PRESETS["blue"][theme]), timeout=4)
+                assert not active_pill(ACCENT_PRESETS["red"][theme]), f"{label}: old accent lingered after Blue"
+                session.move_client(session.w - 20, 40)
+                time.sleep(0.2)
+                screenshots.append(session.save(f"{label}-blue.png"))
+
+                session.click_client(74, 474)  # Pink swatch
+                wait(lambda: saved().get("accent_color") == "pink", timeout=3)
+                wait(lambda: active_pill(ACCENT_PRESETS["pink"][theme]), timeout=4)
+                assert not active_pill(ACCENT_PRESETS["blue"][theme]), f"{label}: old accent lingered after Pink"
+                session.move_client(session.w - 20, 40)
+                time.sleep(0.2)
+                screenshots.append(session.save(f"{label}-pink.png"))
+
+                session.key("ctrl+k")
+                time.sleep(0.3)
+                for ch in "accent":
+                    session.key(ch)
+                time.sleep(0.3)
+                screenshots.append(session.save(f"{label}-quick-jump.png"))
+                session.key("Escape")
+            except Exception:
+                screenshots.append(session.save(f"{label}-failed.png"))
+                raise
+    except Exception as e:
+        case["status"] = "failed"
+        case["error"] = f"{type(e).__name__}: {e}"
+    return case
+
+
+def run_accent_narrow_case(theme, root, out_dir):
+    """Narrow Settings and search-result panes keep the accent row readable and wrapped."""
+    palette = THEMES[theme]
+    label = f"{theme}-accent-narrow"
+    screenshots = []
+    case = dict(name=label, title=f"{theme.capitalize()} narrow Settings accent row and search",
+                status="passed", duration_ms=0, screenshots=screenshots, video=None)
+    session = Session(root, theme, out_dir, False, False, label=label, split=0.24, reduce_motion=True)
+    try:
+        with session:
+            try:
+                time.sleep(0.8)
+                session.key("2")
+                time.sleep(0.6)
+                left_w = int(session.w * 0.24)
+                session.key("ctrl+k")
+                time.sleep(0.35)
+                for ch in "accent":
+                    session.key(ch)
+                time.sleep(0.35)
+                screenshots.append(session.save(f"{label}-quick-jump.png"))
+                session.key("Return")
+                time.sleep(0.6)
+                session.move_client(session.w - 20, 40)
+                time.sleep(0.3)
+
+                def assert_row(name, shot):
+                    data = session.capture()
+                    screenshots.append(session.save(f"{label}-{shot}.png"))
+                    boxes = {}
+                    for preset in ("pink", "purple", "blue", "teal", "green", "amber"):
+                        color = ACCENT_PRESETS[preset][theme]
+                        box = bbox(data, session.w, session.h,
+                                   lambda c, col=color: near(c, col, 4), 0, 100, left_w, session.h)
+                        assert box and box[4] >= 30, f"{label} {name}: {preset} swatch missing ({box})"
+                        boxes[preset] = box
+                    for preset, box in boxes.items():
+                        assert box[2] < left_w, f"{label} {name}: {preset} swatch overflows narrow pane ({box})"
+                    rows = {round(((box[1] + box[3]) / 2) / 20) for box in boxes.values()}
+                    assert len(rows) >= 2, f"{label} {name}: swatches did not wrap in narrow pane"
+                    swatch_top = min(box[1] for box in boxes.values())
+                    label_box = bbox(data, session.w, session.h,
+                                     lambda c: near(c, palette["TEXT"], 8),
+                                     0, max(0, swatch_top - 90), left_w, max(0, swatch_top - 55))
+                    hint_box = bbox(data, session.w, session.h,
+                                    lambda c: near(c, palette["MUTED"], 8),
+                                    0, max(0, swatch_top - 55), left_w, max(0, swatch_top - 8))
+                    assert label_box and label_box[2] - label_box[0] >= 60, \
+                        f"{label} {name}: accent label squeezed ({label_box})"
+                    assert hint_box and hint_box[2] - hint_box[0] >= 120, \
+                        f"{label} {name}: accent hint squeezed ({hint_box})"
+
+                assert_row("appearance", "appearance")
+
+                session.click_client(100, 76)
+                for ch in "accent":
+                    session.key(ch)
+                time.sleep(0.45)
+                session.move_client(session.w - 20, 40)
+                time.sleep(0.2)
+                assert_row("search", "search")
+            except Exception:
+                screenshots.append(session.save(f"{label}-failed.png"))
+                raise
+    except Exception as e:
+        case["status"] = "failed"
+        case["error"] = f"{type(e).__name__}: {e}"
+    return case
+
+
 def main():
     if not APP.exists():
         raise SystemExit(f"app binary not found: {APP} (build first)")
@@ -2374,7 +2524,9 @@ def main():
                                  ("side-picker", run_side_picker_case),
                                  ("downloads", run_downloads_case),
                                  ("comments", run_comments_case),
-                                 ("comments-readonly", run_comments_readonly_case)):
+                                 ("comments-readonly", run_comments_readonly_case),
+                                 ("accent", run_accent_case),
+                                 ("accent-narrow", run_accent_narrow_case)):
                 started = time.monotonic()
                 root = Path(tmp) / f"{theme}-{name}"
                 root.mkdir()

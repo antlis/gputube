@@ -37,6 +37,8 @@ pub(crate) struct Mpv {
     volume: f32,
     /// Autoplay switch on the hover bar; sent to the running mpv as user data.
     autoplay: bool,
+    /// Hover-bar accent as ASS BBGGRR; sent to the running mpv as user data.
+    accent: String,
 }
 
 impl Mpv {
@@ -44,7 +46,7 @@ impl Mpv {
         let dir = paths::runtime_dir();
         // Sockets of gputube instances that were killed (and so never cleaned up after themselves).
         ipc::remove_stale_sockets(&dir, "gputube-mpv-");
-        Self { socket: ipc::mpv_path(&dir, std::process::id()), child: None, host: None, inproc: false, inline: None, options: Vec::new(), live: false, bound: false, volume, autoplay: true }
+        Self { socket: ipc::mpv_path(&dir, std::process::id()), child: None, host: None, inproc: false, inline: None, options: Vec::new(), live: false, bound: false, volume, autoplay: true, accent: "2F41C8".into() }
     }
 
     pub fn alive(&mut self) -> bool {
@@ -290,6 +292,7 @@ impl Mpv {
         if !self.bound && self.alive() {
             let autoplay = if self.autoplay { "yes" } else { "no" };
             let _ = self.command(json!(["set", "user-data/gputube/autoplay", autoplay]));
+            let _ = self.command(json!(["set", "user-data/gputube/accent", self.accent.clone()]));
             // "?" over the video: flag it for us (read in `query`) instead of mpv's own help.
             // Volume keys over the video (mpv's default Up/Down seek a minute).
             self.bound = self.command(json!(["keybind", "MBTN_LEFT", "cycle pause"])).is_ok()
@@ -325,6 +328,17 @@ impl Mpv {
         if self.bound {
             let value = if on { "yes" } else { "no" };
             let _ = self.command(json!(["set", "user-data/gputube/autoplay", value]));
+        }
+    }
+
+    /// Hover-bar accent color; explicit so changing it never restarts playback.
+    pub fn set_accent(&mut self, accent: String) {
+        if self.accent == accent {
+            return;
+        }
+        self.accent = accent;
+        if self.bound {
+            let _ = self.command(json!(["set", "user-data/gputube/accent", self.accent.clone()]));
         }
     }
 
@@ -518,7 +532,6 @@ fn window_options(_cfg: &Config, s: &Settings, own_window: bool, corner: bool) -
     // The app's hover bar, independent of mpv's own controls above.
     if let (false, true, Some(script)) = (pip, s.video_controls, controls_script()) {
         out.push(format!("--script={script}"));
-        out.push("--script-opts-append=gputube-controls-accent=454EFF".into());
         // The subtitles button follows the one under the player (Settings → Player buttons).
         out.push(format!("--script-opts-append=gputube-controls-cc={}", if s.subtitles_button { "yes" } else { "no" }));
         // The In this video button follows the Chapters and Transcript toggles.

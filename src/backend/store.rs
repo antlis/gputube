@@ -213,6 +213,25 @@ pub fn save_data_queued<T: Serialize + Send + 'static>(name: &str, value: T) -> 
     rx
 }
 
+/// Persist settings on the background store writer, in call order, without blocking a click.
+pub fn save_settings_queued(settings: Settings) {
+    let job = WriteJob {
+        run: Box::new(move || {
+            let bytes = serde_json::to_vec_pretty(&settings).map_err(|e| format!("settings.json: {e}"))?;
+            write_atomic(&Settings::path(), &bytes)
+        }),
+        reply: None,
+    };
+    match writer() {
+        Ok(tx) => {
+            if let Err(_e) = tx.send(job) {
+                eprintln!("gputube: settings writer stopped");
+            }
+        }
+        Err(e) => eprintln!("gputube: {e}"),
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Watched {
     pub video: Video,
@@ -740,6 +759,8 @@ pub enum ScrollbarMode {
     Always,
 }
 
+pub(crate) use super::accent::AccentColor;
+
 /// Where the workspace tab strip sits around the main panes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -816,6 +837,7 @@ pub struct Settings {
     /// Draw minimize / maximize / close, for desktops (or tiling WMs) without a title bar.
     pub window_buttons: bool,
     pub light_theme: bool,
+    pub accent_color: AccentColor,
     /// Skip optional menu, panel and toast fades and layout animations; playback controls stay immediate.
     pub reduce_motion: bool,
     /// Animate column collapse/expand, pane shifts and the picker side panel.
@@ -950,6 +972,7 @@ impl Default for Settings {
             notify_minutes: 15,
             window_buttons: !cfg!(windows),
             light_theme: true,
+            accent_color: AccentColor::Red,
             reduce_motion: false,
             animations: true,
             tab_position: TabPosition::default(),
@@ -1133,9 +1156,21 @@ mod tests {
         assert_eq!(settings.continue_collapsed, Settings::default().continue_collapsed);
         assert_eq!(settings.reduce_motion, Settings::default().reduce_motion);
         assert!(settings.animations);
+        assert_eq!(settings.accent_color, AccentColor::Red);
         assert!(settings.quick_jump_tabs && settings.quick_jump_channels && settings.quick_jump_playlists);
         assert!(settings.quick_jump_videos && settings.quick_jump_panels && settings.quick_jump_settings);
         assert!(settings.quick_jump_actions && settings.quick_jump_commands && settings.quick_jump_links && settings.quick_jump_live);
+    }
+
+    #[test]
+    fn accent_color_round_trips_and_defaults_to_red() {
+        assert_eq!(Settings::default().accent_color, AccentColor::Red);
+        let parsed: Settings = serde_json::from_str(r#"{"accent_color":"blue"}"#).unwrap();
+        assert_eq!(parsed.accent_color, AccentColor::Blue);
+        let saved = serde_json::to_string(&parsed).unwrap();
+        assert!(saved.contains(r#""accent_color":"blue""#));
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.accent_color, AccentColor::Red);
     }
 
     #[test]

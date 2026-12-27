@@ -209,7 +209,7 @@ impl GpuTube {
     /// The lines, the playing one highlighted, matches of `q` marked; a click jumps there.
     pub(crate) fn transcript_list(&mut self, lines: Arc<[(f64, String)]>, q: &str, current: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
         let q = q.to_string();
-        let mark = HighlightStyle { background_color: Some(gpui::rgba((ACCENT << 8) | 0x66).into()), ..Default::default() };
+        let mark = HighlightStyle { background_color: Some(themed_accent_wash().into()), ..Default::default() };
         let list = list(
             self.transcript_list_state.clone(),
             cx.processor(move |this, i, _, cx| {

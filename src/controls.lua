@@ -11,7 +11,7 @@ local mp = require 'mp'
 local options = require 'mp.options'
 local utils = require 'mp.utils'
 
-local opts = { accent = "454EFF", cc = true, chapters = true, chapterbar = true } -- accent: ASS colour, BBGGRR; cc: the subtitles button; chapters: the In this video button; chapterbar: chapter marks and hover titles on the seek bar
+local opts = { accent = "2F41C8", cc = true, chapters = true, chapterbar = true } -- accent: ASS colour, BBGGRR; cc: the subtitles button; chapters: the In this video button; chapterbar: chapter marks and hover titles on the seek bar
 options.read_options(opts, "gputube-controls")
 
 local overlay = mp.create_osd_overlay("ass-events")
@@ -519,6 +519,12 @@ local function render()
     overlay.data = table.concat(out, "\n")
     overlay:update()
 end
+
+-- The app owns the accent colour; update it live without restarting mpv.
+mp.observe_property("user-data/gputube/accent", "native", function(_, v)
+    if type(v) == "string" and v ~= "" then opts.accent = v end
+    if visible then render() end
+end)
 
 -- The app owns the autoplay setting and mirrors it here so the switch never needs a reload.
 mp.observe_property("user-data/gputube/autoplay", "native", function(_, v)

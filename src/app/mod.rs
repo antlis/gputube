@@ -522,6 +522,7 @@ pub(crate) struct GpuTube {
     pub(crate) settings_filter: String,
     pub(crate) settings_section: SettingsSection,
     pub(crate) settings_focus: FocusHandle,
+    pub(crate) accent_focus: [FocusHandle; 7],
     pub(crate) settings_scroll: ScrollHandle,
     pub(crate) settings_highlight: Option<String>,
     pub(crate) settings_jump: Option<String>,
@@ -671,6 +672,7 @@ impl GpuTube {
         let cfg = Arc::new(Config::load());
         let volume = settings.volume;
         LIGHT.store(settings.light_theme, std::sync::atomic::Ordering::Relaxed);
+        set_accent(settings.accent_color);
         crate::platform::embed::set_window(window);
         let root_focus = cx.focus_handle();
         window.focus(&root_focus);
@@ -950,6 +952,7 @@ impl GpuTube {
             settings_filter: String::new(),
             settings_section: SettingsSection::General,
             settings_focus: cx.focus_handle(),
+            accent_focus: std::array::from_fn(|_| cx.focus_handle()),
             settings_scroll: ScrollHandle::new(),
             settings_highlight: None,
             settings_jump: None,

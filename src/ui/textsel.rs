@@ -213,9 +213,9 @@ fn runs(
     runs
 }
 
-/// The selection's background: the accent at the same wash the text fields' selection uses.
+/// The selection's background: the active accent at the text fields' selection wash alpha.
 fn sel_bg() -> gpui::Hsla {
-    gpui::rgba((crate::ui::ACCENT << 8) | 0x66).into()
+    crate::ui::themed_accent_wash().into()
 }
 
 #[cfg(test)]
