@@ -84,11 +84,29 @@ impl GpuTube {
     pub(crate) fn finish_startup_load(&mut self, data: StartupLoaded, data_generation: u64, cx: &mut Context<Self>) {
         if self.history.items.is_empty() {
             self.history = data.history;
+        } else {
+            let have: std::collections::HashSet<String> = self.history.items.iter().map(|w| w.video.id.clone()).collect();
+            for item in data.history.items {
+                if !have.contains(&item.video.id) {
+                    self.history.items.push(item);
+                }
+            }
+            self.history.items.truncate(1000);
         }
         self.startup_history_loaded = true;
         if self.nav.is_empty() {
             self.nav_pos = data.nav.len().checked_sub(1);
             self.nav = data.nav;
+        } else if !data.nav.is_empty() {
+            let loaded = data.nav.len();
+            let skip = usize::from(
+                data.nav.last().is_some_and(|old| self.nav.first().is_some_and(|seen| seen.id == old.id)),
+            );
+            let pos = self.nav_pos.unwrap_or_else(|| self.nav.len().saturating_sub(1));
+            let mut combined = data.nav;
+            combined.extend(self.nav.iter().skip(skip).cloned());
+            self.nav = combined;
+            self.nav_pos = Some(loaded + pos - skip.min(loaded));
         }
         if self.startup_epoch == 0
             && self.current.is_none()
