@@ -90,7 +90,10 @@ impl GpuTube {
             self.nav_pos = data.nav.len().checked_sub(1);
             self.nav = data.nav;
         }
-        if self.startup_epoch == 0 && self.current.is_none() {
+        if self.startup_epoch == 0
+            && self.current.is_none()
+            && self.data_generation.load(std::sync::atomic::Ordering::Relaxed) == data_generation
+        {
             self.current = data.restore;
         }
         if self.local_playlists_version == 0 {
