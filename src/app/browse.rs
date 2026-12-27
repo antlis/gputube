@@ -1056,7 +1056,7 @@ impl GpuTube {
         });
     }
 
-    fn load_more_recs(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn load_more_recs(&mut self, cx: &mut Context<Self>) {
         let Some(token) = self.recs_next.clone() else {
             self.recs_more_requested = false;
             return;

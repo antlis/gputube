@@ -1258,6 +1258,18 @@ impl GpuTube {
         cx: &mut Context<Self>,
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
+        let action = self
+            .chip(id, label, false)
+            .on_click_hinted(&self.hint_reg(), cx, move |this, _, window, cx| action(this, window, cx))
+            .into_any_element();
+        self.status_with_actions(msg, vec![action])
+    }
+
+    pub(crate) fn status_with_actions(
+        &self,
+        msg: impl Into<SharedString>,
+        actions: Vec<AnyElement>,
+    ) -> AnyElement {
         div()
             .p_4()
             .flex()
@@ -1267,10 +1279,7 @@ impl GpuTube {
             .text_sm()
             .text_color(themed(MUTED))
             .child(msg.into())
-            .child(
-                self.chip(id, label, false)
-                    .on_click_hinted(&self.hint_reg(), cx, move |this, _, window, cx| action(this, window, cx)),
-            )
+            .when(!actions.is_empty(), |d| d.child(div().flex().flex_wrap().gap_2().children(actions)))
             .into_any_element()
     }
 
@@ -2311,19 +2320,41 @@ impl GpuTube {
             .filter(|r| !self.recommendation_hidden(r))
             .cloned().collect();
         if v.is_empty() {
+            if matches!(self.recs, Load::Loading(_)) {
+                return Self::loading_more_footer("recs-more-spin", "Loading more recommendations…");
+            }
             // The current video is excluded before applying the watched and curation filters.
             let had_other_videos = self.recs.items().iter().any(|r| Some(&r.id) != current.as_ref());
             let had_hidden = self.recs.items().iter().any(|r| Some(&r.id) != current.as_ref() && self.recommendation_hidden(r));
-            if had_hidden {
-                return self.status_with_action(
-                    "No recommendations shown.",
-                    "open-rec-settings",
-                    "Open Settings",
-                    cx,
-                    |this, _, cx| this.open_settings(SettingsSection::Recommendations, cx),
+            let mut actions = Vec::new();
+            if self.recs_next.is_some() && !self.settings.custom_recs && self.cfg.has_auth() {
+                actions.push(
+                    self.chip("recs-load-more", "Load more", true)
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.load_more_recs(cx))
+                        .into_any_element(),
                 );
             }
-            return self.status(if had_other_videos { "No unwatched recommendations." } else { "No recommendations." });
+            if had_hidden {
+                actions.push(
+                    self.chip("open-rec-settings", "Open Settings", false)
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                            this.open_settings(SettingsSection::Recommendations, cx)
+                        })
+                        .into_any_element(),
+                );
+            }
+            let message = if had_hidden {
+                "No recommendations shown."
+            } else if had_other_videos {
+                "No unwatched recommendations."
+            } else {
+                "No recommendations."
+            };
+            return if actions.is_empty() {
+                self.status(message)
+            } else {
+                self.status_with_actions(message, actions)
+            };
         }
         let list = self.video_list("recs", &v, None, None, cx);
         div()
