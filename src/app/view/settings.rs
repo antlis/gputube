@@ -39,7 +39,7 @@ impl GpuTube {
     }
 
     /// Settings → Appearance: accent color presets as labelled, keyboard-focusable swatches.
-    pub(crate) fn accent_row(&self, cx: &mut Context<Self>) -> gpui::Div {
+    pub(crate) fn accent_row(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         use crate::backend::store::AccentColor;
         let light = self.settings.light_theme;
         let current = self.settings.accent_color;
@@ -72,10 +72,13 @@ impl GpuTube {
                     .gap_2()
                     .children(ACCENTS.iter().enumerate().map(|(i, &(color, name, _))| {
                         let active = color == current;
+                        let focused = self.accent_focus[i].is_focused(window);
+                        let focus = self.accent_focus[i].clone();
                         let fill = rgb(accent_fill(color, light));
                         let on = rgb(accent_on(color, light));
                         div()
                             .id(("accent-swatch", i))
+                            .track_focus(&focus)
                             .flex()
                             .flex_none()
                             .flex_col()
@@ -84,6 +87,8 @@ impl GpuTube {
                             .px_1()
                             .py_1()
                             .rounded_md()
+                            .border_1()
+                            .border_color(if focused { themed(FOCUS).into() } else { Hsla::transparent_black() })
                             .cursor_pointer()
                             .hover(|d| d.opacity(0.85))
                             .tooltip(tip(name))
@@ -108,7 +113,17 @@ impl GpuTube {
                                     ),
                             )
                             .child(div().text_xs().text_color(if active { themed(TEXT) } else { themed(MUTED) }).child(name))
-                            .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.set_accent_color(color, cx))
+                            .on_click_hinted(&self.hint_reg(), cx, move |this, _, window, cx| {
+                                window.focus(&focus);
+                                this.set_accent_color(color, cx);
+                                cx.notify();
+                            })
+                            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                                if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                                    this.set_accent_color(color, cx);
+                                    cx.stop_propagation();
+                                }
+                            }))
                     })),
             )
     }
@@ -1357,7 +1372,7 @@ impl GpuTube {
         if show(ACCENT_LABEL, ACCENT_HINT, Appearance) {
             sections[0].1.insert(0, keyed_setting_row(
                 choice_setting_key(ACCENT_LABEL),
-                self.accent_row(cx),
+                self.accent_row(window, cx),
             ));
         }
         if show("Scrollbars", "hidden on hover always visible", Appearance) {
