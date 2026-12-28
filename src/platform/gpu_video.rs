@@ -498,6 +498,7 @@ fn retire_slots(
         state.ready = None;
         state.current = None;
         state.slot_size = None;
+        state.wanted = None;
         state.pending_register.take()
     };
     if let (Some(pending), Some(factory)) = (pending, factory) {
@@ -895,6 +896,18 @@ fn create_slots(
     let _ = wake.try_send(());
 }
 
+fn slot_request(
+    shared: &Arc<Mutex<SharedState>>,
+    slots_size: Option<(u32, u32)>,
+) -> Option<(u32, u32)> {
+    let state = shared.lock().unwrap();
+    if state.error.is_some() || state.pending_register.is_some() {
+        return None;
+    }
+    let wanted = state.wanted?;
+    (slots_size != Some(wanted)).then_some(wanted)
+}
+
 /// Create the slot textures once the renderer's factory is available and the wanted size
 /// differs from the imported slots.
 #[allow(clippy::too_many_arguments)]
@@ -908,17 +921,9 @@ fn maybe_create_slots(
     wake: &async_channel::Sender<()>,
 ) {
     let Some(factory) = factory else { return };
-    let wanted = {
-        let state = shared.lock().unwrap();
-        if state.error.is_some() || state.pending_register.is_some() {
-            return;
-        }
-        state.wanted
-    };
-    let Some((width, height)) = wanted else { return };
-    if *slots_size == Some((width, height)) {
+    let Some((width, height)) = slot_request(shared, *slots_size) else {
         return;
-    }
+    };
     create_slots(
         gl,
         factory,
@@ -1675,10 +1680,15 @@ mod tests {
             assert_eq!(state.ready, None);
             assert_eq!(state.current, None);
             assert_eq!(state.slot_size, None);
+            assert_eq!(state.wanted, None);
         }
         // The old Ready slot was stranded; the retired pair must not be reused.
         assert!(!old_ready.take_if_free());
-        // Same-size restart: slots_size is None, so maybe_create_slots allocates a fresh pair.
+        // A retry before the new player reports dimensions must not allocate another pair.
+        assert_eq!(slot_request(&shared, slots_size), None);
+        // Once the new same-size frame arrives, a fresh pair is requested.
+        shared.lock().unwrap().wanted = Some((320, 240));
+        assert_eq!(slot_request(&shared, slots_size), Some((320, 240)));
         let fresh = [GpuTextureFree::new(), GpuTextureFree::new()];
         let slot = free_slot(None, None).unwrap();
         assert!(fresh[slot].take_if_free());
