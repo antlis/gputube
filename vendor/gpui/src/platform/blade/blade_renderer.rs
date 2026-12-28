@@ -771,6 +771,26 @@ impl BladeRenderer {
         }
     }
 
+    /// Free textures marked for destruction. Only safe once the producer thread released the
+    /// imported descriptors; otherwise the handles stay alive in the renderer until teardown.
+    #[cfg(target_os = "linux")]
+    pub fn drain_gpu_texture_destroys(&mut self) {
+        let pending: Vec<u32> = self
+            .gpu_textures
+            .iter()
+            .filter(|(_, entry)| entry.pending_destroy)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in pending {
+            if let Some(entry) = self.gpu_textures.remove(&id) {
+                self.gpu.destroy_texture_view(entry.view);
+                self.gpu.destroy_texture(entry.texture);
+                self.gpu.destroy_external_semaphore(entry.ready);
+                self.gpu.destroy_external_semaphore(entry.done);
+            }
+        }
+    }
+
     pub fn destroy(&mut self) {
         self.wait_for_gpu();
         self.atlas.destroy();

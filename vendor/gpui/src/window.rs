@@ -3142,6 +3142,12 @@ impl Window {
         self.platform_window.destroy_gpu_texture(id);
     }
 
+    /// Free the GPU textures a previous destroy marked, once their producer released them.
+    #[cfg(target_os = "linux")]
+    pub fn drain_gpu_texture_destroys(&mut self) {
+        self.platform_window.drain_gpu_texture_destroys();
+    }
+
     /// Paint an external GPU texture, scaled to fit `bounds` while preserving its aspect ratio.
     ///
     /// `frame_seq` is non-zero when this paint carries a newly produced frame; repeated

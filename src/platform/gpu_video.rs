@@ -1024,6 +1024,9 @@ impl GpuVideo {
                     if state.renderer.is_none() && state.error.is_none() {
                         state.error = Some(e);
                     }
+                    // No render loop runs, so this is the only place `quit` is set: without
+                    // it `join_live` would wait forever during window teardown.
+                    state.quit = true;
                 }
                 })
                 .map_err(|e| format!("video thread: {e}"))?,
@@ -1151,6 +1154,11 @@ impl GpuVideo {
 
     fn ensure_textures(&mut self, window: &mut Window) {
         self.poll_pending(window);
+        // The render thread has exited (or never started): its imported descriptors are gone,
+        // so pending texture destroys can be finalized instead of leaking until window teardown.
+        if self.thread.is_none() {
+            window.drain_gpu_texture_destroys();
+        }
         if self.pending.is_some() {
             return;
         }
@@ -1349,6 +1357,7 @@ impl GpuShutdown {
         for id in self.ids.drain(..) {
             window.destroy_gpu_texture(id);
         }
+        window.drain_gpu_texture_destroys();
     }
 }
 
