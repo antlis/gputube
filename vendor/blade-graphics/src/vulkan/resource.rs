@@ -272,6 +272,12 @@ impl super::Context {
     ) -> Option<crate::ExternalMemorySource> {
         buffer.external
     }
+
+    /// Size in bytes of the texture's memory allocation.
+    pub fn texture_allocation_size(&self, texture: super::Texture) -> u64 {
+        let manager = self.memory.lock().unwrap();
+        manager.slab.get(texture.memory_handle).expect("live texture").size()
+    }
 }
 
 #[hidden_trait::expose]

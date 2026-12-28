@@ -365,6 +365,9 @@ struct GpuTextureEntry {
     done: gpu::ExternalSemaphore,
     /// Last producer frame sequence submitted to the GPU for this texture.
     last_seq: u32,
+    /// Destroyed once the renderer is gone: a still-running video producer may hold the
+    /// exported descriptors (its FDs dup the handles) until it exits.
+    pending_destroy: bool,
 }
 
 pub struct BladeRenderer {
@@ -743,25 +746,19 @@ impl BladeRenderer {
         // SAFETY: `vkGetMemoryFdKHR` transfers ownership of the descriptor to the caller and it
         // is live until the Vulkan allocation is destroyed.
         let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-        let len = unsafe { libc::lseek(std::os::fd::AsRawFd::as_raw_fd(&owned), 0, libc::SEEK_END) };
-        if len <= 0 {
-            drop(owned);
-            self.gpu.destroy_external_semaphore(ready);
-            self.gpu.destroy_external_semaphore(done);
-            cleanup(self);
-            anyhow::bail!("could not measure the external texture allocation");
-        }
+        // Opaque memory FDs are not seekable, so the size comes from the Vulkan allocation.
+        let len = self.gpu.texture_allocation_size(texture);
         // SAFETY: both descriptors were exported from live Vulkan semaphores.
         let ready_fd = unsafe { OwnedFd::from_raw_fd(ready_fd) };
         let done_fd = unsafe { OwnedFd::from_raw_fd(done_fd) };
         self.next_gpu_texture_id += 1;
-        self.gpu_textures.insert(id.0, GpuTextureEntry { texture, view, ready, done, last_seq: 0 });
+        self.gpu_textures.insert(id.0, GpuTextureEntry { texture, view, ready, done, last_seq: 0, pending_destroy: false });
         Ok(ExternalGpuTexture {
             id,
             fd: owned,
             ready_fd,
             done_fd,
-            len: len as u64,
+            len,
             width,
             height,
         })
@@ -769,11 +766,8 @@ impl BladeRenderer {
 
     #[cfg(target_os = "linux")]
     pub fn destroy_gpu_texture(&mut self, id: GpuTextureId) {
-        if let Some(entry) = self.gpu_textures.remove(&id.0) {
-            self.gpu.destroy_texture_view(entry.view);
-            self.gpu.destroy_texture(entry.texture);
-            self.gpu.destroy_external_semaphore(entry.ready);
-            self.gpu.destroy_external_semaphore(entry.done);
+        if let Some(entry) = self.gpu_textures.get_mut(&id.0) {
+            entry.pending_destroy = true;
         }
     }
 

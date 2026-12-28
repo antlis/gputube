@@ -2,6 +2,23 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct GpuTextureId(pub u32);
 
+/// A hook the embedder sets so window teardown can join GPU video render threads before the
+/// renderer's Vulkan device dies. Registered once at startup; `None` when the embedder has no
+/// GPU video (or another platform).
+static GPU_VIDEO_JOIN: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Register the embedder's render-thread join hook.
+pub fn set_gpu_video_join(join: fn()) {
+    let _ = GPU_VIDEO_JOIN.set(join);
+}
+
+/// Join the embedder's GPU video render threads, if any are registered.
+pub fn gputube_gpu_video_join() {
+    if let Some(join) = GPU_VIDEO_JOIN.get() {
+        join();
+    }
+}
+
 impl GpuTextureId {
     /// Raw numeric id, used by the scene's GPU texture primitive.
     pub fn raw(self) -> u32 {
