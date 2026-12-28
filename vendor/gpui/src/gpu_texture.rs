@@ -2,20 +2,20 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct GpuTextureId(pub u32);
 
-/// A hook the embedder sets so window teardown can join GPU video render threads before the
+/// A hook the embedder sets so window teardown can stop GPU video render threads before the
 /// renderer's Vulkan device dies. Registered once at startup; `None` when the embedder has no
 /// GPU video (or another platform).
-static GPU_VIDEO_JOIN: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+static GPU_VIDEO_QUIT: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 
-/// Register the embedder's render-thread join hook.
-pub fn set_gpu_video_join(join: fn()) {
-    let _ = GPU_VIDEO_JOIN.set(join);
+/// Register the embedder's render-thread shutdown hook.
+pub fn set_gpu_video_quit(quit: fn()) {
+    let _ = GPU_VIDEO_QUIT.set(quit);
 }
 
-/// Join the embedder's GPU video render threads, if any are registered.
-pub fn gputube_gpu_video_join() {
-    if let Some(join) = GPU_VIDEO_JOIN.get() {
-        join();
+/// Ask the embedder's GPU video render threads to stop without waiting for them.
+pub fn gputube_gpu_video_quit() {
+    if let Some(quit) = GPU_VIDEO_QUIT.get() {
+        quit();
     }
 }
 
@@ -34,6 +34,8 @@ impl GpuTextureId {
 #[derive(Clone)]
 pub struct GpuTextureFactory {
     pub(crate) gpu: std::sync::Arc<blade_graphics::Context>,
+    /// Textures a torn-down renderer handed over while their producer thread was still alive.
+    pub(crate) graveyard: std::sync::Arc<std::sync::Mutex<Vec<UnregisteredGpuTexture>>>,
 }
 
 /// Renderer-owned handles of an external texture that has not been registered with a window
@@ -161,6 +163,18 @@ impl GpuTextureFactory {
         self.gpu.destroy_texture(texture.texture);
         self.gpu.destroy_external_semaphore(texture.ready);
         self.gpu.destroy_external_semaphore(texture.done);
+    }
+
+    /// Destroy textures handed over by a renderer that was torn down while this thread was
+    /// still alive. Call after releasing the producer's imported descriptors.
+    pub fn destroy_deferred(&self) {
+        let textures = {
+            let mut graveyard = self.graveyard.lock().unwrap();
+            std::mem::take(&mut *graveyard)
+        };
+        for texture in textures {
+            self.destroy_texture(texture);
+        }
     }
 }
 

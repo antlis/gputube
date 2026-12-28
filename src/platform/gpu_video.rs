@@ -956,8 +956,6 @@ fn run_render_loop(
                                 let mut state = shared.lock().unwrap();
                                 if state.wanted != Some(dims) {
                                     state.wanted = Some(dims);
-                                    state.current = None;
-                                    state.ready = None;
                                     true
                                 } else {
                                     false
@@ -1048,6 +1046,11 @@ fn run_render_loop(
             factory.destroy_texture(texture);
         }
     }
+    // Destroy any textures a torn-down renderer handed over while this thread was alive. The
+    // GL slots that imported their memory are already gone.
+    if let Some(factory) = &factory {
+        factory.destroy_deferred();
+    }
     shared.lock().unwrap().quit = true;
 }
 
@@ -1060,38 +1063,17 @@ fn register(thread: Arc<JoinHandle<()>>, shared: Arc<Mutex<SharedState>>, tx: Se
     LIVE.lock().unwrap().push((thread, shared, tx));
 }
 
-/// Join every live render thread. Called when the window's renderer is destroyed, so no thread
-/// can touch the Vulkan device or exported descriptors after that.
-pub fn join_live() {
+/// Ask every live render thread to stop. Called when the window's renderer is destroyed: the
+/// renderer hands its GPU textures to the thread's factory, which destroys them after the
+/// thread released its GL slots, so teardown never waits for the thread.
+pub fn quit_live() {
     let mut live = LIVE.lock().unwrap();
-    if live.is_empty() {
-        return;
-    }
     // The window's teardown runs before `GpuVideo::drop`, so nothing else sends Quit: send it
     // here, or the threads would never exit.
     for (_, _, tx) in live.iter() {
         let _ = tx.send(Msg::Quit);
     }
-    // Wait a bounded time: a thread stuck in a driver call must not hang window teardown.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    loop {
-        let done = live
-            .iter()
-            .all(|(thread, shared, _)| thread.is_finished() || shared.lock().unwrap().quit);
-        if done || std::time::Instant::now() >= deadline {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    for (thread, shared, _) in live.drain(..) {
-        if thread.is_finished() || shared.lock().unwrap().quit {
-            // Join only when this is the last reference; the `quit` flag already proves the
-            // render loop finished, so skipping the join when another ref lives is safe.
-            let _ = Arc::try_unwrap(thread).map(|handle| handle.join());
-        } else {
-            eprintln!("gputube: GPU video render thread did not stop within 2s; detaching");
-        }
-    }
+    live.retain(|(thread, shared, _)| !(thread.is_finished() || shared.lock().unwrap().quit));
 }
 
 struct Host {
@@ -1161,7 +1143,7 @@ impl GpuVideo {
                         state.error = Some(e);
                     }
                     // No render loop runs, so this is the only place `quit` is set: without
-                    // it `join_live` would wait forever during window teardown.
+                    // it the thread would never be pruned from `LIVE`.
                     state.quit = true;
                 }
                 })
@@ -1255,39 +1237,40 @@ impl GpuVideo {
             window.destroy_gpu_texture(id);
         }
         let [first, second] = pending.textures;
-        match (
-            window.register_gpu_texture(first),
-            window.register_gpu_texture(second),
-        ) {
-            (Some(id0), Some(id1)) => {
-                {
-                    let mut state = self.shared.lock().unwrap();
-                    state.slots = [
-                        Some(SlotMeta {
-                            id: id0,
-                            width: pending.width,
-                            height: pending.height,
-                        }),
-                        Some(SlotMeta {
-                            id: id1,
-                            width: pending.width,
-                            height: pending.height,
-                        }),
-                    ];
-                    state.slot_size = Some((pending.width, pending.height));
-                    state.current = None;
-                    state.ready = None;
-                }
-                // The previous frame's GPU work finished before this paint, so the old textures
-                // can be freed now instead of piling up across resolution changes.
-                window.drain_gpu_texture_destroys();
-                let _ = self.tx.send(Msg::Retry);
-            }
-            _ => {
-                self.shared.lock().unwrap().error =
-                    Some("GPU textures are not supported by this window".into());
-            }
+        let Some(id0) = window.register_gpu_texture(first) else {
+            self.shared.lock().unwrap().error =
+                Some("GPU textures are not supported by this window".into());
+            return;
+        };
+        let Some(id1) = window.register_gpu_texture(second) else {
+            window.destroy_gpu_texture(id0);
+            window.drain_gpu_texture_destroys();
+            self.shared.lock().unwrap().error =
+                Some("GPU textures are not supported by this window".into());
+            return;
+        };
+        {
+            let mut state = self.shared.lock().unwrap();
+            state.slots = [
+                Some(SlotMeta {
+                    id: id0,
+                    width: pending.width,
+                    height: pending.height,
+                }),
+                Some(SlotMeta {
+                    id: id1,
+                    width: pending.width,
+                    height: pending.height,
+                }),
+            ];
+            state.slot_size = Some((pending.width, pending.height));
+            state.current = None;
+            state.ready = None;
         }
+        // Waits for the last submitted frame before freeing the old textures, which it may
+        // still be sampling.
+        window.drain_gpu_texture_destroys();
+        let _ = self.tx.send(Msg::Retry);
     }
 
     fn ensure_textures(&mut self, window: &mut Window) {
@@ -1429,8 +1412,8 @@ impl Drop for GpuVideo {
         self.host.alive.store(false, Ordering::SeqCst);
         let _ = self.tx.send(Msg::Quit);
         // The render thread stops on Quit and its GPUI textures stay alive (deferred) in the
-        // renderer; the window's teardown joins the thread via `join_live` before the Vulkan
-        // device dies. Joining here would block window teardown.
+        // renderer; the window's teardown asks live threads to quit via `quit_live` and hands
+        // its textures to their factory, so joining here is unnecessary.
         drop(self.thread.take());
     }
 }

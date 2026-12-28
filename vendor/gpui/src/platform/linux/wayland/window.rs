@@ -26,7 +26,7 @@ use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 
 use crate::{
     AnyWindowHandle, Bounds, Decorations, Globals, GpuSpecs, Modifiers, Output, Pixels,
-    gputube_gpu_video_join,
+    gputube_gpu_video_quit,
     PlatformDisplay, PlatformInput, Point, PromptButton, PromptLevel, RequestFrameOptions,
     ResizeEdge, Size, Tiling, WaylandClientStatePtr, WindowAppearance, WindowBackgroundAppearance,
     WindowBounds, WindowControlArea, WindowControls, WindowDecorations, WindowParams, px, size,
@@ -238,11 +238,11 @@ impl Drop for WaylandWindow {
         let client = state.client.clone();
 
         // Flush pending GPU work so the external "done" semaphores the video threads wait on
-        // are signaled before we wait for them to stop.
+        // are signaled before they stop.
         state.renderer.wait_for_gpu();
-        // Join any GPU video render threads first: they hold exported descriptors and the
-        // render context, and must not outlive the renderer's Vulkan device.
-        gputube_gpu_video_join();
+        // Tell GPU video render threads to stop without waiting: the renderer hands its
+        // textures to their factory, which destroys them after releasing its GL slots.
+        gputube_gpu_video_quit();
         state.renderer.destroy();
         if let Some(decoration) = &state.decoration {
             decoration.destroy();

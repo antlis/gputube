@@ -5,7 +5,7 @@ use crate::platform::blade::{BladeContext, BladeRenderer, BladeSurfaceConfig};
 use crate::{
     AnyWindowHandle, Bounds, Decorations, DevicePixels, ForegroundExecutor, GpuSpecs, Modifiers,
     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
-    gputube_gpu_video_join,
+    gputube_gpu_video_quit,
     Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, ScaledPixels, Scene, Size,
     Tiling, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
     WindowDecorations, WindowKind, WindowParams, X11ClientStatePtr, px, size,
@@ -722,11 +722,11 @@ pub(crate) struct X11Window(pub X11WindowStatePtr);
 impl Drop for X11Window {
     fn drop(&mut self) {
         // Flush pending GPU work so the external "done" semaphores the video threads wait on
-        // are signaled before we wait for them to stop.
+        // are signaled before they stop.
         self.0.state.borrow_mut().renderer.wait_for_gpu();
-        // Join any GPU video render threads first: they hold exported descriptors and the
-        // render context, and must not outlive the renderer's Vulkan device.
-        gputube_gpu_video_join();
+        // Tell GPU video render threads to stop without waiting: the renderer hands its
+        // textures to their factory, which destroys them after releasing its GL slots.
+        gputube_gpu_video_quit();
         let mut state = self.0.state.borrow_mut();
         state.renderer.destroy();
 

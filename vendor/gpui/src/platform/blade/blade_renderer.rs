@@ -18,6 +18,8 @@ use blade_util::{BufferBelt, BufferBeltDescriptor};
 use bytemuck::{Pod, Zeroable};
 #[cfg(target_os = "macos")]
 use media::core_video::CVMetalTextureCache;
+#[cfg(target_os = "linux")]
+use std::sync::Mutex;
 use std::sync::Arc;
 
 const MAX_FRAME_TIME_MS: u32 = 10000;
@@ -383,6 +385,8 @@ pub struct BladeRenderer {
     #[cfg(target_os = "linux")]
     gpu_textures: HashMap<u32, GpuTextureEntry>,
     #[cfg(target_os = "linux")]
+    gpu_texture_graveyard: Arc<Mutex<Vec<crate::UnregisteredGpuTexture>>>,
+    #[cfg(target_os = "linux")]
     next_gpu_texture_id: u32,
     #[cfg(target_os = "macos")]
     core_video_texture_cache: CVMetalTextureCache,
@@ -479,6 +483,8 @@ impl BladeRenderer {
             video_sampler,
             #[cfg(target_os = "linux")]
             gpu_textures: HashMap::new(),
+            #[cfg(target_os = "linux")]
+            gpu_texture_graveyard: Arc::new(Mutex::new(Vec::new())),
             #[cfg(target_os = "linux")]
             next_gpu_texture_id: 1,
             #[cfg(target_os = "macos")]
@@ -685,7 +691,10 @@ impl BladeRenderer {
     /// A handle to the renderer's GPU context that can allocate external textures from any thread.
     #[cfg(target_os = "linux")]
     pub fn gpu_texture_factory(&self) -> crate::GpuTextureFactory {
-        crate::GpuTextureFactory { gpu: self.gpu.clone() }
+        crate::GpuTextureFactory {
+            gpu: self.gpu.clone(),
+            graveyard: self.gpu_texture_graveyard.clone(),
+        }
     }
 
     /// Register an external texture created off the UI thread and return its paintable id.
@@ -727,9 +736,13 @@ impl BladeRenderer {
     }
 
     /// Free textures marked for destruction. Only safe once the producer thread released the
-    /// imported descriptors; otherwise the handles stay alive in the renderer until teardown.
+    /// imported descriptors; waits for the last submitted frame to finish sampling them.
     #[cfg(target_os = "linux")]
     pub fn drain_gpu_texture_destroys(&mut self) {
+        if !self.gpu_textures.values().any(|entry| entry.pending_destroy) {
+            return;
+        }
+        self.wait_for_gpu();
         let pending: Vec<u32> = self
             .gpu_textures
             .iter()
@@ -753,11 +766,16 @@ impl BladeRenderer {
         self.gpu.destroy_sampler(self.video_sampler);
         #[cfg(target_os = "linux")]
         {
+            // Hand the textures to the producer's factory: a still-running render thread
+            // destroys them after releasing its GL slots, so teardown never waits for it.
+            let mut graveyard = self.gpu_texture_graveyard.lock().unwrap();
             for (_, entry) in self.gpu_textures.drain() {
-                self.gpu.destroy_texture_view(entry.view);
-                self.gpu.destroy_texture(entry.texture);
-                self.gpu.destroy_external_semaphore(entry.ready);
-                self.gpu.destroy_external_semaphore(entry.done);
+                graveyard.push(crate::UnregisteredGpuTexture {
+                    texture: entry.texture,
+                    view: entry.view,
+                    ready: entry.ready,
+                    done: entry.done,
+                });
             }
         }
         self.instance_belt.destroy(&self.gpu);
