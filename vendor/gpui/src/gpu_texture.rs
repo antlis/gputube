@@ -62,6 +62,8 @@ pub struct CreatedGpuTexture {
     pub done_fd: std::os::fd::OwnedFd,
     /// Allocation size in bytes.
     pub len: u64,
+    /// Byte offset of the texture within the exported allocation.
+    pub offset: u64,
     /// Texture width in pixels.
     pub width: u32,
     /// Texture height in pixels.
@@ -136,8 +138,10 @@ impl GpuTextureFactory {
         // SAFETY: `vkGetMemoryFdKHR` transfers ownership of the descriptor to the caller and it
         // is live until the Vulkan allocation is destroyed.
         let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-        // Opaque memory FDs are not seekable, so the size comes from the Vulkan allocation.
+        // Opaque memory FDs are not seekable, so size and offset come from the Vulkan
+        // allocation, which is dedicated to this image.
         let len = self.gpu.texture_allocation_size(texture);
+        let offset = self.gpu.texture_allocation_offset(texture);
         // SAFETY: both descriptors were exported from live Vulkan semaphores.
         let ready_fd = unsafe { OwnedFd::from_raw_fd(ready_fd) };
         let done_fd = unsafe { OwnedFd::from_raw_fd(done_fd) };
@@ -152,6 +156,7 @@ impl GpuTextureFactory {
             ready_fd,
             done_fd,
             len,
+            offset,
             width,
             height,
         })
@@ -196,6 +201,8 @@ pub struct ExternalGpuTexture {
     pub done_fd: std::os::fd::OwnedFd,
     /// Allocation size in bytes.
     pub len: u64,
+    /// Byte offset of the texture within the exported allocation.
+    pub offset: u64,
     /// Texture width in pixels.
     pub width: u32,
     /// Texture height in pixels.

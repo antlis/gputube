@@ -1124,10 +1124,6 @@ impl PlatformWindow for WaylandWindow {
     fn destroy_gpu_texture(&mut self, id: crate::GpuTextureId) {
         self.borrow_mut().renderer.destroy_gpu_texture(id);
     }
-
-    fn drain_gpu_texture_destroys(&mut self) {
-        self.borrow_mut().renderer.drain_gpu_texture_destroys();
-    }
 }
 
 fn update_window(mut state: RefMut<WaylandWindowState>) {

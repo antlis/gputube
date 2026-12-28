@@ -366,8 +366,9 @@ struct GpuTextureEntry {
     done: gpu::ExternalSemaphore,
     /// Last producer frame sequence submitted to the GPU for this texture.
     last_seq: u32,
-    /// Destroyed once the renderer is gone: a still-running video producer may hold the
-    /// exported descriptors (its FDs dup the handles) until it exits.
+    /// Draw frame number that last sampled this texture.
+    last_frame: u64,
+    /// Freed by the next draw that no longer samples it, once the previous frame completed.
     pending_destroy: bool,
 }
 
@@ -388,6 +389,8 @@ pub struct BladeRenderer {
     gpu_texture_graveyard: Arc<Mutex<Vec<crate::UnregisteredGpuTexture>>>,
     #[cfg(target_os = "linux")]
     next_gpu_texture_id: u32,
+    #[cfg(target_os = "linux")]
+    frame_number: u64,
     #[cfg(target_os = "macos")]
     core_video_texture_cache: CVMetalTextureCache,
     path_intermediate_texture: gpu::Texture,
@@ -487,6 +490,8 @@ impl BladeRenderer {
             gpu_texture_graveyard: Arc::new(Mutex::new(Vec::new())),
             #[cfg(target_os = "linux")]
             next_gpu_texture_id: 1,
+            #[cfg(target_os = "linux")]
+            frame_number: 0,
             #[cfg(target_os = "macos")]
             core_video_texture_cache,
             path_intermediate_texture,
@@ -708,6 +713,7 @@ impl BladeRenderer {
             ready: texture.ready,
             done: texture.done,
             last_seq: 0,
+            last_frame: 0,
             pending_destroy: false,
         });
         id
@@ -723,6 +729,7 @@ impl BladeRenderer {
             ready_fd: created.ready_fd,
             done_fd: created.done_fd,
             len: created.len,
+            offset: created.offset,
             width,
             height,
         })
@@ -735,18 +742,15 @@ impl BladeRenderer {
         }
     }
 
-    /// Free textures marked for destruction. Only safe once the producer thread released the
-    /// imported descriptors; waits for the last submitted frame to finish sampling them.
+    /// Free textures marked for destruction that the current frame does not sample. Call after
+    /// `wait_for_gpu`, when every earlier frame has finished sampling them.
     #[cfg(target_os = "linux")]
-    pub fn drain_gpu_texture_destroys(&mut self) {
-        if !self.gpu_textures.values().any(|entry| entry.pending_destroy) {
-            return;
-        }
-        self.wait_for_gpu();
+    fn destroy_pending_gpu_textures(&mut self) {
+        let current = self.frame_number;
         let pending: Vec<u32> = self
             .gpu_textures
             .iter()
-            .filter(|(_, entry)| entry.pending_destroy)
+            .filter(|(_, entry)| entry.pending_destroy && entry.last_frame < current)
             .map(|(id, _)| *id)
             .collect();
         for id in pending {
@@ -794,6 +798,10 @@ impl BladeRenderer {
     }
 
     pub fn draw(&mut self, scene: &Scene) {
+        #[cfg(target_os = "linux")]
+        {
+            self.frame_number += 1;
+        }
         self.command_encoder.start();
         self.atlas.before_frame(&mut self.command_encoder);
 
@@ -972,6 +980,7 @@ impl BladeRenderer {
                     let Some(entry) = self.gpu_textures.get_mut(&texture_id) else {
                         continue;
                     };
+                    entry.last_frame = self.frame_number;
                     let frame_seq = quads
                         .iter()
                         .find_map(|quad| (quad.pad_b != 0).then_some(quad.pad_b))
@@ -1105,6 +1114,8 @@ impl BladeRenderer {
         self.atlas.after_frame(&sync_point);
 
         self.wait_for_gpu();
+        #[cfg(target_os = "linux")]
+        self.destroy_pending_gpu_textures();
         self.last_sync_point = Some(sync_point);
     }
 }

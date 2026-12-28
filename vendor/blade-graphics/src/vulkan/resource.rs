@@ -15,6 +15,7 @@ impl super::Context {
         &self,
         requirements: vk::MemoryRequirements,
         memory: crate::Memory,
+        dedicated: vk::MemoryDedicatedAllocateInfo,
     ) -> Allocation {
         let mut manager = self.memory.lock().unwrap();
         let device_address_usage = if self.device.ray_tracing.is_some() {
@@ -86,12 +87,18 @@ impl super::Context {
                     },
                 };
 
-                let allocation_info = vk::MemoryAllocateInfo {
+                let mut dedicated_info = dedicated;
+                let mut allocation_info = vk::MemoryAllocateInfo {
                     allocation_size: requirements.size,
                     memory_type_index,
                     ..vk::MemoryAllocateInfo::default()
                 }
                 .push_next(external_info);
+                if dedicated_info.image != vk::Image::null()
+                    || dedicated_info.buffer != vk::Buffer::null()
+                {
+                    allocation_info = allocation_info.push_next(&mut dedicated_info);
+                }
 
                 let memory = unsafe {
                     self.device
@@ -278,6 +285,12 @@ impl super::Context {
         let manager = self.memory.lock().unwrap();
         manager.slab.get(texture.memory_handle).expect("live texture").size()
     }
+
+    /// Byte offset of the texture within its memory allocation.
+    pub fn texture_allocation_offset(&self, texture: super::Texture) -> u64 {
+        let manager = self.memory.lock().unwrap();
+        manager.slab.get(texture.memory_handle).expect("live texture").offset()
+    }
 }
 
 #[hidden_trait::expose]
@@ -320,7 +333,14 @@ impl crate::traits::ResourceDevice for super::Context {
         let raw = unsafe { self.device.core.create_buffer(&vk_info, None).unwrap() };
         let mut requirements = unsafe { self.device.core.get_buffer_memory_requirements(raw) };
         requirements.alignment = requirements.alignment.max(self.min_buffer_alignment);
-        let allocation = self.allocate_memory(requirements, desc.memory);
+        let allocation = self.allocate_memory(
+            requirements,
+            desc.memory,
+            vk::MemoryDedicatedAllocateInfo {
+                buffer: raw,
+                ..Default::default()
+            },
+        );
 
         log::info!(
             "Creating buffer {:?} of size {}, name '{}', handle {:?}",
@@ -402,6 +422,10 @@ impl crate::traits::ResourceDevice for super::Context {
             requirements,
             desc.external
                 .map_or(crate::Memory::Device, crate::Memory::External),
+            vk::MemoryDedicatedAllocateInfo {
+                image: raw,
+                ..Default::default()
+            },
         );
 
         log::info!(
@@ -526,7 +550,8 @@ impl crate::traits::ResourceDevice for super::Context {
 
         let buffer = unsafe { self.device.core.create_buffer(&buffer_info, None).unwrap() };
         let requirements = unsafe { self.device.core.get_buffer_memory_requirements(buffer) };
-        let allocation = self.allocate_memory(requirements, crate::Memory::Device);
+        let allocation =
+            self.allocate_memory(requirements, crate::Memory::Device, Default::default());
 
         unsafe {
             self.device

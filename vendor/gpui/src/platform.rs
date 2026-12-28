@@ -567,9 +567,6 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     #[cfg(target_os = "linux")]
     fn destroy_gpu_texture(&mut self, _id: GpuTextureId) {}
 
-    #[cfg(target_os = "linux")]
-    fn drain_gpu_texture_destroys(&mut self) {}
-
     fn update_ime_position(&self, _bounds: Bounds<Pixels>);
 
     #[cfg(any(test, feature = "test-support"))]

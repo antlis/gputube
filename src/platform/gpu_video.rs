@@ -388,7 +388,7 @@ fn import_slot(gl: &Gl, import: SlotImport) -> Result<GlSlot, String> {
             import.width as c_int,
             import.height as c_int,
             memory,
-            0,
+            import.offset,
         );
         let err = (gl.get_error)();
         if err != 0 {
@@ -545,6 +545,7 @@ struct SlotImport {
     ready_fd: OwnedFd,
     done_fd: OwnedFd,
     len: u64,
+    offset: u64,
     width: u32,
     height: u32,
 }
@@ -807,6 +808,7 @@ fn create_slots(
             ready_fd: first.ready_fd,
             done_fd: first.done_fd,
             len: first.len,
+            offset: first.offset,
             width,
             height,
         },
@@ -815,6 +817,7 @@ fn create_slots(
             ready_fd: second.ready_fd,
             done_fd: second.done_fd,
             len: second.len,
+            offset: second.offset,
             width,
             height,
         },
@@ -1244,7 +1247,6 @@ impl GpuVideo {
         };
         let Some(id1) = window.register_gpu_texture(second) else {
             window.destroy_gpu_texture(id0);
-            window.drain_gpu_texture_destroys();
             self.shared.lock().unwrap().error =
                 Some("GPU textures are not supported by this window".into());
             return;
@@ -1267,9 +1269,6 @@ impl GpuVideo {
             state.current = None;
             state.ready = None;
         }
-        // Waits for the last submitted frame before freeing the old textures, which it may
-        // still be sampling.
-        window.drain_gpu_texture_destroys();
         let _ = self.tx.send(Msg::Retry);
     }
 
@@ -1403,7 +1402,6 @@ impl GpuShutdown {
         for id in self.ids.drain(..) {
             window.destroy_gpu_texture(id);
         }
-        window.drain_gpu_texture_destroys();
     }
 }
 

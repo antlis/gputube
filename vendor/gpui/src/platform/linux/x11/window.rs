@@ -1695,8 +1695,4 @@ impl PlatformWindow for X11Window {
     fn destroy_gpu_texture(&mut self, id: crate::GpuTextureId) {
         self.0.state.borrow_mut().renderer.destroy_gpu_texture(id);
     }
-
-    fn drain_gpu_texture_destroys(&mut self) {
-        self.0.state.borrow_mut().renderer.drain_gpu_texture_destroys();
-    }
 }

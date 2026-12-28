@@ -14,7 +14,8 @@ shape hole in the video window. This experiment samples video textures inside GP
 
 1. **Texture slots.** The first time mpv requests a frame, the app creates two RGBA8
    (`Rgba8Unorm`) Vulkan images through the window's GPUI/Blade renderer. Each allocation is
-   exported as an opaque file descriptor (`VK_KHR_external_memory_fd`). Their sizes are the
+   dedicated to its image and exported as an opaque file descriptor (`VK_KHR_external_memory_fd`)
+   with its size and offset. Their sizes are the
    decoded video's physical dimensions (`dwidth`/`dheight`, queried from libmpv), not the pane
    size.
 2. **Producer context.** A `gpu-video` thread owns a surfaceless EGL desktop OpenGL context
