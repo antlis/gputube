@@ -550,6 +550,16 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn gpu_specs(&self) -> Option<GpuSpecs>;
 
     #[cfg(target_os = "linux")]
+    fn gpu_texture_factory(&self) -> Option<crate::GpuTextureFactory> {
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    fn register_gpu_texture(&mut self, _texture: crate::UnregisteredGpuTexture) -> Option<GpuTextureId> {
+        None
+    }
+
+    #[cfg(target_os = "linux")]
     fn create_gpu_texture(&mut self, _width: u32, _height: u32) -> Result<crate::ExternalGpuTexture> {
         anyhow::bail!("GPU textures are not supported by this platform window")
     }

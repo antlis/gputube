@@ -26,6 +26,144 @@ impl GpuTextureId {
     }
 }
 
+/// A cloneable handle to a window renderer's GPU context.
+///
+/// Allocating an external texture with it runs on the calling thread, so a video producer can
+/// create textures off the UI thread and hand the finished handles back for registration.
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
+pub struct GpuTextureFactory {
+    pub(crate) gpu: std::sync::Arc<blade_graphics::Context>,
+}
+
+/// Renderer-owned handles of an external texture that has not been registered with a window
+/// yet. Register it with [`Window::register_gpu_texture`] to paint it.
+#[cfg(target_os = "linux")]
+pub struct UnregisteredGpuTexture {
+    pub(crate) texture: blade_graphics::Texture,
+    pub(crate) view: blade_graphics::TextureView,
+    pub(crate) ready: blade_graphics::ExternalSemaphore,
+    pub(crate) done: blade_graphics::ExternalSemaphore,
+}
+
+/// An external RGBA texture allocated off the UI thread: its renderer handles plus the
+/// descriptors an OpenGL producer imports to write frames into it.
+#[cfg(target_os = "linux")]
+pub struct CreatedGpuTexture {
+    /// Renderer handles; register them with [`Window::register_gpu_texture`].
+    pub texture: UnregisteredGpuTexture,
+    /// Opaque file descriptor for the GPU allocation.
+    pub fd: std::os::fd::OwnedFd,
+    /// External semaphore the producer signals after writing a new frame.
+    pub ready_fd: std::os::fd::OwnedFd,
+    /// External semaphore the renderer signals after sampling a new frame.
+    pub done_fd: std::os::fd::OwnedFd,
+    /// Allocation size in bytes.
+    pub len: u64,
+    /// Texture width in pixels.
+    pub width: u32,
+    /// Texture height in pixels.
+    pub height: u32,
+}
+
+#[cfg(target_os = "linux")]
+impl GpuTextureFactory {
+    /// Allocate an external RGBA texture on the renderer's device and export its memory and
+    /// semaphore descriptors. Runs the driver allocation on the calling thread.
+    pub fn create_texture(&self, width: u32, height: u32) -> anyhow::Result<CreatedGpuTexture> {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.create_texture_inner(width, height)
+        })) {
+            Ok(result) => result,
+            Err(_) => anyhow::bail!("the GPU driver could not export an external texture"),
+        }
+    }
+
+    fn create_texture_inner(&self, width: u32, height: u32) -> anyhow::Result<CreatedGpuTexture> {
+        use blade_graphics as gpu;
+        use std::os::fd::{FromRawFd as _, OwnedFd};
+        let texture = self.gpu.create_texture(gpu::TextureDesc {
+            name: "video texture",
+            format: gpu::TextureFormat::Rgba8Unorm,
+            size: gpu::Extent { width, height, depth: 1 },
+            array_layer_count: 1,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: gpu::TextureDimension::D2,
+            usage: gpu::TextureUsage::RESOURCE,
+            external: Some(gpu::ExternalMemorySource::Fd(None)),
+        });
+        let view = self.gpu.create_texture_view(
+            texture,
+            gpu::TextureViewDesc {
+                name: "video texture view",
+                format: gpu::TextureFormat::Rgba8Unorm,
+                dimension: gpu::ViewDimension::D2,
+                subresources: &Default::default(),
+            },
+        );
+        let cleanup = |this: &Self| {
+            this.gpu.destroy_texture_view(view);
+            this.gpu.destroy_texture(texture);
+        };
+        let (ready, ready_fd) = match self.gpu.create_external_semaphore() {
+            Ok(pair) => pair,
+            Err(e) => {
+                cleanup(self);
+                anyhow::bail!("create external semaphore: {e}");
+            }
+        };
+        let (done, done_fd) = match self.gpu.create_external_semaphore() {
+            Ok(pair) => pair,
+            Err(e) => {
+                self.gpu.destroy_external_semaphore(ready);
+                cleanup(self);
+                anyhow::bail!("create external semaphore: {e}");
+            }
+        };
+        let gpu::ExternalMemorySource::Fd(Some(fd)) = self
+            .gpu
+            .get_external_texture_source(texture)
+            .unwrap_or(gpu::ExternalMemorySource::Fd(None))
+        else {
+            self.gpu.destroy_external_semaphore(done);
+            self.gpu.destroy_external_semaphore(ready);
+            cleanup(self);
+            anyhow::bail!("the GPU did not export an external texture descriptor");
+        };
+        // SAFETY: `vkGetMemoryFdKHR` transfers ownership of the descriptor to the caller and it
+        // is live until the Vulkan allocation is destroyed.
+        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+        // Opaque memory FDs are not seekable, so the size comes from the Vulkan allocation.
+        let len = self.gpu.texture_allocation_size(texture);
+        // SAFETY: both descriptors were exported from live Vulkan semaphores.
+        let ready_fd = unsafe { OwnedFd::from_raw_fd(ready_fd) };
+        let done_fd = unsafe { OwnedFd::from_raw_fd(done_fd) };
+        Ok(CreatedGpuTexture {
+            texture: UnregisteredGpuTexture {
+                texture,
+                view,
+                ready,
+                done,
+            },
+            fd: owned,
+            ready_fd,
+            done_fd,
+            len,
+            width,
+            height,
+        })
+    }
+
+    /// Destroy the renderer handles of a texture that was created but never registered.
+    pub fn destroy_texture(&self, texture: UnregisteredGpuTexture) {
+        self.gpu.destroy_texture_view(texture.view);
+        self.gpu.destroy_texture(texture.texture);
+        self.gpu.destroy_external_semaphore(texture.ready);
+        self.gpu.destroy_external_semaphore(texture.done);
+    }
+}
+
 /// An external-memory RGBA texture created by the window's renderer.
 ///
 /// `fd` is an opaque file descriptor to the underlying GPU allocation; `len` is

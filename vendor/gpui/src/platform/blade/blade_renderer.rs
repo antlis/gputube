@@ -13,7 +13,6 @@ use crate::ExternalGpuTexture;
 #[cfg(target_os = "linux")]
 use std::collections::HashMap;
 #[cfg(target_os = "linux")]
-use std::os::fd::{FromRawFd, OwnedFd};
 use blade_graphics as gpu;
 use blade_util::{BufferBelt, BufferBeltDescriptor};
 use bytemuck::{Pod, Zeroable};
@@ -492,7 +491,7 @@ impl BladeRenderer {
         })
     }
 
-    fn wait_for_gpu(&mut self) {
+    pub fn wait_for_gpu(&mut self) {
         if let Some(last_sp) = self.last_sync_point.take()
             && !self.gpu.wait_for(&last_sp, MAX_FRAME_TIME_MS)
         {
@@ -683,82 +682,38 @@ impl BladeRenderer {
         }
     }
 
+    /// A handle to the renderer's GPU context that can allocate external textures from any thread.
     #[cfg(target_os = "linux")]
-    pub fn create_gpu_texture(&mut self, width: u32, height: u32) -> anyhow::Result<ExternalGpuTexture> {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.create_gpu_texture_inner(width, height)
-        })) {
-            Ok(result) => result,
-            Err(_) => anyhow::bail!("the GPU driver could not export an external texture"),
-        }
+    pub fn gpu_texture_factory(&self) -> crate::GpuTextureFactory {
+        crate::GpuTextureFactory { gpu: self.gpu.clone() }
+    }
+
+    /// Register an external texture created off the UI thread and return its paintable id.
+    #[cfg(target_os = "linux")]
+    pub fn register_gpu_texture(&mut self, texture: crate::UnregisteredGpuTexture) -> GpuTextureId {
+        let id = GpuTextureId(self.next_gpu_texture_id);
+        self.next_gpu_texture_id += 1;
+        self.gpu_textures.insert(id.0, GpuTextureEntry {
+            texture: texture.texture,
+            view: texture.view,
+            ready: texture.ready,
+            done: texture.done,
+            last_seq: 0,
+            pending_destroy: false,
+        });
+        id
     }
 
     #[cfg(target_os = "linux")]
-    fn create_gpu_texture_inner(&mut self, width: u32, height: u32) -> anyhow::Result<ExternalGpuTexture> {
-        let id = GpuTextureId(self.next_gpu_texture_id);
-        let texture = self.gpu.create_texture(gpu::TextureDesc {
-            name: "video texture",
-            format: gpu::TextureFormat::Rgba8Unorm,
-            size: gpu::Extent { width, height, depth: 1 },
-            array_layer_count: 1,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: gpu::TextureDimension::D2,
-            usage: gpu::TextureUsage::RESOURCE,
-            external: Some(gpu::ExternalMemorySource::Fd(None)),
-        });
-        let view = self.gpu.create_texture_view(
-            texture,
-            gpu::TextureViewDesc {
-                name: "video texture view",
-                format: gpu::TextureFormat::Rgba8Unorm,
-                dimension: gpu::ViewDimension::D2,
-                subresources: &Default::default(),
-            },
-        );
-        let cleanup = |this: &mut Self| {
-            this.gpu.destroy_texture_view(view);
-            this.gpu.destroy_texture(texture);
-        };
-        let (ready, ready_fd) = match self.gpu.create_external_semaphore() {
-            Ok(pair) => pair,
-            Err(e) => {
-                cleanup(self);
-                anyhow::bail!("create external semaphore: {e}");
-            }
-        };
-        let (done, done_fd) = match self.gpu.create_external_semaphore() {
-            Ok(pair) => pair,
-            Err(e) => {
-                self.gpu.destroy_external_semaphore(ready);
-                cleanup(self);
-                anyhow::bail!("create external semaphore: {e}");
-            }
-        };
-        let gpu::ExternalMemorySource::Fd(Some(fd)) = self
-            .gpu
-            .get_external_texture_source(texture)
-            .unwrap_or(gpu::ExternalMemorySource::Fd(None))
-        else {
-            cleanup(self);
-            anyhow::bail!("the GPU did not export an external texture descriptor");
-        };
-        // SAFETY: `vkGetMemoryFdKHR` transfers ownership of the descriptor to the caller and it
-        // is live until the Vulkan allocation is destroyed.
-        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-        // Opaque memory FDs are not seekable, so the size comes from the Vulkan allocation.
-        let len = self.gpu.texture_allocation_size(texture);
-        // SAFETY: both descriptors were exported from live Vulkan semaphores.
-        let ready_fd = unsafe { OwnedFd::from_raw_fd(ready_fd) };
-        let done_fd = unsafe { OwnedFd::from_raw_fd(done_fd) };
-        self.next_gpu_texture_id += 1;
-        self.gpu_textures.insert(id.0, GpuTextureEntry { texture, view, ready, done, last_seq: 0, pending_destroy: false });
+    pub fn create_gpu_texture(&mut self, width: u32, height: u32) -> anyhow::Result<ExternalGpuTexture> {
+        let created = self.gpu_texture_factory().create_texture(width, height)?;
+        let id = self.register_gpu_texture(created.texture);
         Ok(ExternalGpuTexture {
             id,
-            fd: owned,
-            ready_fd,
-            done_fd,
-            len,
+            fd: created.fd,
+            ready_fd: created.ready_fd,
+            done_fd: created.done_fd,
+            len: created.len,
             width,
             height,
         })

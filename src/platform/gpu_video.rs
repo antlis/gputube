@@ -7,7 +7,9 @@
 
 use crate::platform::VideoHost;
 use crate::platform::libmpv::{GL_RGBA8, LibMpv, RENDER_UPDATE_FRAME};
-use gpui::{Bounds, GpuTextureId, Pixels, Window, fill};
+use gpui::{
+    Bounds, GpuTextureFactory, GpuTextureId, Pixels, UnregisteredGpuTexture, Window, fill,
+};
 use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::os::fd::{IntoRawFd, OwnedFd};
@@ -528,6 +530,9 @@ struct SharedState {
     current: Option<usize>,
     /// Slot the render thread finished and GPUI has not adopted yet.
     ready: Option<usize>,
+    /// Textures the render thread allocated and imported into OpenGL, waiting for the UI
+    /// thread to register them with the window's renderer.
+    pending_register: Option<PendingRegister>,
     visible: bool,
     generation: u64,
     error: Option<String>,
@@ -544,17 +549,21 @@ struct SlotImport {
     height: u32,
 }
 
+/// Textures allocated on the render thread and imported into OpenGL, waiting for the UI
+/// thread to register them with the window's renderer.
+struct PendingRegister {
+    textures: [UnregisteredGpuTexture; 2],
+    width: u32,
+    height: u32,
+}
+
 enum Msg {
     Start(Vec<(String, String)>, String),
     Stop,
     Command(Vec<String>),
     Update,
     Retry,
-    Slots {
-        generation: u64,
-        slots: Vec<SlotImport>,
-        reply: Sender<Result<(), String>>,
-    },
+    Factory(GpuTextureFactory),
     Quit,
 }
 
@@ -699,6 +708,9 @@ fn try_render(
             || state.error.is_some()
             || state.wanted != Some((width, height))
             || state.generation != slots_generation
+            || state.pending_register.is_some()
+            || state.slot_size != Some((width, height))
+            || state.slots.iter().any(Option::is_none)
         {
             return None;
         }
@@ -757,6 +769,131 @@ fn try_render(
     let _ = wake.try_send(());
 }
 
+/// Allocate the two GPU textures on the render thread, import them into OpenGL and hand the
+/// renderer handles to the UI thread for registration.
+#[allow(clippy::too_many_arguments)]
+fn create_slots(
+    gl: &Gl,
+    factory: &GpuTextureFactory,
+    slots: &mut [Option<GlSlot>; 2],
+    slots_size: &mut Option<(u32, u32)>,
+    slots_generation: &mut u64,
+    shared: &Arc<Mutex<SharedState>>,
+    wake: &async_channel::Sender<()>,
+    width: u32,
+    height: u32,
+) {
+    let first = match factory.create_texture(width, height) {
+        Ok(t) => t,
+        Err(e) => {
+            shared.lock().unwrap().error = Some(format!("create GPU texture: {e}"));
+            let _ = wake.try_send(());
+            return;
+        }
+    };
+    let second = match factory.create_texture(width, height) {
+        Ok(t) => t,
+        Err(e) => {
+            factory.destroy_texture(first.texture);
+            shared.lock().unwrap().error = Some(format!("create GPU texture: {e}"));
+            let _ = wake.try_send(());
+            return;
+        }
+    };
+    destroy_gl_slots(gl, slots);
+    let imports = [
+        SlotImport {
+            fd: first.fd,
+            ready_fd: first.ready_fd,
+            done_fd: first.done_fd,
+            len: first.len,
+            width,
+            height,
+        },
+        SlotImport {
+            fd: second.fd,
+            ready_fd: second.ready_fd,
+            done_fd: second.done_fd,
+            len: second.len,
+            width,
+            height,
+        },
+    ];
+    let textures = [first.texture, second.texture];
+    let mut imported: [Option<GlSlot>; 2] = [None, None];
+    let mut failure = None;
+    for (i, import) in imports.into_iter().enumerate() {
+        match import_slot(gl, import) {
+            Ok(slot) => imported[i] = Some(slot),
+            Err(e) => {
+                failure = Some(e);
+                break;
+            }
+        }
+    }
+    if let Some(e) = failure {
+        destroy_gl_slots(gl, &mut imported);
+        for texture in textures {
+            factory.destroy_texture(texture);
+        }
+        *slots_size = None;
+        shared.lock().unwrap().error = Some(format!("import GPU texture: {e}"));
+        let _ = wake.try_send(());
+        return;
+    }
+    *slots = imported;
+    *slots_size = Some((width, height));
+    let mut state = shared.lock().unwrap();
+    state.generation = state.generation.wrapping_add(1);
+    *slots_generation = state.generation;
+    state.ready = None;
+    state.current = None;
+    state.pending_register = Some(PendingRegister {
+        textures,
+        width,
+        height,
+    });
+    drop(state);
+    let _ = wake.try_send(());
+}
+
+/// Create the slot textures once the renderer's factory is available and the wanted size
+/// differs from the imported slots.
+#[allow(clippy::too_many_arguments)]
+fn maybe_create_slots(
+    gl: &Gl,
+    factory: &Option<GpuTextureFactory>,
+    slots: &mut [Option<GlSlot>; 2],
+    slots_size: &mut Option<(u32, u32)>,
+    slots_generation: &mut u64,
+    shared: &Arc<Mutex<SharedState>>,
+    wake: &async_channel::Sender<()>,
+) {
+    let Some(factory) = factory else { return };
+    let wanted = {
+        let state = shared.lock().unwrap();
+        if state.error.is_some() || state.pending_register.is_some() {
+            return;
+        }
+        state.wanted
+    };
+    let Some((width, height)) = wanted else { return };
+    if *slots_size == Some((width, height)) {
+        return;
+    }
+    create_slots(
+        gl,
+        factory,
+        slots,
+        slots_size,
+        slots_generation,
+        shared,
+        wake,
+        width,
+        height,
+    );
+}
+
 fn run_render_loop(
     egl: Egl,
     tx: Sender<Msg>,
@@ -773,6 +910,7 @@ fn run_render_loop(
     let mut slots_size: Option<(u32, u32)> = None;
     let mut slots_generation = 0u64;
     let mut pending = false;
+    let mut factory: Option<GpuTextureFactory> = None;
 
     while let Ok(msg) = rx.recv() {
         match msg {
@@ -832,6 +970,15 @@ fn run_render_loop(
                         }
                     }
                 }
+                maybe_create_slots(
+                    gl,
+                    &factory,
+                    &mut slots,
+                    &mut slots_size,
+                    &mut slots_generation,
+                    &shared,
+                    &wake,
+                );
                 try_render(
                     gl,
                     &lib,
@@ -845,6 +992,15 @@ fn run_render_loop(
                 );
             }
             Msg::Retry => {
+                maybe_create_slots(
+                    gl,
+                    &factory,
+                    &mut slots,
+                    &mut slots_size,
+                    &mut slots_generation,
+                    &shared,
+                    &wake,
+                );
                 try_render(
                     gl,
                     &lib,
@@ -857,34 +1013,17 @@ fn run_render_loop(
                     &wake,
                 );
             }
-            Msg::Slots {
-                generation,
-                slots: imports,
-                reply,
-            } => {
-                destroy_gl_slots(gl, &mut slots);
-                let mut result = Ok(());
-                for (i, import) in imports.into_iter().enumerate().take(2) {
-                    let size = (import.width, import.height);
-                    match import_slot(gl, import) {
-                        Ok(slot) => {
-                            slots[i] = Some(slot);
-                            slots_size = Some(size);
-                        }
-                        Err(e) => {
-                            result = Err(e);
-                            break;
-                        }
-                    }
-                }
-                if result.is_err() {
-                    destroy_gl_slots(gl, &mut slots);
-                    slots_size = None;
-                }
-                slots_generation = generation;
-                pending = true;
-                let _ = reply.send(result);
-                let _ = wake.try_send(());
+            Msg::Factory(f) => {
+                factory = Some(f);
+                maybe_create_slots(
+                    gl,
+                    &factory,
+                    &mut slots,
+                    &mut slots_size,
+                    &mut slots_generation,
+                    &shared,
+                    &wake,
+                );
                 try_render(
                     gl,
                     &lib,
@@ -903,6 +1042,12 @@ fn run_render_loop(
         stop_playing(lib.as_ref(), p);
     }
     destroy_gl_slots(gl, &mut slots);
+    let unregistered = shared.lock().unwrap().pending_register.take();
+    if let (Some(pending), Some(factory)) = (unregistered, &factory) {
+        for texture in pending.textures {
+            factory.destroy_texture(texture);
+        }
+    }
     shared.lock().unwrap().quit = true;
 }
 
@@ -918,33 +1063,33 @@ fn register(thread: Arc<JoinHandle<()>>, shared: Arc<Mutex<SharedState>>, tx: Se
 /// Join every live render thread. Called when the window's renderer is destroyed, so no thread
 /// can touch the Vulkan device or exported descriptors after that.
 pub fn join_live() {
+    let mut live = LIVE.lock().unwrap();
+    if live.is_empty() {
+        return;
+    }
+    // The window's teardown runs before `GpuVideo::drop`, so nothing else sends Quit: send it
+    // here, or the threads would never exit.
+    for (_, _, tx) in live.iter() {
+        let _ = tx.send(Msg::Quit);
+    }
+    // Wait a bounded time: a thread stuck in a driver call must not hang window teardown.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
-        let ready = {
-            let mut live = LIVE.lock().unwrap();
-            if live.is_empty() {
-                return;
-            }
-            // The window's teardown runs before `GpuVideo::drop`, so nothing else sends Quit:
-            // send it here, or the threads would never exit and this would spin forever.
-            for (_, _, tx) in live.iter() {
-                let _ = tx.send(Msg::Quit);
-            }
-            if live
-                .iter()
-                .all(|(_, shared, _)| shared.lock().unwrap().quit)
-            {
-                live.drain(..)
-                    .map(|(thread, _, _)| thread)
-                    .collect::<Vec<_>>()
-            } else {
-                std::thread::yield_now();
-                continue;
-            }
-        };
-        for thread in ready {
+        let done = live
+            .iter()
+            .all(|(thread, shared, _)| thread.is_finished() || shared.lock().unwrap().quit);
+        if done || std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    for (thread, shared, _) in live.drain(..) {
+        if thread.is_finished() || shared.lock().unwrap().quit {
             // Join only when this is the last reference; the `quit` flag already proves the
             // render loop finished, so skipping the join when another ref lives is safe.
             let _ = Arc::try_unwrap(thread).map(|handle| handle.join());
+        } else {
+            eprintln!("gputube: GPU video render thread did not stop within 2s; detaching");
         }
     }
 }
@@ -985,17 +1130,8 @@ pub struct GpuVideo {
     thread: Option<Arc<std::thread::JoinHandle<()>>>,
     rect: (i32, i32, u32, u32),
     scale: f32,
-    pending: Option<PendingSlots>,
+    factory_sent: bool,
     frame_seq: u32,
-}
-
-struct PendingSlots {
-    old_ids: Vec<GpuTextureId>,
-    new_ids: [GpuTextureId; 2],
-    width: u32,
-    height: u32,
-    generation: u64,
-    reply: Receiver<Result<(), String>>,
 }
 
 impl GpuVideo {
@@ -1043,7 +1179,7 @@ impl GpuVideo {
             thread: Some(thread),
             rect: (0, 0, 16, 9),
             scale: 1.,
-            pending: None,
+            factory_sent: false,
             frame_seq: 0,
         })
     }
@@ -1104,147 +1240,76 @@ impl GpuVideo {
     }
 
     fn poll_pending(&mut self, window: &mut Window) {
-        let result = match self.pending.as_ref() {
-            None => return,
-            Some(pending) => match pending.reply.try_recv() {
-                Ok(result) => result,
-                Err(std::sync::mpsc::TryRecvError::Empty) => return,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    Err("the video thread stopped while importing shared textures".into())
-                }
-            },
+        let Some(pending) = self.shared.lock().unwrap().pending_register.take() else {
+            return;
         };
-        let pending = self.pending.take().unwrap();
-        for id in pending.old_ids {
+        let old_ids: Vec<GpuTextureId> = {
+            let state = self.shared.lock().unwrap();
+            state
+                .slots
+                .iter()
+                .filter_map(|s| s.as_ref().map(|m| m.id))
+                .collect()
+        };
+        for id in old_ids {
             window.destroy_gpu_texture(id);
         }
-        match result {
-            Ok(()) => {
-                let mut state = self.shared.lock().unwrap();
-                state.slots = [
-                    Some(SlotMeta {
-                        id: pending.new_ids[0],
-                        width: pending.width,
-                        height: pending.height,
-                    }),
-                    Some(SlotMeta {
-                        id: pending.new_ids[1],
-                        width: pending.width,
-                        height: pending.height,
-                    }),
-                ];
-                state.slot_size = Some((pending.width, pending.height));
-                state.current = None;
-                if state.generation != pending.generation {
+        let [first, second] = pending.textures;
+        match (
+            window.register_gpu_texture(first),
+            window.register_gpu_texture(second),
+        ) {
+            (Some(id0), Some(id1)) => {
+                {
+                    let mut state = self.shared.lock().unwrap();
+                    state.slots = [
+                        Some(SlotMeta {
+                            id: id0,
+                            width: pending.width,
+                            height: pending.height,
+                        }),
+                        Some(SlotMeta {
+                            id: id1,
+                            width: pending.width,
+                            height: pending.height,
+                        }),
+                    ];
+                    state.slot_size = Some((pending.width, pending.height));
+                    state.current = None;
                     state.ready = None;
                 }
+                // The previous frame's GPU work finished before this paint, so the old textures
+                // can be freed now instead of piling up across resolution changes.
+                window.drain_gpu_texture_destroys();
+                let _ = self.tx.send(Msg::Retry);
             }
-            Err(error) => {
-                window.destroy_gpu_texture(pending.new_ids[0]);
-                window.destroy_gpu_texture(pending.new_ids[1]);
-                let mut state = self.shared.lock().unwrap();
-                state.slots = [None, None];
-                state.slot_size = None;
-                state.current = None;
-                state.ready = None;
-                state.error = Some(error);
+            _ => {
+                self.shared.lock().unwrap().error =
+                    Some("GPU textures are not supported by this window".into());
             }
         }
     }
 
     fn ensure_textures(&mut self, window: &mut Window) {
         self.poll_pending(window);
-        // The render thread has exited (or never started): its imported descriptors are gone,
-        // so pending texture destroys can be finalized instead of leaking until window teardown.
-        if self.thread.is_none() {
-            window.drain_gpu_texture_destroys();
-        }
-        if self.pending.is_some() {
+        if self.factory_sent {
             return;
         }
-        let (wanted, old_ids) = {
-            let state = self.shared.lock().unwrap();
-            if state.error.is_some() {
-                return;
-            }
-            let Some(wanted) = state.wanted else { return };
-            let installed =
-                state.slot_size == Some(wanted) && state.slots.iter().all(Option::is_some);
-            if installed {
-                return;
-            }
-            let old_ids = state
-                .slots
-                .iter()
-                .filter_map(|s| s.as_ref().map(|m| m.id))
-                .collect::<Vec<_>>();
-            (wanted, old_ids)
-        };
-        let (width, height) = wanted;
-        let first = match window.create_gpu_texture(width, height) {
-            Ok(t) => t,
-            Err(e) => {
-                self.shared.lock().unwrap().error = Some(format!("create GPU texture: {e}"));
-                return;
-            }
-        };
-        let second = match window.create_gpu_texture(width, height) {
-            Ok(t) => t,
-            Err(e) => {
-                window.destroy_gpu_texture(first.id);
-                self.shared.lock().unwrap().error = Some(format!("create GPU texture: {e}"));
-                return;
-            }
-        };
-        let (first_id, second_id) = (first.id, second.id);
-        let generation = {
-            let mut state = self.shared.lock().unwrap();
-            state.generation = state.generation.wrapping_add(1);
-            state.ready = None;
-            state.generation
-        };
-        let imports = vec![
-            SlotImport {
-                fd: first.fd,
-                ready_fd: first.ready_fd,
-                done_fd: first.done_fd,
-                len: first.len,
-                width,
-                height,
-            },
-            SlotImport {
-                fd: second.fd,
-                ready_fd: second.ready_fd,
-                done_fd: second.done_fd,
-                len: second.len,
-                width,
-                height,
-            },
-        ];
-        let (reply, answer) = channel();
-        if self
-            .tx
-            .send(Msg::Slots {
-                generation,
-                slots: imports,
-                reply,
-            })
-            .is_err()
-        {
-            window.destroy_gpu_texture(first_id);
-            window.destroy_gpu_texture(second_id);
-            self.shared.lock().unwrap().error =
-                Some("the video thread stopped while importing shared textures".into());
+        if self.shared.lock().unwrap().error.is_some() {
             return;
         }
-        self.pending = Some(PendingSlots {
-            old_ids,
-            new_ids: [first_id, second_id],
-            width,
-            height,
-            generation,
-            reply: answer,
-        });
+        // The renderer's GPU context allocates the textures on the render thread, so the UI
+        // thread never waits on the driver.
+        match window.gpu_texture_factory() {
+            Some(factory) => {
+                self.factory_sent = true;
+                let _ = self.tx.send(Msg::Factory(factory));
+            }
+            None => {
+                self.shared.lock().unwrap().error =
+                    Some("GPU textures are not supported by this window".into());
+            }
+        }
     }
 
     pub fn paint(&mut self, window: &mut Window, bounds: Bounds<Pixels>) {
@@ -1323,10 +1388,8 @@ impl GpuVideo {
             state.current = None;
             state.ready = None;
         }
-        if let Some(pending) = self.pending.take() {
-            ids.extend(pending.old_ids);
-            ids.extend(pending.new_ids);
-        }
+        // A pending registration was never registered: the render thread destroys those
+        // textures when it exits.
         ids.sort_by_key(|id| id.0);
         ids.dedup_by_key(|id| id.0);
         GpuShutdown {

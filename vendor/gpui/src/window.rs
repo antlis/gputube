@@ -3136,6 +3136,23 @@ impl Window {
         self.platform_window.create_gpu_texture(width, height)
     }
 
+    /// A handle to this window renderer's GPU context, usable from any thread to allocate
+    /// external textures off the UI thread.
+    #[cfg(target_os = "linux")]
+    pub fn gpu_texture_factory(&self) -> Option<crate::GpuTextureFactory> {
+        self.platform_window.gpu_texture_factory()
+    }
+
+    /// Register an external texture created with a [`crate::GpuTextureFactory`] and return its
+    /// paintable id.
+    #[cfg(target_os = "linux")]
+    pub fn register_gpu_texture(
+        &mut self,
+        texture: crate::UnregisteredGpuTexture,
+    ) -> Option<GpuTextureId> {
+        self.platform_window.register_gpu_texture(texture)
+    }
+
     /// Destroy a texture previously created with [`Window::create_gpu_texture`].
     #[cfg(target_os = "linux")]
     pub fn destroy_gpu_texture(&mut self, id: GpuTextureId) {

@@ -721,6 +721,9 @@ pub(crate) struct X11Window(pub X11WindowStatePtr);
 
 impl Drop for X11Window {
     fn drop(&mut self) {
+        // Flush pending GPU work so the external "done" semaphores the video threads wait on
+        // are signaled before we wait for them to stop.
+        self.0.state.borrow_mut().renderer.wait_for_gpu();
         // Join any GPU video render threads first: they hold exported descriptors and the
         // render context, and must not outlive the renderer's Vulkan device.
         gputube_gpu_video_join();
@@ -1671,6 +1674,14 @@ impl PlatformWindow for X11Window {
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {
         self.0.state.borrow().renderer.gpu_specs().into()
+    }
+
+    fn gpu_texture_factory(&self) -> Option<crate::GpuTextureFactory> {
+        Some(self.0.state.borrow().renderer.gpu_texture_factory())
+    }
+
+    fn register_gpu_texture(&mut self, texture: crate::UnregisteredGpuTexture) -> Option<crate::GpuTextureId> {
+        Some(self.0.state.borrow_mut().renderer.register_gpu_texture(texture))
     }
 
     fn create_gpu_texture(
