@@ -3160,6 +3160,43 @@ impl Window {
         self.platform_window.destroy_gpu_texture(id);
     }
 
+    /// Reuse a clean scene for a new frame of its sole video surface. The two
+    /// textures must have identical geometry. A layout or UI change, a clipped
+    /// surface or a pending presentation must go through the normal paint path.
+    #[cfg(target_os = "linux")]
+    pub fn replace_gpu_texture_frame(
+        &mut self,
+        current: GpuTextureId,
+        next: GpuTextureId,
+        sequence: u32,
+    ) -> bool {
+        use crate::scene::{PaintOperation, Primitive};
+
+        if self.invalidator.is_dirty() || self.needs_present.get() || !self.invalidator.not_drawing() {
+            return false;
+        }
+        let scene = &mut self.rendered_frame.scene;
+        let [quad] = scene.gpu_texture_sprites.as_mut_slice() else {
+            return false;
+        };
+        if quad.texture_id != current.0 {
+            return false;
+        }
+        // Keep cached element replay consistent with the sorted batch.
+        let Some(recorded) = scene.paint_operations.iter_mut().find_map(|op| match op {
+            PaintOperation::Primitive(Primitive::GpuTexture(q)) if q.texture_id == current.0 => Some(q),
+            _ => None,
+        }) else {
+            return false;
+        };
+        for q in [quad, recorded] {
+            q.texture_id = next.0;
+            q.pad_b = sequence;
+        }
+        self.needs_present.set(true);
+        true
+    }
+
     /// Paint an external GPU texture, scaled to fit `bounds` while preserving its aspect ratio.
     ///
     /// `frame_seq` is non-zero when this paint carries a newly produced frame; repeated

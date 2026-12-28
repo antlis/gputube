@@ -98,7 +98,8 @@ def make_clip(root):
         "-f", "lavfi", "-i", "sine=frequency=440:duration=30",
         "-filter_complex",
         "[0:v][1:v]hstack=inputs=2[top];[2:v][3:v]hstack=inputs=2[bot];"
-        "[top][bot]vstack=inputs=2,drawbox=x='mod(t*100,300)':y=110:w=20:h=20:color=white:t=fill[v]",
+        "[top][bot]vstack=inputs=2,drawbox=x='mod(t*100,300)':y=110:w=20:h=20:color=white:t=fill,"
+        "drawbox=x=60:y=40:w=40:h=40:color=white:t=fill:enable='between(t,20,24)'[v]",
         "-map", "[v]", "-map", "4:a", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "30",
         "-preset", "veryfast", "-c:a", "aac", "-shortest", "-movflags", "+faststart", str(clip),
     ], check=True)
@@ -254,6 +255,29 @@ def verify_test_pattern(path):
     return boxes
 
 
+def verify_paused_seek(env, shot_env, out_dir, label, target):
+    """The mpv time can change before GPUI gets a new texture. Inspect the pixels too."""
+    cli(env, "seek", str(target))
+    wait(lambda: abs(position_seconds(status(env)["position"]) - target) < 1.0, timeout=3)
+    # A white patch in the red quadrant exists only from 20 to 24 seconds.
+    # Allow for delayed presentation after the new position reaches IPC.
+    deadline = time.monotonic() + 3
+    while True:
+        path = shot(shot_env, out_dir, label)
+        boxes = verify_test_pattern(path)
+        left, top, right, bottom = boxes["red"]
+        x, y = (left + right) // 2, (top + bottom) // 2
+        rgb = sp.check_output([
+            "ffmpeg", "-v", "error", "-i", str(path), "-vf", f"crop=2:2:{x}:{y}",
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+        ])[:3]
+        white = 20 <= target <= 24
+        if len(rgb) == 3 and rgb[0] > 200 and (min(rgb) > 200 if white else max(rgb[1:]) < 50):
+            return
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"{label} stale picture at {target}s: {rgb}")
+
+
 def verify_video_visible_behind_overlay(path, video_boxes):
     left = min(min(video_boxes[c][0], video_boxes[c][2]) for c in ("red", "blue"))
     right = max(max(video_boxes[c][0], video_boxes[c][2]) for c in ("green", "yellow"))
@@ -344,9 +368,8 @@ def run_x11(rt, display, shot_env, icd, root, clip, out_dir):
         paused_at = position_seconds(status(env)["position"])
         time.sleep(0.5)
         assert abs(position_seconds(status(env)["position"]) - paused_at) < 0.1
-        cli(env, "seek", "10")
-        wait(lambda: abs(position_seconds(status(env)["position"]) - 10) < 1.0, timeout=3)
-        verify_test_pattern(shot(shot_env, out_dir, "x11-seek-10"))
+        verify_paused_seek(env, shot_env, out_dir, "x11-seek-22", 22)
+        verify_paused_seek(env, shot_env, out_dir, "x11-seek-10", 10)
         cli(env, "play")
         wait(lambda: status(env).get("state") == "playing", timeout=3)
         wait(lambda: position_seconds(status(env)["position"]) > 10, timeout=3)
@@ -420,9 +443,8 @@ def run_wayland(rt, shot_env, icd, root, clip, out_dir):
         verify_test_pattern(shot(shot_env, out_dir, "wayland-playing"))
         cli(env, "pause")
         wait(lambda: status(env).get("state") == "paused", timeout=3)
-        cli(env, "seek", "8")
-        wait(lambda: abs(position_seconds(status(env)["position"]) - 8) < 1.0, timeout=3)
-        verify_test_pattern(shot(shot_env, out_dir, "wayland-seek-8"))
+        verify_paused_seek(env, shot_env, out_dir, "wayland-seek-22", 22)
+        verify_paused_seek(env, shot_env, out_dir, "wayland-seek-8", 8)
         fields = status(env)
         assert fields["video backend"].startswith("gpu-texture"), fields
         if "panicked" in log.read_text().lower():

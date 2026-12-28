@@ -16,7 +16,7 @@ shape hole in the video window. This experiment samples video textures inside GP
    (`Rgba8Unorm`) Vulkan images through the window's GPUI/Blade renderer. Each allocation is
    dedicated to its image and exported as an opaque file descriptor (`VK_KHR_external_memory_fd`)
    with its size and offset. Their sizes are the
-   decoded video's physical dimensions (`dwidth`/`dheight`, queried from libmpv), not the pane
+   decoded video's physical dimensions (`dwidth`/`dheight`, observed through libmpv events), not the pane
    size.
 2. **Producer context.** A `gpu-video` thread owns a surfaceless EGL desktop OpenGL context
    (`EGL_EXT_platform_device`, GL 4.5 core, with a 3.3 fallback), on the EGL device whose
@@ -24,7 +24,10 @@ shape hole in the video window. This experiment samples video textures inside GP
    rejecting the GPU path when no EGL device matches. It imports both Vulkan
    allocations with `GL_EXT_memory_object_fd`, attaches each to a texture (`GL_RGBA8`) and
    framebuffer, and creates libmpv's OpenGL render context (`vo=libmpv`).
-3. **Frames.** mpv's render update callback wakes the render thread; it renders into a free
+3. **Frames.** The client and render callbacks share a coalesced wakeup. The GL thread
+   drains client events without waiting, observes dimensions and gamma, and submits commands
+   asynchronously. Synchronous mpv queries can stall a seek while mpv itself waits for a
+   render. A paused frame stays pending until its metadata arrives. The thread renders into a free
    framebuffer with `MPV_RENDER_PARAM_OPENGL_FBO` and `MPV_RENDER_PARAM_FLIP_Y=0` (the shared
    Vulkan texture is sampled directly with normal UVs, so this flip gives an upright image),
    signals the slot's Vulkan exportable `ready` semaphore (`glSignalSemaphoreEXT`) and calls
@@ -35,7 +38,10 @@ shape hole in the video window. This experiment samples video textures inside GP
    interruptible.
 4. **Consumption.** `GpuVideo::paint` (called from the player's canvas paint) adopts the ready
    slot as `current` and calls `Window::paint_gpu_texture`, which fits the frame into the pane
-   and paints a black backdrop behind it. GPUI inserts a `GpuTextureQuad` primitive; Blade
+   and paints a black backdrop behind it. For subsequent frames with unchanged geometry,
+   a clean window can replace the existing texture ID and frame sequence in both the scene
+   and its replay record. This requests another presentation without rebuilding the app view.
+   Registration, resizing and UI changes still take the full paint path. GPUI inserts a `GpuTextureQuad` primitive; Blade
    samples it with a dedicated shader pipeline and content mask. Slots are never sampled and
    written at once: the producer only picks a slot that is neither `current` nor `ready`, and the
    UI clears `ready` when it adopts the frame. Each adopted frame carries a monotonic frame
@@ -75,7 +81,7 @@ shape hole in the video window. This experiment samples video textures inside GP
 - `vendor/gpui/src/platform/linux/{x11,wayland}/window.rs`: platform texture creation.
 - `src/platform/gpu_video.rs`: EGL/GL interop, render loop, two-slot state machine and
   `GpuVideo`.
-- `src/platform/libmpv.rs`: integer property query and FBO render target.
+- `src/platform/libmpv.rs`: nonblocking property events, async commands and FBO render target.
 - `src/platform/embed.rs`, `src/platform/mod.rs`: `VideoHost` trait and `Embed::Gpu` variant.
 - `src/app/mod.rs`, `playback.rs`, `view/mod.rs`, `menus.rs`, `commands.rs`: opt-in, wake
   channel, scene painting, overlay visibility, pointer mapping, fallback and `gputube status`.

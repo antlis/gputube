@@ -6,7 +6,7 @@
 //! UI thread through a small state machine. The native X11/Wayland windows remain the fallback.
 
 use crate::platform::VideoHost;
-use crate::platform::libmpv::{GL_RGBA8, LibMpv, RENDER_UPDATE_FRAME};
+use crate::platform::libmpv::{GL_RGBA8, LibMpv, RENDER_UPDATE_FRAME, VideoParams};
 use gpui::{
     Bounds, GpuTextureFactory, GpuTextureFree, GpuTextureId, Pixels, UnregisteredGpuTexture,
     Window, fill,
@@ -499,6 +499,7 @@ fn retire_slots(
         state.current = None;
         state.slot_size = None;
         state.wanted = None;
+        state.awaiting_gamma = None;
         state.pending_register.take()
     };
     if let (Some(pending), Some(factory)) = (pending, factory) {
@@ -539,6 +540,8 @@ struct SharedState {
     renderer: Option<String>,
     /// Physical video dimensions requested by mpv's render thread.
     wanted: Option<(u32, u32)>,
+    /// Only armed for a pending picture with dimensions but no transfer function.
+    awaiting_gamma: Option<std::time::Instant>,
     /// GPUI textures currently installed for the render thread.
     slots: [Option<SlotMeta>; 2],
     slot_size: Option<(u32, u32)>,
@@ -589,23 +592,25 @@ enum Msg {
 struct Playing {
     handle: *mut c_void,
     render: *mut c_void,
-    _wake: Box<Sender<Msg>>,
+    params: VideoParams,
+    wake: Box<UpdateWake>,
+}
+
+struct UpdateWake {
+    tx: Sender<Msg>,
+    queued: AtomicBool,
 }
 
 unsafe extern "C" fn on_update(ctx: *mut c_void) {
-    // SAFETY: `ctx` is the boxed `Sender<Msg>` owned by `Playing`, alive until render_free.
-    let tx = unsafe { &*(ctx as *const Sender<Msg>) };
-    let _ = tx.send(Msg::Update);
+    // SAFETY: both callbacks share a stable box through mpv_terminate_destroy.
+    let wake = unsafe { &*ctx.cast::<UpdateWake>() };
+    if !wake.queued.swap(true, Ordering::AcqRel) {
+        let _ = wake.tx.send(Msg::Update);
+    }
 }
 
 const MAX_GPU_VIDEO_DIMENSION: i64 = 8192;
 const MAX_GPU_VIDEO_PIXELS: i64 = 8192 * 4320;
-
-fn frame_dimensions(lib: &LibMpv, handle: *mut c_void) -> Option<(i64, i64)> {
-    let width = lib.get_int(handle, "dwidth")?;
-    let height = lib.get_int(handle, "dheight")?;
-    (width > 0 && height > 0).then_some((width, height))
-}
 
 fn validate_dimensions(width: i64, height: i64) -> Result<(u32, u32), String> {
     if width <= 0 || height <= 0 {
@@ -674,7 +679,10 @@ fn start_playing(
         l.terminate_destroy(handle);
         return Err(e);
     }
-    let wake = Box::new(tx);
+    let wake = Box::new(UpdateWake {
+        tx,
+        queued: AtomicBool::new(false),
+    });
     let render = match l.render_context(
         handle,
         get_proc_address,
@@ -687,12 +695,12 @@ fn start_playing(
             return Err(e);
         }
     };
-    l.render_set_update_callback(
-        render,
-        on_update,
-        &*wake as *const Sender<Msg> as *mut c_void,
-    );
-    if let Err(e) = l.command(handle, &["loadfile", url]) {
+    let data = (&*wake as *const UpdateWake).cast_mut().cast();
+    l.render_set_update_callback(render, on_update, data);
+    if let Err(e) = l
+        .watch_video(handle, on_update, data)
+        .and_then(|_| l.command_async(handle, &["loadfile", url]))
+    {
         l.render_free(render);
         l.terminate_destroy(handle);
         return Err(e);
@@ -700,13 +708,27 @@ fn start_playing(
     Ok(Playing {
         handle,
         render,
-        _wake: wake,
+        params: VideoParams::default(),
+        wake,
     })
 }
 
 fn hdr_fallback_error(gamma: &str) -> Option<String> {
     matches!(gamma, "pq" | "hlg")
         .then(|| format!("HDR video (gamma {gamma}) uses native playback"))
+}
+
+fn video_dimensions(params: &VideoParams) -> Result<Option<(u32, u32)>, String> {
+    let Some(gamma) = params.gamma.as_deref() else {
+        return Ok(None);
+    };
+    if let Some(error) = hdr_fallback_error(gamma) {
+        return Err(error);
+    }
+    match (params.width, params.height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => validate_dimensions(w, h).map(Some),
+        _ => Ok(None),
+    }
 }
 
 fn try_render(
@@ -727,14 +749,6 @@ fn try_render(
     let Some(playing) = playing.as_mut() else {
         return;
     };
-    if let Some(gamma) = lib.get_string(playing.handle, "video-params/gamma")
-        && let Some(error) = hdr_fallback_error(&gamma)
-    {
-        shared.lock().unwrap().error = Some(error);
-        let _ = wake.try_send(());
-        *pending = false;
-        return;
-    }
     let Some((width, height)) = slots_size else {
         return;
     };
@@ -999,107 +1013,84 @@ fn run_render_loop(
             Msg::Command(args) => {
                 if let (Some(p), Some(l)) = (&playing, &lib) {
                     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-                    let _ = l.command(p.handle, &refs);
+                    let _ = l.command_async(p.handle, &refs);
                 }
+                continue;
             }
             Msg::Update => {
-                if let (Some(p), Some(l)) = (&playing, &lib) {
-                    if l.render_update(p.render) & RENDER_UPDATE_FRAME != 0 {
-                        if let Some((width, height)) = frame_dimensions(l, p.handle) {
-                            match validate_dimensions(width, height) {
-                                Ok(dims) => {
-                                    let changed = {
-                                        let mut state = shared.lock().unwrap();
-                                        if state.wanted != Some(dims) {
-                                            state.wanted = Some(dims);
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    };
-                                    if changed {
-                                        let _ = wake.try_send(());
-                                    }
-                                    pending = true;
-                                }
-                                Err(error) => {
-                                    let mut state = shared.lock().unwrap();
-                                    if state.error.is_none() {
-                                        state.error = Some(error);
-                                        let _ = wake.try_send(());
-                                    }
-                                }
-                            }
-                        }
-                    }
+                let (Some(p), Some(l)) = (&mut playing, &lib) else {
+                    continue;
+                };
+                // Clear before draining so a callback racing the drain queues another turn.
+                p.wake.queued.store(false, Ordering::Release);
+                pending |= l.render_update(p.render) & RENDER_UPDATE_FRAME != 0;
+                if let Err(error) = l.drain_video_events(p.handle, &mut p.params) {
+                    shared.lock().unwrap().error = Some(error);
+                    let _ = wake.try_send(());
+                    continue;
                 }
-                maybe_create_slots(
-                    gl,
-                    &factory,
-                    &mut slots,
-                    &mut slots_size,
-                    &mut slots_generation,
-                    &shared,
-                    &wake,
-                );
-                try_render(
-                    gl,
-                    &lib,
-                    &mut playing,
-                    &mut slots,
-                    slots_size,
-                    &shared,
-                    &mut pending,
-                    slots_generation,
-                    &wake,
-                );
             }
-            Msg::Retry => {
-                maybe_create_slots(
-                    gl,
-                    &factory,
-                    &mut slots,
-                    &mut slots_size,
-                    &mut slots_generation,
-                    &shared,
-                    &wake,
-                );
-                try_render(
-                    gl,
-                    &lib,
-                    &mut playing,
-                    &mut slots,
-                    slots_size,
-                    &shared,
-                    &mut pending,
-                    slots_generation,
-                    &wake,
-                );
+            Msg::Retry if !pending => continue,
+            Msg::Retry => {}
+            Msg::Factory(f) => factory = Some(f),
+        }
+
+        let Some(p) = playing.as_ref() else { continue };
+        // A paused first frame can arrive before metadata or the texture factory.
+        // Keep it pending until all three are available, even without another frame.
+        let dims = match video_dimensions(&p.params) {
+            Ok(Some(dims)) => dims,
+            Ok(None) => {
+                let mut state = shared.lock().unwrap();
+                if pending
+                    && p.params.width.is_some_and(|w| w > 0)
+                    && p.params.height.is_some_and(|h| h > 0)
+                {
+                    state
+                        .awaiting_gamma
+                        .get_or_insert_with(std::time::Instant::now);
+                } else {
+                    state.awaiting_gamma = None;
+                }
+                continue;
             }
-            Msg::Factory(f) => {
-                factory = Some(f);
-                maybe_create_slots(
-                    gl,
-                    &factory,
-                    &mut slots,
-                    &mut slots_size,
-                    &mut slots_generation,
-                    &shared,
-                    &wake,
-                );
-                try_render(
-                    gl,
-                    &lib,
-                    &mut playing,
-                    &mut slots,
-                    slots_size,
-                    &shared,
-                    &mut pending,
-                    slots_generation,
-                    &wake,
-                );
+            Err(error) => {
+                let mut state = shared.lock().unwrap();
+                if state.error.is_none() {
+                    state.error = Some(error);
+                    let _ = wake.try_send(());
+                }
+                continue;
+            }
+        };
+        {
+            let mut state = shared.lock().unwrap();
+            state.awaiting_gamma = None;
+            if state.wanted != Some(dims) {
+                state.wanted = Some(dims);
+                let _ = wake.try_send(());
             }
         }
+        maybe_create_slots(
+            gl,
+            &factory,
+            &mut slots,
+            &mut slots_size,
+            &mut slots_generation,
+            &shared,
+            &wake,
+        );
+        try_render(
+            gl,
+            &lib,
+            &mut playing,
+            &mut slots,
+            slots_size,
+            &shared,
+            &mut pending,
+            slots_generation,
+            &wake,
+        );
     }
     if let Some(p) = playing.take() {
         stop_playing(lib.as_ref(), p);
@@ -1343,7 +1334,17 @@ impl GpuVideo {
     }
 
     pub fn error(&self) -> Option<String> {
-        self.shared.lock().unwrap().error.clone()
+        // The existing player tick checks this even when a paused clip sends no
+        // more frames. Never leave it black forever or assume an unknown source is SDR.
+        let mut state = self.shared.lock().unwrap();
+        if state.error.is_none()
+            && state
+                .awaiting_gamma
+                .is_some_and(|since| since.elapsed() >= std::time::Duration::from_secs(1))
+        {
+            state.error = Some("video gamma unavailable; using native playback".into());
+        }
+        state.error.clone()
     }
 
     fn destroy_unregistered(&self, window: &Window, texture: UnregisteredGpuTexture) {
@@ -1437,6 +1438,32 @@ impl GpuVideo {
         }
     }
 
+    /// Only advance ownership if the window actually accepts the replacement.
+    /// The normal paint path handles initial registration and all geometry changes.
+    pub fn replace_frame(&mut self, window: &mut Window) -> bool {
+        let mut state = self.shared.lock().unwrap();
+        if !state.visible || state.stop || state.error.is_some() || state.pending_register.is_some()
+        {
+            return false;
+        }
+        let (Some(current), Some(ready)) = (state.current, state.ready) else {
+            return false;
+        };
+        let (Some(old), Some(new)) = (&state.slots[current], &state.slots[ready]) else {
+            return false;
+        };
+        let seq = self.frame_seq.wrapping_add(1).max(1);
+        if current == ready || !window.replace_gpu_texture_frame(old.id, new.id, seq) {
+            return false;
+        }
+        self.frame_seq = seq;
+        state.current = Some(ready);
+        state.ready = None;
+        drop(state);
+        let _ = self.tx.send(Msg::Retry);
+        true
+    }
+
     pub fn paint(&mut self, window: &mut Window, bounds: Bounds<Pixels>) {
         if self.thread.is_none() {
             return;
@@ -1474,18 +1501,14 @@ impl GpuVideo {
             });
             (frame, changed)
         };
-        let frame_seq = if adopted {
-            self.frame_seq = self.frame_seq.wrapping_add(1);
-            if self.frame_seq == 0 {
-                self.frame_seq = 1;
-            }
-            self.frame_seq
-        } else {
-            0
-        };
+        if adopted {
+            self.frame_seq = self.frame_seq.wrapping_add(1).max(1);
+        }
         window.paint_quad(fill(bounds, gpui::black()));
         if let Some((id, size)) = frame {
-            window.paint_gpu_texture(bounds, id, size, frame_seq);
+            // A UI change may redraw between replace_frame and presentation.
+            // Keep the sequence until Blade has consumed its semaphore.
+            window.paint_gpu_texture(bounds, id, size, self.frame_seq);
             if adopted {
                 let _ = self.tx.send(Msg::Retry);
             }
@@ -1656,6 +1679,7 @@ mod tests {
             ready: Some(1),
             slot_size: Some((320, 240)),
             wanted: Some((320, 240)),
+            awaiting_gamma: Some(std::time::Instant::now()),
             ..Default::default()
         }));
         let lib: Option<LibMpv> = None;
@@ -1681,6 +1705,7 @@ mod tests {
             assert_eq!(state.current, None);
             assert_eq!(state.slot_size, None);
             assert_eq!(state.wanted, None);
+            assert_eq!(state.awaiting_gamma, None);
         }
         // The old Ready slot was stranded; the retired pair must not be reused.
         assert!(!old_ready.take_if_free());
@@ -1694,6 +1719,42 @@ mod tests {
         assert!(fresh[slot].take_if_free());
         fresh[slot].set_ready();
         assert!(fresh[1 - slot].take_if_free());
+    }
+
+    #[test]
+    fn video_metadata_waits_for_format_and_rechecks_same_size_hdr() {
+        let mut params = VideoParams {
+            width: Some(1920),
+            height: Some(1080),
+            gamma: None,
+        };
+        assert_eq!(video_dimensions(&params), Ok(None));
+        params.gamma = Some("bt.1886".into());
+        assert_eq!(video_dimensions(&params), Ok(Some((1920, 1080))));
+        params.height = None;
+        assert_eq!(video_dimensions(&params), Ok(None));
+        params.height = Some(1080);
+        params.gamma = Some("pq".into());
+        assert!(video_dimensions(&params).is_err());
+    }
+
+    #[test]
+    fn burst_of_updates_queues_one_wake_and_rearms_after_drain() {
+        let (tx, rx) = channel();
+        let wake = UpdateWake {
+            tx,
+            queued: AtomicBool::new(false),
+        };
+        let data = (&wake as *const UpdateWake).cast_mut().cast();
+        for _ in 0..100 {
+            // SAFETY: the UpdateWake lives for the entire test.
+            unsafe { on_update(data) };
+        }
+        assert!(matches!(rx.try_recv(), Ok(Msg::Update)));
+        assert!(rx.try_recv().is_err());
+        wake.queued.store(false, Ordering::Release);
+        unsafe { on_update(data) };
+        assert!(matches!(rx.try_recv(), Ok(Msg::Update)));
     }
 
     #[test]

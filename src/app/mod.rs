@@ -1093,9 +1093,19 @@ impl GpuTube {
             gpu_wake,
             gpu_cleanups: Vec::new(),
         };
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             while gpu_wake_rx.recv().await.is_ok() {
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                let updated = this.update_in(cx, |this, window, cx| {
+                    #[cfg(target_os = "linux")]
+                    if let Some(embed) = &this.embed
+                        && let Embed::Gpu(video) = &mut *embed.borrow_mut()
+                        && video.replace_frame(window)
+                    {
+                        return;
+                    }
+                    cx.notify();
+                });
+                if updated.is_err() {
                     break;
                 }
             }

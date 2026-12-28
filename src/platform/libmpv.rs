@@ -13,6 +13,7 @@ pub const RENDER_PARAM_FLIP_Y: c_int = 4;
 pub const RENDER_PARAM_WL_DISPLAY: c_int = 9;
 /// `mpv_render_context_update` says a new frame is due.
 pub const RENDER_UPDATE_FRAME: u64 = 1;
+const MPV_FORMAT_STRING: c_int = 1;
 const MPV_FORMAT_INT64: c_int = 4;
 /// GL internal format of the RGBA8 shared video textures (`GL_RGBA8`).
 pub const GL_RGBA8: c_int = 0x8058;
@@ -37,6 +38,39 @@ pub struct OpenglFbo {
     pub internal_format: c_int,
 }
 
+// Layouts and event IDs from mpv/client.h. Event data is borrowed only until
+// the next mpv_wait_event, so copy the fields before advancing the queue.
+#[repr(C)]
+struct Event {
+    id: c_int,
+    error: c_int,
+    userdata: u64,
+    data: *const c_void,
+}
+
+#[repr(C)]
+struct Property {
+    name: *const c_char,
+    format: c_int,
+    data: *const c_void,
+}
+
+#[derive(Default)]
+pub(super) struct VideoParams {
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub gamma: Option<String>,
+}
+
+const WIDTH: u64 = 1;
+const HEIGHT: u64 = 2;
+const GAMMA: u64 = 3;
+const LOAD_FILE: u64 = 4;
+const EVENT_NONE: c_int = 0;
+const EVENT_COMMAND_REPLY: c_int = 5;
+const EVENT_PROPERTY_CHANGE: c_int = 22;
+const EVENT_QUEUE_OVERFLOW: c_int = 24;
+
 pub struct LibMpv {
     _lib: Library,
     create: unsafe extern "C" fn() -> *mut c_void,
@@ -44,9 +78,10 @@ pub struct LibMpv {
     initialize: unsafe extern "C" fn(*mut c_void) -> c_int,
     terminate_destroy: unsafe extern "C" fn(*mut c_void),
     command: unsafe extern "C" fn(*mut c_void, *mut *const c_char) -> c_int,
-    get_property: unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut c_void) -> c_int,
-    get_property_string: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char,
-    free: unsafe extern "C" fn(*mut c_void),
+    command_async: unsafe extern "C" fn(*mut c_void, u64, *mut *const c_char) -> c_int,
+    observe: unsafe extern "C" fn(*mut c_void, u64, *const c_char, c_int) -> c_int,
+    wait_event: unsafe extern "C" fn(*mut c_void, f64) -> *const Event,
+    set_wakeup: unsafe extern "C" fn(*mut c_void, unsafe extern "C" fn(*mut c_void), *mut c_void),
     error_string: unsafe extern "C" fn(c_int) -> *const c_char,
     render_create: unsafe extern "C" fn(*mut *mut c_void, *mut c_void, *mut RenderParam) -> c_int,
     render_free: unsafe extern "C" fn(*mut c_void),
@@ -87,9 +122,10 @@ impl LibMpv {
                 initialize: sym!("mpv_initialize"),
                 terminate_destroy: sym!("mpv_terminate_destroy"),
                 command: sym!("mpv_command"),
-                get_property: sym!("mpv_get_property"),
-                get_property_string: sym!("mpv_get_property_string"),
-                free: sym!("mpv_free"),
+                command_async: sym!("mpv_command_async"),
+                observe: sym!("mpv_observe_property"),
+                wait_event: sym!("mpv_wait_event"),
+                set_wakeup: sym!("mpv_set_wakeup_callback"),
                 error_string: sym!("mpv_error_string"),
                 render_create: sym!("mpv_render_context_create"),
                 render_free: sym!("mpv_render_context_free"),
@@ -132,35 +168,119 @@ impl LibMpv {
 
     /// Run a command ("loadfile", url, ...).
     pub fn command(&self, handle: *mut c_void, args: &[&str]) -> Result<(), String> {
-        let owned: Vec<CString> = args.iter().map(|a| CString::new(*a).unwrap_or_default()).collect();
+        self.send_command(handle, args, false)
+    }
+
+    pub(super) fn command_async(&self, handle: *mut c_void, args: &[&str]) -> Result<(), String> {
+        self.send_command(handle, args, true)
+    }
+
+    fn send_command(
+        &self,
+        handle: *mut c_void,
+        args: &[&str],
+        asynchronous: bool,
+    ) -> Result<(), String> {
+        let owned: Vec<CString> = args
+            .iter()
+            .map(|a| CString::new(*a).unwrap_or_default())
+            .collect();
         let mut ptrs: Vec<*const c_char> = owned.iter().map(|c| c.as_ptr()).collect();
         ptrs.push(std::ptr::null());
         // SAFETY: a NULL-terminated array of NUL-terminated strings, alive for the call.
-        let code = unsafe { (self.command)(handle, ptrs.as_mut_ptr()) };
-        if code < 0 { Err(format!("{}: {}", args.first().unwrap_or(&""), self.error(code))) } else { Ok(()) }
-    }
-
-    /// Read an integer option or runtime property (`dwidth`, `dheight`, ...).
-    pub fn get_int(&self, handle: *mut c_void, name: &str) -> Option<i64> {
-        let cname = CString::new(name).ok()?;
-        let mut value: i64 = 0;
-        // SAFETY: `handle` is live; `cname` is NUL-terminated and `value` is a live int64.
-        let code = unsafe { (self.get_property)(handle, cname.as_ptr(), MPV_FORMAT_INT64, (&mut value as *mut i64).cast()) };
-        (code >= 0).then_some(value)
-    }
-
-    /// Read a runtime string property (`video-params/gamma`, ...).
-    pub fn get_string(&self, handle: *mut c_void, name: &str) -> Option<String> {
-        let cname = CString::new(name).ok()?;
-        // SAFETY: `handle` is live; the returned string is owned until `mpv_free`.
-        let ptr = unsafe { (self.get_property_string)(handle, cname.as_ptr()) };
-        if ptr.is_null() {
-            return None;
+        let code = unsafe {
+            if asynchronous {
+                let tag = if args.first() == Some(&"loadfile") {
+                    LOAD_FILE
+                } else {
+                    0
+                };
+                (self.command_async)(handle, tag, ptrs.as_mut_ptr())
+            } else {
+                (self.command)(handle, ptrs.as_mut_ptr())
+            }
+        };
+        if code < 0 {
+            Err(format!(
+                "{}: {}",
+                args.first().unwrap_or(&""),
+                self.error(code)
+            ))
+        } else {
+            Ok(())
         }
-        // SAFETY: `ptr` is a live NUL-terminated string owned by mpv.
-        let value = unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
-        unsafe { (self.free)(ptr.cast()) };
-        Some(value)
+    }
+
+    /// Avoid synchronous property queries on the GL thread. The mpv core can
+    /// itself be waiting for this thread to render a frame during a seek.
+    pub(super) fn watch_video(
+        &self,
+        handle: *mut c_void,
+        callback: unsafe extern "C" fn(*mut c_void),
+        data: *mut c_void,
+    ) -> Result<(), String> {
+        for (id, name, format) in [
+            (WIDTH, c"dwidth", MPV_FORMAT_INT64),
+            (HEIGHT, c"dheight", MPV_FORMAT_INT64),
+            (GAMMA, c"video-params/gamma", MPV_FORMAT_STRING),
+        ] {
+            // SAFETY: the initialized handle and static property name are valid.
+            let code = unsafe { (self.observe)(handle, id, name.as_ptr(), format) };
+            if code < 0 {
+                return Err(format!("observe {name:?}: {}", self.error(code)));
+            }
+        }
+        // SAFETY: Playing owns the callback data through terminate_destroy.
+        unsafe { (self.set_wakeup)(handle, callback, data) };
+        Ok(())
+    }
+
+    pub(super) fn drain_video_events(
+        &self,
+        handle: *mut c_void,
+        params: &mut VideoParams,
+    ) -> Result<(), String> {
+        loop {
+            // SAFETY: this is the handle's only reader. Zero timeout is required
+            // on a render thread. No borrowed data escapes the current iteration.
+            let event = unsafe { &*(self.wait_event)(handle, 0.0) };
+            match event.id {
+                EVENT_NONE => return Ok(()),
+                EVENT_QUEUE_OVERFLOW => return Err("mpv event queue overflow".into()),
+                EVENT_COMMAND_REPLY if event.userdata == LOAD_FILE && event.error < 0 => {
+                    return Err(format!("loadfile: {}", self.error(event.error)));
+                }
+                EVENT_PROPERTY_CHANGE => {
+                    // SAFETY: mpv_event_property::data has the requested type or
+                    // format NONE with a null pointer if the property disappeared.
+                    let prop = unsafe { &*event.data.cast::<Property>() };
+                    let number = || {
+                        (prop.format == MPV_FORMAT_INT64 && !prop.data.is_null())
+                            .then(|| unsafe { *prop.data.cast::<i64>() })
+                    };
+                    match event.userdata {
+                        WIDTH => params.width = number(),
+                        HEIGHT => params.height = number(),
+                        GAMMA => {
+                            params.gamma =
+                                if prop.format == MPV_FORMAT_STRING && !prop.data.is_null() {
+                                    // MPV_FORMAT_STRING returns a pointer to a char pointer.
+                                    let ptr = unsafe { *prop.data.cast::<*const c_char>() };
+                                    (!ptr.is_null()).then(|| {
+                                        unsafe { CStr::from_ptr(ptr) }
+                                            .to_string_lossy()
+                                            .into_owned()
+                                    })
+                                } else {
+                                    None
+                                };
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Stop the player and free it; waits for it to finish. The render context must be gone.
