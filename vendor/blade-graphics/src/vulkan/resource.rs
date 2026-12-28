@@ -38,7 +38,7 @@ impl super::Context {
                 gpu_alloc::UsageFlags::HOST_ACCESS | gpu_alloc::UsageFlags::UPLOAD
             }
         };
-        let memory_types = requirements.memory_type_bits & manager.valid_ash_memory_types;
+        let mut memory_types = requirements.memory_type_bits & manager.valid_ash_memory_types;
         let mut block = match memory {
             crate::Memory::External(e) => {
                 let memory_properties = unsafe {
@@ -46,11 +46,36 @@ impl super::Context {
                         .core
                         .get_physical_device_memory_properties(self.physical_device)
                 };
-                let memory_type_index = memory_types.ilog2();
+                let handle_type = external_source_handle_type(e);
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let import_fd = match e {
+                        crate::ExternalMemorySource::Fd(Some(fd)) => Some(fd),
+                        #[cfg(target_os = "linux")]
+                        crate::ExternalMemorySource::Dma(Some(fd)) => Some(fd),
+                        _ => None,
+                    };
+                    if let (Some(fd), Some(external)) = (import_fd, self.device.external_memory.as_ref()) {
+                        let mut fd_properties = vk::MemoryFdPropertiesKHR::default();
+                        match unsafe {
+                            external.get_memory_fd_properties(handle_type, fd, &mut fd_properties)
+                        } {
+                            Ok(()) => {
+                                let compatible = memory_types & fd_properties.memory_type_bits;
+                                if compatible != 0 {
+                                    memory_types = compatible;
+                                }
+                            }
+                            Err(err) => {
+                                log::warn!("vkGetMemoryFdPropertiesKHR failed: {err:?}");
+                            }
+                        }
+                    }
+                }
+                let memory_type_index =
+                    select_external_memory_type(memory_types, &memory_properties, e);
                 let memory_type: vk::MemoryType =
                     memory_properties.memory_types[memory_type_index as usize];
-
-                let handle_type = external_source_handle_type(e);
                 let external_info: &mut dyn vk::ExtendsMemoryAllocateInfo = match e {
                     #[cfg(target_os = "windows")]
                     crate::ExternalMemorySource::Win32(Some(handle))
@@ -683,6 +708,45 @@ fn map_border_color(border_color: crate::TextureColor) -> vk::BorderColor {
         crate::TextureColor::OpaqueBlack => vk::BorderColor::FLOAT_OPAQUE_BLACK,
         crate::TextureColor::White => vk::BorderColor::FLOAT_OPAQUE_WHITE,
     }
+}
+
+/// Pick a memory type from the image/buffer requirements and external handle constraints.
+/// External memory must not be lazily allocated; host imports need host-visible coherent memory,
+/// while device imports/exports prefer device-local memory for performance.
+fn select_external_memory_type(
+    memory_types: u32,
+    memory_properties: &vk::PhysicalDeviceMemoryProperties,
+    source: crate::ExternalMemorySource,
+) -> u32 {
+    let host_visible = matches!(source, crate::ExternalMemorySource::HostAllocation(_));
+    let mut best: Option<(u8, u32)> = None;
+    for index in 0..memory_properties.memory_type_count {
+        if memory_types & (1u32 << index) == 0 {
+            continue;
+        }
+        let flags = memory_properties.memory_types[index as usize].property_flags;
+        if flags.contains(vk::MemoryPropertyFlags::LAZILY_ALLOCATED) {
+            continue;
+        }
+        let score = if host_visible {
+            u8::from(flags.contains(
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            )) * 2
+        } else if flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL) {
+            if flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE) {
+                1
+            } else {
+                2
+            }
+        } else {
+            0
+        };
+        if score > 0 && best.is_none_or(|(best_score, _)| score > best_score) {
+            best = Some((score, index));
+        }
+    }
+    best.map(|(_, index)| index)
+        .unwrap_or_else(|| if memory_types == 0 { 0 } else { memory_types.trailing_zeros() })
 }
 
 fn external_source_handle_type(

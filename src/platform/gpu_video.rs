@@ -555,10 +555,28 @@ unsafe extern "C" fn on_update(ctx: *mut c_void) {
     let _ = tx.send(Msg::Update);
 }
 
-fn frame_dimensions(lib: &LibMpv, handle: *mut c_void) -> Option<(u32, u32)> {
+const MAX_GPU_VIDEO_DIMENSION: i64 = 8192;
+const MAX_GPU_VIDEO_PIXELS: i64 = 8192 * 4320;
+
+fn frame_dimensions(lib: &LibMpv, handle: *mut c_void) -> Option<(i64, i64)> {
     let width = lib.get_int(handle, "dwidth")?;
     let height = lib.get_int(handle, "dheight")?;
-    (width > 0 && height > 0).then_some((width as u32, height as u32))
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+fn validate_dimensions(width: i64, height: i64) -> Result<(u32, u32), String> {
+    if width <= 0 || height <= 0 {
+        return Err(format!("invalid video dimensions {width}x{height}"));
+    }
+    if width > MAX_GPU_VIDEO_DIMENSION
+        || height > MAX_GPU_VIDEO_DIMENSION
+        || width * height > MAX_GPU_VIDEO_PIXELS
+    {
+        return Err(format!(
+            "video dimensions {width}x{height} exceed the GPU texture limit"
+        ));
+    }
+    Ok((width as u32, height as u32))
 }
 
 fn free_slot(current: Option<usize>, ready: Option<usize>) -> Option<usize> {
@@ -930,20 +948,31 @@ fn run_render_loop(
             Msg::Update => {
                 if let (Some(p), Some(l)) = (&playing, &lib) {
                     if l.render_update(p.render) & RENDER_UPDATE_FRAME != 0 {
-                        if let Some(dims) = frame_dimensions(l, p.handle) {
-                            let changed = {
-                                let mut state = shared.lock().unwrap();
-                                if state.wanted != Some(dims) {
-                                    state.wanted = Some(dims);
-                                    true
-                                } else {
-                                    false
+                        if let Some((width, height)) = frame_dimensions(l, p.handle) {
+                            match validate_dimensions(width, height) {
+                                Ok(dims) => {
+                                    let changed = {
+                                        let mut state = shared.lock().unwrap();
+                                        if state.wanted != Some(dims) {
+                                            state.wanted = Some(dims);
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    };
+                                    if changed {
+                                        let _ = wake.try_send(());
+                                    }
+                                    pending = true;
                                 }
-                            };
-                            if changed {
-                                let _ = wake.try_send(());
+                                Err(error) => {
+                                    let mut state = shared.lock().unwrap();
+                                    if state.error.is_none() {
+                                        state.error = Some(error);
+                                        let _ = wake.try_send(());
+                                    }
+                                }
                             }
-                            pending = true;
                         }
                     }
                 }
@@ -1487,6 +1516,18 @@ mod tests {
         assert_eq!((x, y, w, h), (10.0, 195.0, 800.0, 450.0));
         let (x, y, w, h) = fit_rect((0, 0, 400, 800), (16, 9));
         assert_eq!((x, y, w, h), (0.0, 287.5, 400.0, 225.0));
+    }
+
+    #[test]
+    fn frame_dimensions_are_bounded() {
+        assert_eq!(validate_dimensions(1920, 1080), Ok((1920, 1080)));
+        assert_eq!(validate_dimensions(7680, 4320), Ok((7680, 4320)));
+        assert_eq!(validate_dimensions(8192, 4320), Ok((8192, 4320)));
+        assert!(validate_dimensions(0, 1080).is_err());
+        assert!(validate_dimensions(-1, 1080).is_err());
+        assert!(validate_dimensions(8193, 1080).is_err());
+        assert!(validate_dimensions(8192, 8192).is_err());
+        assert!(validate_dimensions(1 << 40, 1).is_err());
     }
 
     #[test]

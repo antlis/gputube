@@ -18,4 +18,5 @@ Patched from crates.io blade-graphics 0.7.1 for the opt-in GPU video textures (`
 - `src/vulkan/resource.rs`: external allocations are declared dedicated
   (`VkMemoryDedicatedAllocateInfo`) to the image or buffer they back, and
   `texture_allocation_offset` reports the texture's offset within its allocation so importers
-  do not assume it starts at zero.
+  do not assume it starts at zero. External allocations query imported FD memory-type bits and
+  select a compatible device-local (or host-visible for host imports) non-lazy memory type.
