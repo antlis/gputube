@@ -553,7 +553,7 @@ impl GpuTube {
                 self.gpu_cleanups.push(cleanup);
             }
         }
-        let (embed, reason) = Embed::new(false, self.gpu_wake.clone());
+        let (embed, reason) = Embed::new(false, self.gpu_wake.clone(), None);
         if let Some(reason) = reason {
             self.gpu_fallback = Some(reason);
         }
@@ -572,7 +572,8 @@ impl GpuTube {
 
     fn init_embed(&mut self) {
         if self.embed.is_none() {
-            let (embed, fallback) = Embed::new(self.gpu_opt_in, self.gpu_wake.clone());
+            let (embed, fallback) =
+                Embed::new(self.gpu_opt_in, self.gpu_wake.clone(), self.gpu_uuid);
             if let Some(reason) = fallback {
                 self.gpu_fallback = Some(reason);
             }

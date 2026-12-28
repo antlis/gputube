@@ -51,6 +51,7 @@ struct AdapterCapabilities {
     api_version: u32,
     properties: vk::PhysicalDeviceProperties,
     device_information: crate::DeviceInformation,
+    device_uuid: [u8; 16],
     queue_family_index: u32,
     layered: bool,
     ray_tracing: Option<RayTracingCapabilities>,
@@ -89,13 +90,15 @@ unsafe fn inspect_adapter(
         vk::PhysicalDevicePortabilitySubsetPropertiesKHR::default();
 
     let mut driver_properties = vk::PhysicalDeviceDriverPropertiesKHR::default();
+    let mut id_properties = vk::PhysicalDeviceIDProperties::default();
     let mut properties2_khr = vk::PhysicalDeviceProperties2KHR::default()
         .push_next(&mut inline_uniform_block_properties)
         .push_next(&mut timeline_semaphore_properties)
         .push_next(&mut descriptor_indexing_properties)
         .push_next(&mut acceleration_structure_properties)
         .push_next(&mut portability_subset_properties)
-        .push_next(&mut driver_properties);
+        .push_next(&mut driver_properties)
+        .push_next(&mut id_properties);
     instance
         .get_physical_device_properties2
         .get_physical_device_properties2(phd, &mut properties2_khr);
@@ -288,6 +291,7 @@ unsafe fn inspect_adapter(
         api_version,
         properties,
         device_information,
+        device_uuid: id_properties.device_uuid,
         queue_family_index,
         layered: portability_subset_properties.min_vertex_input_binding_stride_alignment != 0,
         ray_tracing,
@@ -302,6 +306,11 @@ unsafe fn inspect_adapter(
 }
 
 impl super::Context {
+    /// UUID of the physical device this context renders on.
+    pub fn physical_device_uuid(&self) -> [u8; 16] {
+        self.device_uuid
+    }
+
     pub unsafe fn init(desc: crate::ContextDesc) -> Result<Self, NotSupportedError> {
         let entry = match ash::Entry::load() {
             Ok(entry) => entry,
@@ -771,6 +780,7 @@ impl super::Context {
                 last_progress,
             }),
             physical_device,
+            device_uuid: capabilities.device_uuid,
             naga_flags,
             shader_debug_path,
             min_buffer_alignment,

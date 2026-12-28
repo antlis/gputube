@@ -562,6 +562,8 @@ pub(crate) struct GpuTube {
     /// Experimental GPU video opt-in (`GPUTUBE_GPU_VIDEO=1`) and the reason it fell back.
     pub(crate) gpu_opt_in: bool,
     pub(crate) gpu_fallback: Option<String>,
+    /// Vulkan adapter UUID, so the EGL producer picks the same GPU as the renderer.
+    pub(crate) gpu_uuid: Option<[u8; 16]>,
     pub(crate) gpu_wake: async_channel::Sender<()>,
     /// GPU videos whose render thread is stopping; their GPUI textures are destroyed once it exits.
     pub(crate) gpu_cleanups: Vec<crate::platform::GpuShutdown>,
@@ -690,6 +692,10 @@ impl GpuTube {
         crate::platform::embed::set_window(window);
         let gpu_requested = std::env::var("GPUTUBE_GPU_VIDEO")
             .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"));
+        #[cfg(target_os = "linux")]
+        let gpu_uuid = window.gpu_texture_factory().map(|f| f.device_uuid());
+        #[cfg(not(target_os = "linux"))]
+        let gpu_uuid = None;
         let (gpu_opt_in, gpu_fallback) = if gpu_requested {
             match window.gpu_specs() {
                 Some(specs) if specs.is_software_emulated => (
@@ -1080,6 +1086,7 @@ impl GpuTube {
             wake_poll,
             gpu_opt_in,
             gpu_fallback,
+            gpu_uuid,
             gpu_wake,
             gpu_cleanups: Vec::new(),
         };

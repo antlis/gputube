@@ -72,6 +72,11 @@ pub struct CreatedGpuTexture {
 
 #[cfg(target_os = "linux")]
 impl GpuTextureFactory {
+    /// UUID of the renderer's Vulkan adapter, for matching a GL device to it.
+    pub fn device_uuid(&self) -> [u8; 16] {
+        self.gpu.physical_device_uuid()
+    }
+
     /// Allocate an external RGBA texture on the renderer's device and export its memory and
     /// semaphore descriptors. Runs the driver allocation on the calling thread.
     pub fn create_texture(&self, width: u32, height: u32) -> anyhow::Result<CreatedGpuTexture> {

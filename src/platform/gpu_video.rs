@@ -30,6 +30,7 @@ const EGL_CONTEXT_MINOR_VERSION: c_int = 0x30FB;
 const EGL_CONTEXT_OPENGL_PROFILE_MASK: c_int = 0x30FD;
 const EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT: c_int = 0x0001;
 const EGL_NONE: c_int = 0x3038;
+const EGL_DEVICE_UUID_EXT: c_int = 0x335C;
 
 type Gluint = c_uint;
 type Glint = c_int;
@@ -136,7 +137,7 @@ fn gl_error_string(code: Glenum) -> String {
 }
 
 impl Egl {
-    fn load() -> Result<Self, String> {
+    fn load(expected_uuid: Option<[u8; 16]>) -> Result<Self, String> {
         unsafe {
             let lib = Library::new("libEGL.so.1").map_err(|e| format!("libEGL: {e}"))?;
             let get_proc_address: unsafe extern "C" fn(*const c_char) -> *mut c_void = *lib
@@ -180,6 +181,14 @@ impl Egl {
                 *mut c_void,
                 *const c_int,
             ) -> EglDisplay = std::mem::transmute(get_display_ptr);
+            let query_binary_ptr = get_proc_address(c"eglQueryDeviceBinaryEXT".as_ptr());
+            let query_binary: Option<
+                unsafe extern "C" fn(*mut c_void, c_int, c_int, *mut c_void, *mut c_int) -> u32,
+            > = if query_binary_ptr.is_null() {
+                None
+            } else {
+                Some(std::mem::transmute(query_binary_ptr))
+            };
 
             let mut devices = [std::ptr::null_mut(); 8];
             let mut count = 0;
@@ -191,6 +200,23 @@ impl Egl {
             count = count.min(devices.len() as c_int);
             let mut display = std::ptr::null_mut();
             for device in devices.iter().take(count as usize) {
+                if let Some(expected) = expected_uuid {
+                    let Some(query_binary) = query_binary else {
+                        return Err("EGL device UUID query is unavailable".into());
+                    };
+                    let mut uuid = [0u8; 16];
+                    let mut size = 0;
+                    let ok = query_binary(
+                        *device,
+                        EGL_DEVICE_UUID_EXT,
+                        uuid.len() as c_int,
+                        uuid.as_mut_ptr().cast(),
+                        &mut size,
+                    );
+                    if ok == 0 || size != uuid.len() as c_int || uuid != expected {
+                        continue;
+                    }
+                }
                 let candidate =
                     get_platform_display(EGL_PLATFORM_DEVICE_EXT, *device, std::ptr::null());
                 if candidate.is_null() {
@@ -203,7 +229,10 @@ impl Egl {
                 }
             }
             if display.is_null() {
-                return Err("no EGL device initialized".into());
+                return Err(match expected_uuid {
+                    Some(_) => "no EGL device matches the Vulkan adapter".into(),
+                    None => "no EGL device initialized".into(),
+                });
             }
             if bind_api(EGL_OPENGL_API) == 0 {
                 return Err("EGL desktop OpenGL API unavailable".into());
@@ -1120,7 +1149,8 @@ pub struct GpuVideo {
 }
 
 impl GpuVideo {
-    pub fn new(wake: async_channel::Sender<()>) -> Result<Self, String> {
+    pub fn new(wake: async_channel::Sender<()>, gpu_uuid: Option<[u8; 16]>) -> Result<Self, String> {
+        let expected_uuid = gpu_uuid.filter(|uuid| uuid.iter().any(|&b| b != 0));
         let shared = Arc::new(Mutex::new(SharedState::default()));
         let (tx, rx) = channel::<Msg>();
         // EGL initialization runs on the render thread and reports through `shared`; the UI
@@ -1132,7 +1162,7 @@ impl GpuVideo {
         let thread = Arc::new(
             std::thread::Builder::new()
                 .name("gpu-video".into())
-                .spawn(move || match Egl::load() {
+                .spawn(move || match Egl::load(expected_uuid) {
                 Ok(egl) => {
                     let renderer = egl.renderer.clone();
                     let mut state = thread_shared.lock().unwrap();

@@ -19,7 +19,9 @@ shape hole in the video window. This experiment samples video textures inside GP
    decoded video's physical dimensions (`dwidth`/`dheight`, queried from libmpv), not the pane
    size.
 2. **Producer context.** A `gpu-video` thread owns a surfaceless EGL desktop OpenGL context
-   (`EGL_EXT_platform_device`, GL 4.5 core, with a 3.3 fallback). It imports both Vulkan
+   (`EGL_EXT_platform_device`, GL 4.5 core, with a 3.3 fallback), on the EGL device whose
+   `EGL_DEVICE_UUID_EXT` matches the renderer's Vulkan adapter (`VkPhysicalDeviceIDProperties`),
+   rejecting the GPU path when no EGL device matches. It imports both Vulkan
    allocations with `GL_EXT_memory_object_fd`, attaches each to a texture (`GL_RGBA8`) and
    framebuffer, and creates libmpv's OpenGL render context (`vo=libmpv`).
 3. **Frames.** mpv's render update callback wakes the render thread; it renders into a free
@@ -118,8 +120,8 @@ Not implemented or not verified (remaining #190 acceptance work):
 
 - Native X11, Wayland and Windows baselines for overlays/resize/focus/idle/battery; Windows
   D3D11 path.
-- Device matching by UUID (the first EGL device is used); Vulkan/GL external queue-family
-  ownership transitions are not explicit (validated on Mesa Intel; other drivers untested).
+- Vulkan/GL external queue-family ownership transitions are not explicit (validated on Mesa
+  Intel; other drivers untested).
 - p50/p95 first-frame and seek latency vs native; 24/30/60 fps, 1×/2×, 1080p/4K, A/V drift and
   dropped-frame measurements; 10-minute playback/paused/minimized/audio-only CPU and power runs.
 - Subtitles (including embedded/external tracks), live streams, tab restoration, hardware
