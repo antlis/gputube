@@ -99,7 +99,7 @@ pub struct WaylandWindowState {
     outputs: HashMap<ObjectId, Output>,
     display: Option<(ObjectId, Output)>,
     globals: Globals,
-    renderer: BladeRenderer,
+    renderer: std::mem::ManuallyDrop<BladeRenderer>,
     bounds: Bounds<Pixels>,
     scale: f32,
     input_handler: Option<PlatformInputHandler>,
@@ -173,7 +173,7 @@ impl WaylandWindowState {
             globals,
             outputs: HashMap::default(),
             display: None,
-            renderer,
+            renderer: std::mem::ManuallyDrop::new(renderer),
             bounds: options.bounds,
             scale: 1.0,
             input_handler: None,
@@ -241,16 +241,18 @@ impl Drop for WaylandWindow {
         let client = state.client.clone();
 
         // Stop GPU video producers and wait bounded for pending GPU work and their GL slots.
-        // If either times out, leave the renderer's resources allocated instead of blocking the
-        // UI thread or destroying Vulkan objects a producer may still be using.
+        // If either times out, leak the renderer so its Vulkan device is not destroyed while a
+        // producer may still be using it.
         gputube_gpu_video_quit();
         let gpu_idle = state.renderer.wait_for_gpu_bounded(TEARDOWN_GPU_WAIT_MS);
         let joined = gputube_gpu_video_join(TEARDOWN_JOIN_WAIT_MS);
         if gpu_idle && joined {
             state.renderer.destroy();
+            // SAFETY: the renderer is in ManuallyDrop and is dropped exactly once here.
+            unsafe { std::mem::ManuallyDrop::drop(&mut state.renderer) };
         } else {
             log::warn!(
-                "leaving GPU renderer resources allocated during teardown (idle={gpu_idle}, joined={joined})"
+                "leaking GPU renderer resources during teardown (idle={gpu_idle}, joined={joined})"
             );
         }
         if let Some(decoration) = &state.decoration {

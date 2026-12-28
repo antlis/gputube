@@ -262,7 +262,7 @@ pub struct X11WindowState {
     pub(crate) last_sync_counter: Option<sync::Int64>,
     bounds: Bounds<Pixels>,
     scale_factor: f32,
-    renderer: BladeRenderer,
+    renderer: std::mem::ManuallyDrop<BladeRenderer>,
     display: Rc<dyn PlatformDisplay>,
     input_handler: Option<PlatformInputHandler>,
     appearance: WindowAppearance,
@@ -678,7 +678,7 @@ impl X11WindowState {
                 x_root_window: visual_set.root,
                 bounds: bounds.to_pixels(scale_factor),
                 scale_factor,
-                renderer,
+                renderer: std::mem::ManuallyDrop::new(renderer),
                 atoms: *atoms,
                 input_handler: None,
                 active: false,
@@ -725,17 +725,19 @@ pub(crate) struct X11Window(pub X11WindowStatePtr);
 impl Drop for X11Window {
     fn drop(&mut self) {
         // Stop GPU video producers and wait bounded for pending GPU work and their GL slots.
-        // If either times out, leave the renderer's resources allocated instead of blocking the
-        // UI thread or destroying Vulkan objects a producer may still be using.
+        // If either times out, leak the renderer so its Vulkan device is not destroyed while a
+        // producer may still be using it.
         gputube_gpu_video_quit();
         let mut state = self.0.state.borrow_mut();
         let gpu_idle = state.renderer.wait_for_gpu_bounded(TEARDOWN_GPU_WAIT_MS);
         let joined = gputube_gpu_video_join(TEARDOWN_JOIN_WAIT_MS);
         if gpu_idle && joined {
             state.renderer.destroy();
+            // SAFETY: the renderer is in ManuallyDrop and is dropped exactly once here.
+            unsafe { std::mem::ManuallyDrop::drop(&mut state.renderer) };
         } else {
             log::warn!(
-                "leaving GPU renderer resources allocated during teardown (idle={gpu_idle}, joined={joined})"
+                "leaking GPU renderer resources during teardown (idle={gpu_idle}, joined={joined})"
             );
         }
 
