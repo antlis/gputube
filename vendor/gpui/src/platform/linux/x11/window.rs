@@ -7,7 +7,7 @@ use crate::platform::blade::{
 use crate::{
     AnyWindowHandle, Bounds, Decorations, DevicePixels, ForegroundExecutor, GpuSpecs, Modifiers,
     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
-    gputube_gpu_video_quit,
+    gputube_gpu_video_join, gputube_gpu_video_quit,
     Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, ScaledPixels, Scene, Size,
     Tiling, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
     WindowDecorations, WindowKind, WindowParams, X11ClientStatePtr, px, size,
@@ -723,12 +723,13 @@ pub(crate) struct X11Window(pub X11WindowStatePtr);
 
 impl Drop for X11Window {
     fn drop(&mut self) {
-        // Tell GPU video render threads to stop without waiting: the renderer hands its
-        // textures to their factory, which destroys them after releasing its GL slots.
+        // Stop GPU video producers, flush pending GPU work so their external semaphores are
+        // signalled, then wait for them to release their GL slots before destroying the renderer.
         gputube_gpu_video_quit();
         let mut state = self.0.state.borrow_mut();
-        // Bound the teardown wait so a busy GPU cannot freeze the UI for the full frame timeout.
-        state.renderer.destroy_bounded(TEARDOWN_GPU_WAIT_MS);
+        state.renderer.wait_for_gpu_bounded(TEARDOWN_GPU_WAIT_MS);
+        gputube_gpu_video_join();
+        state.renderer.destroy();
 
         let destroy_x_window = maybe!({
             check_reply(

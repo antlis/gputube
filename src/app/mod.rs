@@ -717,7 +717,10 @@ impl GpuTube {
         let (gpu_wake, gpu_wake_rx) = async_channel::bounded(1);
         // Window teardown asks the GPU video render threads to stop before the renderer dies.
         #[cfg(target_os = "linux")]
-        gpui::set_gpu_video_quit(crate::platform::gpu_video::quit_live);
+        {
+            gpui::set_gpu_video_quit(crate::platform::gpu_video::quit_live);
+            gpui::set_gpu_video_join(crate::platform::gpu_video::join_live);
+        }
         let root_focus = cx.focus_handle();
         window.focus(&root_focus);
         // A close from the window manager asks the same question as our close button.

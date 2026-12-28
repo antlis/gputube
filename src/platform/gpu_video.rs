@@ -1077,11 +1077,9 @@ fn run_render_loop(
             factory.destroy_texture(texture);
         }
     }
-    // Destroy any textures a torn-down renderer handed over while this thread was alive. The
-    // GL slots that imported their memory are already gone.
-    if let Some(factory) = &factory {
-        factory.destroy_deferred();
-    }
+    // Drop the factory before signalling completion so the renderer can rely on no Vulkan
+    // handles being used once `quit` is visible.
+    drop(factory);
     shared.lock().unwrap().quit = true;
 }
 
@@ -1108,9 +1106,7 @@ fn forget_live(id: u64) {
     LIVE.lock().unwrap().retain(|entry| entry.0 != id);
 }
 
-/// Ask every live render thread to stop. Called when the window's renderer is destroyed: the
-/// renderer hands its GPU textures to the thread's factory, which destroys them after the
-/// thread released its GL slots, so teardown never waits for the thread.
+/// Ask every live render thread to stop without waiting for it.
 pub fn quit_live() {
     let mut live = LIVE.lock().unwrap();
     // The window's teardown runs before `GpuVideo::drop`, so nothing else sends Quit: send it
@@ -1118,7 +1114,21 @@ pub fn quit_live() {
     for (_, _, _, tx) in live.iter() {
         let _ = tx.send(Msg::Quit);
     }
-    live.retain(|(_, thread, shared, _)| !(thread.is_finished() || shared.lock().unwrap().quit));
+    live.retain(|(_, thread, _, _)| !thread.is_finished());
+}
+
+/// Wait for the render threads signalled by `quit_live` to finish releasing their GL slots
+/// and pending textures. Call after the renderer has flushed its pending GPU work.
+pub fn join_live() {
+    let entries: Vec<_> = {
+        let mut live = LIVE.lock().unwrap();
+        std::mem::take(&mut *live)
+    };
+    for (_, thread, _, _) in entries {
+        while !thread.is_finished() {
+            std::thread::park_timeout(std::time::Duration::from_millis(1));
+        }
+    }
 }
 
 struct Host {
@@ -1480,9 +1490,8 @@ impl Drop for GpuVideo {
     fn drop(&mut self) {
         self.host.alive.store(false, Ordering::SeqCst);
         let _ = self.tx.send(Msg::Quit);
-        // The render thread stops on Quit and its GPUI textures stay alive (deferred) in the
-        // renderer; the window's teardown asks live threads to quit via `quit_live` and hands
-        // its textures to their factory, so joining here is unnecessary.
+        // The window's teardown asks live threads to quit and waits for them before destroying
+        // the renderer, so joining here is unnecessary.
         drop(self.thread.take());
     }
 }

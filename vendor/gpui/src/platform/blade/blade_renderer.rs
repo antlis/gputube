@@ -18,8 +18,6 @@ use blade_util::{BufferBelt, BufferBeltDescriptor};
 use bytemuck::{Pod, Zeroable};
 #[cfg(target_os = "macos")]
 use media::core_video::CVMetalTextureCache;
-#[cfg(target_os = "linux")]
-use std::sync::Mutex;
 use std::sync::Arc;
 
 const MAX_FRAME_TIME_MS: u32 = 10000;
@@ -388,8 +386,6 @@ pub struct BladeRenderer {
     #[cfg(target_os = "linux")]
     gpu_textures: HashMap<u32, GpuTextureEntry>,
     #[cfg(target_os = "linux")]
-    gpu_texture_graveyard: Arc<Mutex<Vec<crate::UnregisteredGpuTexture>>>,
-    #[cfg(target_os = "linux")]
     next_gpu_texture_id: u32,
     #[cfg(target_os = "linux")]
     frame_number: u64,
@@ -488,8 +484,6 @@ impl BladeRenderer {
             video_sampler,
             #[cfg(target_os = "linux")]
             gpu_textures: HashMap::new(),
-            #[cfg(target_os = "linux")]
-            gpu_texture_graveyard: Arc::new(Mutex::new(Vec::new())),
             #[cfg(target_os = "linux")]
             next_gpu_texture_id: 1,
             #[cfg(target_os = "linux")]
@@ -714,7 +708,6 @@ impl BladeRenderer {
     pub fn gpu_texture_factory(&self) -> crate::GpuTextureFactory {
         crate::GpuTextureFactory {
             gpu: self.gpu.clone(),
-            graveyard: self.gpu_texture_graveyard.clone(),
         }
     }
 
@@ -784,14 +777,6 @@ impl BladeRenderer {
         self.destroy_resources();
     }
 
-    /// Tear down after the GPU video producers were told to stop: drain pending GPU work
-    /// with a short bound instead of the full frame timeout.
-    #[cfg(target_os = "linux")]
-    pub fn destroy_bounded(&mut self, timeout_ms: u32) {
-        self.wait_for_gpu_bounded(timeout_ms);
-        self.destroy_resources();
-    }
-
     fn destroy_resources(&mut self) {
         // `destroy_surface` waits for the device to idle before destroying the swapchain, so
         // resources freed after it are no longer used by submitted work.
@@ -800,18 +785,11 @@ impl BladeRenderer {
         self.gpu.destroy_sampler(self.atlas_sampler);
         self.gpu.destroy_sampler(self.video_sampler);
         #[cfg(target_os = "linux")]
-        {
-            // Hand the textures to the producer's factory: a still-running render thread
-            // destroys them after releasing its GL slots, so teardown never waits for it.
-            let mut graveyard = self.gpu_texture_graveyard.lock().unwrap();
-            for (_, entry) in self.gpu_textures.drain() {
-                graveyard.push(crate::UnregisteredGpuTexture {
-                    texture: entry.texture,
-                    view: entry.view,
-                    ready: entry.ready,
-                    done: entry.done,
-                });
-            }
+        for (_, entry) in self.gpu_textures.drain() {
+            self.gpu.destroy_texture_view(entry.view);
+            self.gpu.destroy_texture(entry.texture);
+            self.gpu.destroy_external_semaphore(entry.ready);
+            self.gpu.destroy_external_semaphore(entry.done);
         }
         self.instance_belt.destroy(&self.gpu);
         self.gpu.destroy_command_encoder(&mut self.command_encoder);
