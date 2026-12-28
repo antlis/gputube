@@ -9,7 +9,7 @@ use crate::{
     Underline,
 };
 #[cfg(target_os = "linux")]
-use crate::ExternalGpuTexture;
+use crate::{ExternalGpuTexture, GpuTextureFree};
 #[cfg(target_os = "linux")]
 use std::collections::HashMap;
 #[cfg(target_os = "linux")]
@@ -23,6 +23,8 @@ use std::sync::Arc;
 const MAX_FRAME_TIME_MS: u32 = 10000;
 #[cfg(target_os = "linux")]
 pub(crate) const TEARDOWN_GPU_WAIT_MS: u32 = 100;
+#[cfg(target_os = "linux")]
+pub(crate) const TEARDOWN_JOIN_WAIT_MS: u32 = 250;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -363,7 +365,7 @@ struct GpuTextureEntry {
     texture: gpu::Texture,
     view: gpu::TextureView,
     ready: gpu::ExternalSemaphore,
-    done: gpu::ExternalSemaphore,
+    free: GpuTextureFree,
     /// Last producer frame sequence submitted to the GPU for this texture.
     last_seq: u32,
     /// Draw frame number that last sampled this texture.
@@ -389,6 +391,8 @@ pub struct BladeRenderer {
     next_gpu_texture_id: u32,
     #[cfg(target_os = "linux")]
     frame_number: u64,
+    #[cfg(target_os = "linux")]
+    pending_free: Vec<GpuTextureFree>,
     #[cfg(target_os = "macos")]
     core_video_texture_cache: CVMetalTextureCache,
     path_intermediate_texture: gpu::Texture,
@@ -488,6 +492,8 @@ impl BladeRenderer {
             next_gpu_texture_id: 1,
             #[cfg(target_os = "linux")]
             frame_number: 0,
+            #[cfg(target_os = "linux")]
+            pending_free: Vec::new(),
             #[cfg(target_os = "macos")]
             core_video_texture_cache,
             path_intermediate_texture,
@@ -720,7 +726,7 @@ impl BladeRenderer {
             texture: texture.texture,
             view: texture.view,
             ready: texture.ready,
-            done: texture.done,
+            free: texture.free,
             last_seq: 0,
             last_frame: 0,
             pending_destroy: false,
@@ -736,7 +742,6 @@ impl BladeRenderer {
             id,
             fd: created.fd,
             ready_fd: created.ready_fd,
-            done_fd: created.done_fd,
             len: created.len,
             offset: created.offset,
             width,
@@ -767,7 +772,6 @@ impl BladeRenderer {
                 self.gpu.destroy_texture_view(entry.view);
                 self.gpu.destroy_texture(entry.texture);
                 self.gpu.destroy_external_semaphore(entry.ready);
-                self.gpu.destroy_external_semaphore(entry.done);
             }
         }
     }
@@ -789,7 +793,6 @@ impl BladeRenderer {
             self.gpu.destroy_texture_view(entry.view);
             self.gpu.destroy_texture(entry.texture);
             self.gpu.destroy_external_semaphore(entry.ready);
-            self.gpu.destroy_external_semaphore(entry.done);
         }
         self.instance_belt.destroy(&self.gpu);
         self.gpu.destroy_command_encoder(&mut self.command_encoder);
@@ -832,8 +835,8 @@ impl BladeRenderer {
         };
 
         let mut external_waits = Vec::new();
-        let mut external_signals = Vec::new();
         let mut external_textures = Vec::new();
+        let mut sampled_free = Vec::new();
         for batch in scene.batches() {
             let PrimitiveBatch::GpuTextures { texture_id, quads } = batch else {
                 continue;
@@ -850,11 +853,12 @@ impl BladeRenderer {
                 entry.last_seq = frame_seq;
                 if !external_waits.contains(&entry.ready) {
                     external_waits.push(entry.ready);
-                    external_signals.push(entry.done);
                 }
             }
             if !external_textures.contains(&entry.texture) {
                 external_textures.push(entry.texture);
+                entry.free.mark_sampled();
+                sampled_free.push(entry.free.clone());
             }
         }
         for texture in &external_textures {
@@ -1129,9 +1133,6 @@ impl BladeRenderer {
         for semaphore in external_waits {
             self.command_encoder.wait_external_semaphore(semaphore);
         }
-        for semaphore in external_signals {
-            self.command_encoder.signal_external_semaphore(semaphore);
-        }
         self.command_encoder.present(frame);
         let sync_point = self.gpu.submit(&mut self.command_encoder);
 
@@ -1141,7 +1142,13 @@ impl BladeRenderer {
 
         self.wait_for_gpu();
         #[cfg(target_os = "linux")]
-        self.destroy_pending_gpu_textures();
+        {
+            let previous = std::mem::replace(&mut self.pending_free, sampled_free);
+            for free in previous {
+                free.release_sampled();
+            }
+            self.destroy_pending_gpu_textures();
+        }
         self.last_sync_point = Some(sync_point);
     }
 }

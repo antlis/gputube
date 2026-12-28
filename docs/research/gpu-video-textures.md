@@ -30,20 +30,22 @@ shape hole in the video window. This experiment samples video textures inside GP
    signals the slot's Vulkan exportable `ready` semaphore (`glSignalSemaphoreEXT`) and calls
    `mpv_render_context_report_swap`; an external semaphore carries the release to Vulkan (no
    per-frame `glFinish`/readback). The slot is marked ready and the UI is woken over an
-   `async_channel`. Before overwriting a used slot the GL thread waits the slot's `done`
-   semaphore (`glWaitSemaphoreEXT`), which Blade signals after sampling the slot.
+   `async_channel`. Before overwriting a used slot the GL thread waits until Blade marks the
+   slot free after finishing its previous sample; shutdown sets a stop flag so that wait is
+   interruptible.
 4. **Consumption.** `GpuVideo::paint` (called from the player's canvas paint) adopts the ready
    slot as `current` and calls `Window::paint_gpu_texture`, which fits the frame into the pane
    and paints a black backdrop behind it. GPUI inserts a `GpuTextureQuad` primitive; Blade
    samples it with a dedicated shader pipeline and content mask. Slots are never sampled and
    written at once: the producer only picks a slot that is neither `current` nor `ready`, and the
    UI clears `ready` when it adopts the frame. Each adopted frame carries a monotonic frame
-   sequence in the quad, so Blade waits the producer semaphore and signals the reuse semaphore
-   once per produced frame; GPUI's repeated presentation of the same scene (it re-presents the
-   last frame for one second after input) does not wait or signal a binary semaphore twice. Blade
-   takes exclusive ownership of the external image from `VK_QUEUE_FAMILY_EXTERNAL` before the
-   render pass and releases it back before signaling the reuse semaphore; the GL side waits and
-   signals in `GL_LAYOUT_GENERAL_EXT` so both APIs agree on the `GENERAL` layout. Slot
+   sequence in the quad, so Blade waits the producer `ready` semaphore once per produced frame;
+   GPUI's repeated presentation of the same scene (it re-presents the last frame for one second
+   after input) does not wait a binary semaphore twice. Blade takes exclusive ownership of the
+   external image from `VK_QUEUE_FAMILY_EXTERNAL` before the render pass and releases it back
+   before `wait_for_gpu`, then marks the sampled slots free once that frame completes; `paint`
+   releases a ready slot that was never sampled. The GL side signals in
+   `GL_LAYOUT_GENERAL_EXT` so both APIs agree on the `GENERAL` layout. Slot
    creation and import acknowledge back to the UI asynchronously; the UI thread only destroys
    old textures once the render thread confirms the new ones are imported, and never waits for
    the render thread.

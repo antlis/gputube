@@ -35,7 +35,10 @@ use crate::{
     Capslock,
     platform::{
         PlatformAtlas, PlatformInputHandler, PlatformWindow,
-        blade::{BladeContext, BladeRenderer, BladeSurfaceConfig, TEARDOWN_GPU_WAIT_MS},
+        blade::{
+            BladeContext, BladeRenderer, BladeSurfaceConfig, TEARDOWN_GPU_WAIT_MS,
+            TEARDOWN_JOIN_WAIT_MS,
+        },
         linux::wayland::{display::WaylandDisplay, serial::SerialKind},
     },
 };
@@ -237,12 +240,19 @@ impl Drop for WaylandWindow {
         let surface_id = state.surface.id();
         let client = state.client.clone();
 
-        // Stop GPU video producers, flush pending GPU work so their external semaphores are
-        // signalled, then wait for them to release their GL slots before destroying the renderer.
+        // Stop GPU video producers and wait bounded for pending GPU work and their GL slots.
+        // If either times out, leave the renderer's resources allocated instead of blocking the
+        // UI thread or destroying Vulkan objects a producer may still be using.
         gputube_gpu_video_quit();
-        state.renderer.wait_for_gpu_bounded(TEARDOWN_GPU_WAIT_MS);
-        gputube_gpu_video_join();
-        state.renderer.destroy();
+        let gpu_idle = state.renderer.wait_for_gpu_bounded(TEARDOWN_GPU_WAIT_MS);
+        let joined = gputube_gpu_video_join(TEARDOWN_JOIN_WAIT_MS);
+        if gpu_idle && joined {
+            state.renderer.destroy();
+        } else {
+            log::warn!(
+                "leaving GPU renderer resources allocated during teardown (idle={gpu_idle}, joined={joined})"
+            );
+        }
         if let Some(decoration) = &state.decoration {
             decoration.destroy();
         }

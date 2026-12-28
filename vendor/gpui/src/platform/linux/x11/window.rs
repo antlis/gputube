@@ -3,6 +3,7 @@ use x11rb::connection::RequestConnection;
 
 use crate::platform::blade::{
     BladeContext, BladeRenderer, BladeSurfaceConfig, TEARDOWN_GPU_WAIT_MS,
+    TEARDOWN_JOIN_WAIT_MS,
 };
 use crate::{
     AnyWindowHandle, Bounds, Decorations, DevicePixels, ForegroundExecutor, GpuSpecs, Modifiers,
@@ -723,13 +724,20 @@ pub(crate) struct X11Window(pub X11WindowStatePtr);
 
 impl Drop for X11Window {
     fn drop(&mut self) {
-        // Stop GPU video producers, flush pending GPU work so their external semaphores are
-        // signalled, then wait for them to release their GL slots before destroying the renderer.
+        // Stop GPU video producers and wait bounded for pending GPU work and their GL slots.
+        // If either times out, leave the renderer's resources allocated instead of blocking the
+        // UI thread or destroying Vulkan objects a producer may still be using.
         gputube_gpu_video_quit();
         let mut state = self.0.state.borrow_mut();
-        state.renderer.wait_for_gpu_bounded(TEARDOWN_GPU_WAIT_MS);
-        gputube_gpu_video_join();
-        state.renderer.destroy();
+        let gpu_idle = state.renderer.wait_for_gpu_bounded(TEARDOWN_GPU_WAIT_MS);
+        let joined = gputube_gpu_video_join(TEARDOWN_JOIN_WAIT_MS);
+        if gpu_idle && joined {
+            state.renderer.destroy();
+        } else {
+            log::warn!(
+                "leaving GPU renderer resources allocated during teardown (idle={gpu_idle}, joined={joined})"
+            );
+        }
 
         let destroy_x_window = maybe!({
             check_reply(

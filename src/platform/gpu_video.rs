@@ -8,7 +8,8 @@
 use crate::platform::VideoHost;
 use crate::platform::libmpv::{GL_RGBA8, LibMpv, RENDER_UPDATE_FRAME};
 use gpui::{
-    Bounds, GpuTextureFactory, GpuTextureId, Pixels, UnregisteredGpuTexture, Window, fill,
+    Bounds, GpuTextureFactory, GpuTextureFree, GpuTextureId, Pixels, UnregisteredGpuTexture,
+    Window, fill,
 };
 use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
@@ -91,7 +92,6 @@ struct Gl {
     gen_semaphores: GlGenSemaphores,
     delete_semaphores: GlDeleteSemaphores,
     import_semaphore_fd: GlImportSemaphoreFd,
-    wait_semaphore: GlSemaphoreOp,
     signal_semaphore: GlSemaphoreOp,
     flush: GlFlush,
 }
@@ -303,7 +303,6 @@ impl Egl {
                 gen_semaphores: glfn!("glGenSemaphoresEXT", GlGenSemaphores),
                 delete_semaphores: glfn!("glDeleteSemaphoresEXT", GlDeleteSemaphores),
                 import_semaphore_fd: glfn!("glImportSemaphoreFdEXT", GlImportSemaphoreFd),
-                wait_semaphore: glfn!("glWaitSemaphoreEXT", GlSemaphoreOp),
                 signal_semaphore: glfn!("glSignalSemaphoreEXT", GlSemaphoreOp),
                 flush: glfn!("glFlush", GlFlush),
             };
@@ -349,8 +348,7 @@ struct GlSlot {
     texture: Gluint,
     memory: Gluint,
     ready: Gluint,
-    done: Gluint,
-    used: bool,
+    free: GpuTextureFree,
 }
 
 fn cleanup_gl_slot(
@@ -359,7 +357,6 @@ fn cleanup_gl_slot(
     texture: &mut Gluint,
     memory: &mut Gluint,
     ready: &mut Gluint,
-    done: &mut Gluint,
 ) {
     unsafe {
         if *fbo != 0 {
@@ -378,10 +375,6 @@ fn cleanup_gl_slot(
             (gl.delete_semaphores)(1, ready);
             *ready = 0;
         }
-        if *done != 0 {
-            (gl.delete_semaphores)(1, done);
-            *done = 0;
-        }
     }
 }
 
@@ -391,7 +384,6 @@ fn import_slot(gl: &Gl, import: SlotImport) -> Result<GlSlot, String> {
     let mut texture = 0;
     let mut fbo = 0;
     let mut ready = 0;
-    let mut done = 0;
     unsafe {
         (gl.create_memory_objects)(1, &mut memory);
         // GL takes ownership of the descriptor on a successful import.
@@ -420,14 +412,7 @@ fn import_slot(gl: &Gl, import: SlotImport) -> Result<GlSlot, String> {
         );
         let err = (gl.get_error)();
         if err != 0 {
-            cleanup_gl_slot(
-                gl,
-                &mut fbo,
-                &mut texture,
-                &mut memory,
-                &mut ready,
-                &mut done,
-            );
+            cleanup_gl_slot(gl, &mut fbo, &mut texture, &mut memory, &mut ready);
             return Err(format!(
                 "glTextureStorageMem2DEXT failed: {}",
                 gl_error_string(err)
@@ -445,30 +430,15 @@ fn import_slot(gl: &Gl, import: SlotImport) -> Result<GlSlot, String> {
         let status = (gl.check_framebuffer_status)(GL_FRAMEBUFFER);
         (gl.bind_framebuffer)(GL_FRAMEBUFFER, 0);
         if status != GL_FRAMEBUFFER_COMPLETE {
-            cleanup_gl_slot(
-                gl,
-                &mut fbo,
-                &mut texture,
-                &mut memory,
-                &mut ready,
-                &mut done,
-            );
+            cleanup_gl_slot(gl, &mut fbo, &mut texture, &mut memory, &mut ready);
             return Err(format!(
                 "shared texture framebuffer incomplete: 0x{status:04x}"
             ));
         }
         (gl.gen_semaphores)(1, &mut ready);
-        (gl.gen_semaphores)(1, &mut done);
         let err = (gl.get_error)();
-        if err != 0 || ready == 0 || done == 0 {
-            cleanup_gl_slot(
-                gl,
-                &mut fbo,
-                &mut texture,
-                &mut memory,
-                &mut ready,
-                &mut done,
-            );
+        if err != 0 || ready == 0 {
+            cleanup_gl_slot(gl, &mut fbo, &mut texture, &mut memory, &mut ready);
             return Err(format!(
                 "glGenSemaphoresEXT failed: {}",
                 gl_error_string(err)
@@ -479,34 +449,9 @@ fn import_slot(gl: &Gl, import: SlotImport) -> Result<GlSlot, String> {
         let err = (gl.get_error)();
         if err != 0 {
             libc::close(raw_ready);
-            cleanup_gl_slot(
-                gl,
-                &mut fbo,
-                &mut texture,
-                &mut memory,
-                &mut ready,
-                &mut done,
-            );
+            cleanup_gl_slot(gl, &mut fbo, &mut texture, &mut memory, &mut ready);
             return Err(format!(
                 "glImportSemaphoreFdEXT (ready) failed: {}",
-                gl_error_string(err)
-            ));
-        }
-        let raw_done = import.done_fd.into_raw_fd();
-        (gl.import_semaphore_fd)(done, GL_HANDLE_TYPE_OPAQUE_FD_EXT, raw_done);
-        let err = (gl.get_error)();
-        if err != 0 {
-            libc::close(raw_done);
-            cleanup_gl_slot(
-                gl,
-                &mut fbo,
-                &mut texture,
-                &mut memory,
-                &mut ready,
-                &mut done,
-            );
-            return Err(format!(
-                "glImportSemaphoreFdEXT (done) failed: {}",
                 gl_error_string(err)
             ));
         }
@@ -516,8 +461,7 @@ fn import_slot(gl: &Gl, import: SlotImport) -> Result<GlSlot, String> {
         texture,
         memory,
         ready,
-        done,
-        used: false,
+        free: import.free,
     })
 }
 
@@ -531,7 +475,6 @@ fn destroy_gl_slots(gl: &Gl, slots: &mut [Option<GlSlot>; 2]) {
                 &mut slot.texture,
                 &mut slot.memory,
                 &mut slot.ready,
-                &mut slot.done,
             );
         }
         (gl.finish)();
@@ -543,6 +486,7 @@ struct SlotMeta {
     id: GpuTextureId,
     width: u32,
     height: u32,
+    free: GpuTextureFree,
 }
 
 #[derive(Default)]
@@ -566,12 +510,14 @@ struct SharedState {
     error: Option<String>,
     /// Set when the render thread has exited; lets the window's teardown join it.
     quit: bool,
+    /// Set during shutdown so a producer waiting for a free slot can stop.
+    stop: bool,
 }
 
 struct SlotImport {
     fd: OwnedFd,
     ready_fd: OwnedFd,
-    done_fd: OwnedFd,
+    free: GpuTextureFree,
     len: u64,
     offset: u64,
     width: u32,
@@ -750,18 +696,19 @@ fn try_render(
     let Some(gl_slot) = slots[slot].as_mut() else {
         return;
     };
-    if gl_slot.used {
-        unsafe {
-            (gl.wait_semaphore)(
-                gl_slot.done,
-                0,
-                std::ptr::null(),
-                1,
-                &gl_slot.texture,
-                &GL_LAYOUT_GENERAL_EXT,
-            );
+    let mut waited = 0;
+    while !gl_slot.free.is_free() {
+        if shared.lock().unwrap().stop {
+            return;
+        }
+        gl_slot.free.wait_free_timeout(std::time::Duration::from_millis(10));
+        waited += 1;
+        if waited % 5 == 0 {
+            // A skipped draw leaves the sampled slot held; nudge the UI to draw and release it.
+            let _ = wake.try_send(());
         }
     }
+    gl_slot.free.take();
     if let Err(e) = lib.render_to(
         playing.render,
         gl_slot.fbo as c_int,
@@ -770,6 +717,7 @@ fn try_render(
         GL_RGBA8,
         false,
     ) {
+        gl_slot.free.set_free();
         shared.lock().unwrap().error = Some(e);
         let _ = wake.try_send(());
         *pending = false;
@@ -786,8 +734,8 @@ fn try_render(
         );
         (gl.flush)();
     }
-    gl_slot.used = true;
     lib.render_report_swap(playing.render);
+    gl_slot.free.set_ready();
     {
         let mut state = shared.lock().unwrap();
         if state.generation == slots_generation {
@@ -834,7 +782,7 @@ fn create_slots(
         SlotImport {
             fd: first.fd,
             ready_fd: first.ready_fd,
-            done_fd: first.done_fd,
+            free: first.texture.free.clone(),
             len: first.len,
             offset: first.offset,
             width,
@@ -843,7 +791,7 @@ fn create_slots(
         SlotImport {
             fd: second.fd,
             ready_fd: second.ready_fd,
-            done_fd: second.done_fd,
+            free: second.texture.free.clone(),
             len: second.len,
             offset: second.offset,
             width,
@@ -1111,24 +1059,32 @@ pub fn quit_live() {
     let mut live = LIVE.lock().unwrap();
     // The window's teardown runs before `GpuVideo::drop`, so nothing else sends Quit: send it
     // here, or the threads would never exit.
-    for (_, _, _, tx) in live.iter() {
+    for (_, _, shared, tx) in live.iter() {
+        shared.lock().unwrap().stop = true;
         let _ = tx.send(Msg::Quit);
     }
     live.retain(|(_, thread, _, _)| !thread.is_finished());
 }
 
-/// Wait for the render threads signalled by `quit_live` to finish releasing their GL slots
-/// and pending textures. Call after the renderer has flushed its pending GPU work.
-pub fn join_live() {
+/// Wait up to `timeout_ms` for the render threads signalled by `quit_live` to finish releasing
+/// their GL slots and pending textures. Returns false if any is still running.
+pub fn join_live(timeout_ms: u32) -> bool {
     let entries: Vec<_> = {
         let mut live = LIVE.lock().unwrap();
         std::mem::take(&mut *live)
     };
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64);
     for (_, thread, _, _) in entries {
         while !thread.is_finished() {
+            if std::time::Instant::now() >= deadline {
+                eprintln!("gputube: GPU video render thread still running after {timeout_ms} ms");
+                return false;
+            }
             std::thread::park_timeout(std::time::Duration::from_millis(1));
         }
     }
+    true
 }
 
 struct Host {
@@ -1312,6 +1268,8 @@ impl GpuVideo {
             window.destroy_gpu_texture(id);
         }
         let [first, second] = pending.textures;
+        let free0 = first.free.clone();
+        let free1 = second.free.clone();
         let id0 = match window.register_gpu_texture(first) {
             Ok(id) => id,
             Err(texture) => {
@@ -1339,11 +1297,13 @@ impl GpuVideo {
                     id: id0,
                     width: pending.width,
                     height: pending.height,
+                    free: free0,
                 }),
                 Some(SlotMeta {
                     id: id1,
                     width: pending.width,
                     height: pending.height,
+                    free: free1,
                 }),
             ];
             state.slot_size = Some((pending.width, pending.height));
@@ -1394,6 +1354,11 @@ impl GpuVideo {
                     .is_some()
                 {
                     if state.current != Some(ready) {
+                        if let Some(old) = state.current {
+                            if let Some(slot) = state.slots.get(old).and_then(|s| s.as_ref()) {
+                                slot.free.release_if_ready();
+                            }
+                        }
                         state.current = Some(ready);
                         changed = true;
                     }
@@ -1439,6 +1404,7 @@ impl GpuVideo {
     /// Signal the render thread to stop and return the work needed after it exits.
     pub fn begin_shutdown(&mut self) -> GpuShutdown {
         self.host.alive.store(false, Ordering::SeqCst);
+        self.shared.lock().unwrap().stop = true;
         let _ = self.tx.send(Msg::Quit);
         let mut ids = Vec::new();
         {
@@ -1489,6 +1455,7 @@ impl GpuShutdown {
 impl Drop for GpuVideo {
     fn drop(&mut self) {
         self.host.alive.store(false, Ordering::SeqCst);
+        self.shared.lock().unwrap().stop = true;
         let _ = self.tx.send(Msg::Quit);
         // The window's teardown asks live threads to quit and waits for them before destroying
         // the renderer, so joining here is unnecessary.

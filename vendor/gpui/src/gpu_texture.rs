@@ -6,7 +6,7 @@ pub struct GpuTextureId(pub u32);
 /// renderer's Vulkan device dies. Registered once at startup; `None` when the embedder has no
 /// GPU video (or another platform).
 static GPU_VIDEO_QUIT: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
-static GPU_VIDEO_JOIN: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+static GPU_VIDEO_JOIN: std::sync::OnceLock<fn(u32) -> bool> = std::sync::OnceLock::new();
 
 /// Register the embedder's render-thread shutdown hook.
 pub fn set_gpu_video_quit(quit: fn()) {
@@ -14,7 +14,7 @@ pub fn set_gpu_video_quit(quit: fn()) {
 }
 
 /// Register the embedder's hook that waits for GPU video render threads to finish cleanup.
-pub fn set_gpu_video_join(join: fn()) {
+pub fn set_gpu_video_join(join: fn(u32) -> bool) {
     let _ = GPU_VIDEO_JOIN.set(join);
 }
 
@@ -25,10 +25,12 @@ pub fn gputube_gpu_video_quit() {
     }
 }
 
-/// Wait for the GPU video render threads signalled by `gputube_gpu_video_quit` to finish.
-pub fn gputube_gpu_video_join() {
-    if let Some(join) = GPU_VIDEO_JOIN.get() {
-        join();
+/// Wait up to `timeout_ms` for the GPU video render threads signalled by
+/// `gputube_gpu_video_quit` to finish. Returns false if any is still running.
+pub fn gputube_gpu_video_join(timeout_ms: u32) -> bool {
+    match GPU_VIDEO_JOIN.get() {
+        Some(join) => join(timeout_ms),
+        None => true,
     }
 }
 
@@ -49,6 +51,95 @@ pub struct GpuTextureFactory {
     pub(crate) gpu: std::sync::Arc<blade_graphics::Context>,
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GpuTextureFreeState {
+    Free,
+    Producing,
+    Ready,
+    Sampled(u32),
+}
+
+/// Shared handshake between a video producer and the renderer for reusing an external texture.
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
+pub struct GpuTextureFree {
+    inner: std::sync::Arc<(std::sync::Mutex<GpuTextureFreeState>, std::sync::Condvar)>,
+}
+
+#[cfg(target_os = "linux")]
+impl GpuTextureFree {
+    pub(crate) fn new() -> Self {
+        Self {
+            inner: std::sync::Arc::new((
+                std::sync::Mutex::new(GpuTextureFreeState::Free),
+                std::sync::Condvar::new(),
+            )),
+        }
+    }
+
+    /// Whether the producer may take the texture.
+    pub fn is_free(&self) -> bool {
+        *self.inner.0.lock().unwrap() == GpuTextureFreeState::Free
+    }
+
+    /// Mark the texture as being written by the producer.
+    pub fn take(&self) {
+        *self.inner.0.lock().unwrap() = GpuTextureFreeState::Producing;
+    }
+
+    /// Mark the texture ready for the renderer to sample.
+    pub fn set_ready(&self) {
+        *self.inner.0.lock().unwrap() = GpuTextureFreeState::Ready;
+    }
+
+    /// Release the texture unconditionally, for example after a producer error.
+    pub fn set_free(&self) {
+        *self.inner.0.lock().unwrap() = GpuTextureFreeState::Free;
+        self.inner.1.notify_all();
+    }
+
+    /// Release a ready texture the renderer never sampled.
+    pub fn release_if_ready(&self) {
+        let mut state = self.inner.0.lock().unwrap();
+        if *state == GpuTextureFreeState::Ready {
+            *state = GpuTextureFreeState::Free;
+            self.inner.1.notify_all();
+        }
+    }
+
+    /// Record that the current submitted frame samples the texture.
+    pub fn mark_sampled(&self) {
+        let mut state = self.inner.0.lock().unwrap();
+        *state = match *state {
+            GpuTextureFreeState::Sampled(frames) => GpuTextureFreeState::Sampled(frames + 1),
+            _ => GpuTextureFreeState::Sampled(1),
+        };
+    }
+
+    /// Release one submitted frame's use of the texture once the GPU finished it.
+    pub fn release_sampled(&self) {
+        let mut state = self.inner.0.lock().unwrap();
+        if let GpuTextureFreeState::Sampled(frames) = *state {
+            if frames <= 1 {
+                *state = GpuTextureFreeState::Free;
+                self.inner.1.notify_all();
+            } else {
+                *state = GpuTextureFreeState::Sampled(frames - 1);
+            }
+        }
+    }
+
+    /// Wait up to `timeout` for the producer to be allowed to take the texture.
+    pub fn wait_free_timeout(&self, timeout: std::time::Duration) {
+        let (lock, condvar) = &*self.inner;
+        let state = lock.lock().unwrap();
+        if *state != GpuTextureFreeState::Free {
+            let _ = condvar.wait_timeout(state, timeout);
+        }
+    }
+}
+
 /// Renderer-owned handles of an external texture that has not been registered with a window
 /// yet. Register it with [`Window::register_gpu_texture`] to paint it.
 #[cfg(target_os = "linux")]
@@ -56,7 +147,8 @@ pub struct UnregisteredGpuTexture {
     pub(crate) texture: blade_graphics::Texture,
     pub(crate) view: blade_graphics::TextureView,
     pub(crate) ready: blade_graphics::ExternalSemaphore,
-    pub(crate) done: blade_graphics::ExternalSemaphore,
+    /// Set by the renderer after it finishes sampling the texture.
+    pub free: GpuTextureFree,
 }
 
 /// An external RGBA texture allocated off the UI thread: its renderer handles plus the
@@ -69,8 +161,6 @@ pub struct CreatedGpuTexture {
     pub fd: std::os::fd::OwnedFd,
     /// External semaphore the producer signals after writing a new frame.
     pub ready_fd: std::os::fd::OwnedFd,
-    /// External semaphore the renderer signals after sampling a new frame.
-    pub done_fd: std::os::fd::OwnedFd,
     /// Allocation size in bytes.
     pub len: u64,
     /// Byte offset of the texture within the exported allocation.
@@ -133,20 +223,11 @@ impl GpuTextureFactory {
                 anyhow::bail!("create external semaphore: {e}");
             }
         };
-        let (done, done_fd) = match self.gpu.create_external_semaphore() {
-            Ok(pair) => pair,
-            Err(e) => {
-                self.gpu.destroy_external_semaphore(ready);
-                cleanup(self);
-                anyhow::bail!("create external semaphore: {e}");
-            }
-        };
         let gpu::ExternalMemorySource::Fd(Some(fd)) = self
             .gpu
             .get_external_texture_source(texture)
             .unwrap_or(gpu::ExternalMemorySource::Fd(None))
         else {
-            self.gpu.destroy_external_semaphore(done);
             self.gpu.destroy_external_semaphore(ready);
             cleanup(self);
             anyhow::bail!("the GPU did not export an external texture descriptor");
@@ -158,19 +239,17 @@ impl GpuTextureFactory {
         // allocation, which is dedicated to this image.
         let len = self.gpu.texture_allocation_size(texture);
         let offset = self.gpu.texture_allocation_offset(texture);
-        // SAFETY: both descriptors were exported from live Vulkan semaphores.
+        // SAFETY: the descriptor was exported from a live Vulkan semaphore.
         let ready_fd = unsafe { OwnedFd::from_raw_fd(ready_fd) };
-        let done_fd = unsafe { OwnedFd::from_raw_fd(done_fd) };
         Ok(CreatedGpuTexture {
             texture: UnregisteredGpuTexture {
                 texture,
                 view,
                 ready,
-                done,
+                free: GpuTextureFree::new(),
             },
             fd: owned,
             ready_fd,
-            done_fd,
             len,
             offset,
             width,
@@ -183,7 +262,6 @@ impl GpuTextureFactory {
         self.gpu.destroy_texture_view(texture.view);
         self.gpu.destroy_texture(texture.texture);
         self.gpu.destroy_external_semaphore(texture.ready);
-        self.gpu.destroy_external_semaphore(texture.done);
     }
 }
 
@@ -200,9 +278,6 @@ pub struct ExternalGpuTexture {
     /// External semaphore the producer signals after writing a new frame and the GPU renderer
     /// waits on before sampling that frame.
     pub ready_fd: std::os::fd::OwnedFd,
-    /// External semaphore the GPU renderer signals after sampling a new frame and the producer
-    /// waits on before overwriting the texture.
-    pub done_fd: std::os::fd::OwnedFd,
     /// Allocation size in bytes.
     pub len: u64,
     /// Byte offset of the texture within the exported allocation.
