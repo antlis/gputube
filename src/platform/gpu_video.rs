@@ -715,7 +715,7 @@ fn try_render(
         return;
     };
     let mut waited = 0;
-    while !gl_slot.free.is_free() {
+    while !gl_slot.free.take_if_free() {
         if shared.lock().unwrap().stop {
             return;
         }
@@ -726,7 +726,6 @@ fn try_render(
             let _ = wake.try_send(());
         }
     }
-    gl_slot.free.take();
     if let Err(e) = lib.render_to(
         playing.render,
         gl_slot.fbo as c_int,

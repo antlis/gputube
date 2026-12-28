@@ -78,14 +78,15 @@ impl GpuTextureFree {
         }
     }
 
-    /// Whether the producer may take the texture.
-    pub fn is_free(&self) -> bool {
-        *self.inner.0.lock().unwrap() == GpuTextureFreeState::Free
-    }
-
-    /// Mark the texture as being written by the producer.
-    pub fn take(&self) {
-        *self.inner.0.lock().unwrap() = GpuTextureFreeState::Producing;
+    /// Claim the texture for the producer if it is free.
+    pub fn take_if_free(&self) -> bool {
+        let mut state = self.inner.0.lock().unwrap();
+        if *state == GpuTextureFreeState::Free {
+            *state = GpuTextureFreeState::Producing;
+            true
+        } else {
+            false
+        }
     }
 
     /// Mark the texture ready for the renderer to sample.
