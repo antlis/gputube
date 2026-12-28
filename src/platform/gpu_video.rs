@@ -1167,35 +1167,51 @@ impl GpuVideo {
         let thread_tx = tx.clone();
         let alive = Arc::new(AtomicBool::new(false));
         let thread_alive = alive.clone();
+        let panic_alive = thread_alive.clone();
+        let thread_wake = wake.clone();
+        let panic_shared = thread_shared.clone();
         let id = NEXT_LIVE_ID.fetch_add(1, Ordering::Relaxed);
         let thread = Arc::new(
             std::thread::Builder::new()
                 .name("gpu-video".into())
                 .spawn(move || {
-                    match Egl::load(expected_uuid) {
-                        Ok(egl) => {
-                            let renderer = egl.renderer.clone();
-                            let mut state = thread_shared.lock().unwrap();
-                            state.renderer = Some(renderer);
-                            drop(state);
-                            run_render_loop(
-                                egl,
-                                thread_tx,
-                                rx,
-                                wake,
-                                thread_shared,
-                                thread_alive,
-                            );
-                        }
-                        Err(e) => {
-                            let mut state = thread_shared.lock().unwrap();
-                            if state.renderer.is_none() && state.error.is_none() {
-                                state.error = Some(e);
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        match Egl::load(expected_uuid) {
+                            Ok(egl) => {
+                                let renderer = egl.renderer.clone();
+                                let mut state = thread_shared.lock().unwrap();
+                                state.renderer = Some(renderer);
+                                drop(state);
+                                run_render_loop(
+                                    egl,
+                                    thread_tx,
+                                    rx,
+                                    wake,
+                                    thread_shared,
+                                    thread_alive,
+                                );
                             }
-                            // No render loop runs, so this is the only place `quit` is
-                            // set; `register` checks it to skip an already-exited thread.
-                            state.quit = true;
+                            Err(e) => {
+                                let mut state = thread_shared.lock().unwrap();
+                                if state.renderer.is_none() && state.error.is_none() {
+                                    state.error = Some(e);
+                                }
+                                // No render loop runs, so this is the only place `quit` is
+                                // set; `register` checks it to skip an already-exited thread.
+                                state.quit = true;
+                            }
                         }
+                    }));
+                    if result.is_err() {
+                        let mut state =
+                            panic_shared.lock().unwrap_or_else(|e| e.into_inner());
+                        if state.error.is_none() {
+                            state.error = Some("GPU video render thread panicked".into());
+                        }
+                        state.quit = true;
+                        drop(state);
+                        panic_alive.store(false, Ordering::SeqCst);
+                        let _ = thread_wake.try_send(());
                     }
                     forget_live(id);
                 })

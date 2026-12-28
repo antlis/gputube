@@ -402,6 +402,52 @@ pub struct BladeRenderer {
     rendering_parameters: RenderingParameters,
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) struct BladeRendererTeardown {
+    gpu: Arc<gpu::Context>,
+    sync_point: Option<gpu::SyncPoint>,
+}
+
+#[cfg(target_os = "linux")]
+impl BladeRenderer {
+    fn take_teardown_wait(&mut self) -> BladeRendererTeardown {
+        BladeRendererTeardown {
+            gpu: self.gpu.clone(),
+            sync_point: self.last_sync_point.take(),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl BladeRendererTeardown {
+    fn wait(self) -> bool {
+        let gpu_idle = match self.sync_point {
+            Some(sync_point) => self.gpu.wait_for(&sync_point, TEARDOWN_GPU_WAIT_MS),
+            None => true,
+        };
+        let joined = crate::gputube_gpu_video_join(TEARDOWN_JOIN_WAIT_MS);
+        gpu_idle && joined
+    }
+}
+
+/// Waits for pending GPU work and GPU video producers off the UI thread.
+#[cfg(target_os = "linux")]
+pub(crate) fn spawn_teardown_wait(
+    renderer: &mut BladeRenderer,
+) -> futures::channel::oneshot::Receiver<bool> {
+    let wait = renderer.take_teardown_wait();
+    let (tx, rx) = futures::channel::oneshot::channel();
+    let spawned = std::thread::Builder::new()
+        .name("gpu-teardown-wait".into())
+        .spawn(move || {
+            let _ = tx.send(wait.wait());
+        });
+    if let Err(err) = spawned {
+        log::error!("failed to spawn GPU teardown wait thread: {err}");
+    }
+    rx
+}
+
 impl BladeRenderer {
     pub fn new<I: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle>(
         context: &BladeContext,
@@ -524,20 +570,6 @@ impl BladeRenderer {
             );
             while !self.gpu.wait_for(&last_sp, MAX_FRAME_TIME_MS) {}
         }
-    }
-
-    /// Wait at most `timeout_ms` for the last submitted frame to finish. Used during window
-    /// teardown so a busy GPU cannot stall the UI thread for the full frame timeout.
-    #[cfg(target_os = "linux")]
-    pub fn wait_for_gpu_bounded(&mut self, timeout_ms: u32) -> bool {
-        let Some(last_sp) = self.last_sync_point.take() else {
-            return true;
-        };
-        let idle = self.gpu.wait_for(&last_sp, timeout_ms);
-        if !idle {
-            log::warn!("GPU still busy after {timeout_ms} ms during teardown");
-        }
-        idle
     }
 
     pub fn update_drawable_size(&mut self, size: Size<DevicePixels>) {
