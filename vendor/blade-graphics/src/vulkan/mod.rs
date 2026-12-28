@@ -296,6 +296,7 @@ pub struct CommandEncoder {
     pool: vk::CommandPool,
     buffers: Box<[CommandBuffer]>,
     device: Device,
+    queue_family_index: u32,
     update_data: Vec<u8>,
     present: Option<Presentation>,
     crash_handler: Option<CrashHandler>,
@@ -370,6 +371,72 @@ impl CommandEncoder {
 
     pub fn signal_external_semaphore(&mut self, semaphore: crate::ExternalSemaphore) {
         self.external_signals.push(semaphore.raw);
+    }
+
+    /// Take exclusive ownership of an external-memory image from the external API.
+    pub fn acquire_external_texture(&mut self, texture: crate::Texture) {
+        self.external_texture_barrier(
+            texture,
+            vk::QUEUE_FAMILY_EXTERNAL,
+            self.queue_family_index,
+            vk::PipelineStageFlags::ALL_COMMANDS,
+            vk::PipelineStageFlags::FRAGMENT_SHADER,
+            vk::AccessFlags::empty(),
+            vk::AccessFlags::SHADER_READ,
+        );
+    }
+
+    /// Release exclusive ownership of an external-memory image back to the external API.
+    pub fn release_external_texture(&mut self, texture: crate::Texture) {
+        self.external_texture_barrier(
+            texture,
+            self.queue_family_index,
+            vk::QUEUE_FAMILY_EXTERNAL,
+            vk::PipelineStageFlags::FRAGMENT_SHADER,
+            vk::PipelineStageFlags::ALL_COMMANDS,
+            vk::AccessFlags::SHADER_READ,
+            vk::AccessFlags::empty(),
+        );
+    }
+
+    fn external_texture_barrier(
+        &mut self,
+        texture: crate::Texture,
+        src_queue_family_index: u32,
+        dst_queue_family_index: u32,
+        src_stage_mask: vk::PipelineStageFlags,
+        dst_stage_mask: vk::PipelineStageFlags,
+        src_access_mask: vk::AccessFlags,
+        dst_access_mask: vk::AccessFlags,
+    ) {
+        let barrier = vk::ImageMemoryBarrier {
+            src_access_mask,
+            dst_access_mask,
+            old_layout: vk::ImageLayout::GENERAL,
+            new_layout: vk::ImageLayout::GENERAL,
+            src_queue_family_index,
+            dst_queue_family_index,
+            image: texture.raw,
+            subresource_range: vk::ImageSubresourceRange {
+                aspect_mask: map_aspects(texture.format.aspects()),
+                base_mip_level: 0,
+                level_count: vk::REMAINING_MIP_LEVELS,
+                base_array_layer: 0,
+                layer_count: vk::REMAINING_ARRAY_LAYERS,
+            },
+            ..Default::default()
+        };
+        unsafe {
+            self.device.core.cmd_pipeline_barrier(
+                self.buffers[0].raw,
+                src_stage_mask,
+                dst_stage_mask,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[barrier],
+            );
+        }
     }
 }
 pub struct TransferCommandEncoder<'a> {
@@ -515,6 +582,7 @@ impl crate::traits::CommandDevice for Context {
             pool,
             buffers,
             device: self.device.clone(),
+            queue_family_index: self.queue_family_index,
             update_data: Vec::new(),
             present: None,
             crash_handler,

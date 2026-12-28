@@ -825,6 +825,33 @@ impl BladeRenderer {
 
         let mut external_waits = Vec::new();
         let mut external_signals = Vec::new();
+        let mut external_textures = Vec::new();
+        for batch in scene.batches() {
+            let PrimitiveBatch::GpuTextures { texture_id, quads } = batch else {
+                continue;
+            };
+            let Some(entry) = self.gpu_textures.get_mut(&texture_id) else {
+                continue;
+            };
+            entry.last_frame = self.frame_number;
+            let frame_seq = quads
+                .iter()
+                .find_map(|quad| (quad.pad_b != 0).then_some(quad.pad_b))
+                .unwrap_or(0);
+            if frame_seq != 0 && frame_seq != entry.last_seq {
+                entry.last_seq = frame_seq;
+                if !external_waits.contains(&entry.ready) {
+                    external_waits.push(entry.ready);
+                    external_signals.push(entry.done);
+                }
+            }
+            if !external_textures.contains(&entry.texture) {
+                external_textures.push(entry.texture);
+            }
+        }
+        for texture in &external_textures {
+            self.command_encoder.acquire_external_texture(*texture);
+        }
         let mut pass = self.command_encoder.render(
             "main",
             gpu::RenderTargetSet {
@@ -977,22 +1004,10 @@ impl BladeRenderer {
                     encoder.draw(0, 4, 0, sprites.len() as u32);
                 }
                 PrimitiveBatch::GpuTextures { texture_id, quads } => {
-                    let Some(entry) = self.gpu_textures.get_mut(&texture_id) else {
+                    let Some(entry) = self.gpu_textures.get(&texture_id) else {
                         continue;
                     };
-                    entry.last_frame = self.frame_number;
-                    let frame_seq = quads
-                        .iter()
-                        .find_map(|quad| (quad.pad_b != 0).then_some(quad.pad_b))
-                        .unwrap_or(0);
                     let view = entry.view;
-                    if frame_seq != 0 && frame_seq != entry.last_seq {
-                        entry.last_seq = frame_seq;
-                        if !external_waits.contains(&entry.ready) {
-                            external_waits.push(entry.ready);
-                            external_signals.push(entry.done);
-                        }
-                    }
                     let instance_buf =
                         unsafe { self.instance_belt.alloc_typed(quads, &self.gpu) };
                     let mut encoder = pass.with(&self.pipelines.gpu_textures);
@@ -1100,6 +1115,9 @@ impl BladeRenderer {
         }
         drop(pass);
 
+        for texture in &external_textures {
+            self.command_encoder.release_external_texture(*texture);
+        }
         for semaphore in external_waits {
             self.command_encoder.wait_external_semaphore(semaphore);
         }

@@ -40,7 +40,10 @@ shape hole in the video window. This experiment samples video textures inside GP
    UI clears `ready` when it adopts the frame. Each adopted frame carries a monotonic frame
    sequence in the quad, so Blade waits the producer semaphore and signals the reuse semaphore
    once per produced frame; GPUI's repeated presentation of the same scene (it re-presents the
-   last frame for one second after input) does not wait or signal a binary semaphore twice. Slot
+   last frame for one second after input) does not wait or signal a binary semaphore twice. Blade
+   takes exclusive ownership of the external image from `VK_QUEUE_FAMILY_EXTERNAL` before the
+   render pass and releases it back before signaling the reuse semaphore; the GL side waits and
+   signals in `GL_LAYOUT_GENERAL_EXT` so both APIs agree on the `GENERAL` layout. Slot
    creation and import acknowledge back to the UI asynchronously; the UI thread only destroys
    old textures once the render thread confirms the new ones are imported, and never waits for
    the render thread.
@@ -63,8 +66,8 @@ shape hole in the video window. This experiment samples video textures inside GP
 - `vendor/gpui/src/scene.rs`, `window.rs`, `platform.rs`: `GpuTextureQuad` primitive,
   `Window::create_gpu_texture`/`destroy_gpu_texture`/`paint_gpu_texture`, platform hooks.
 - `vendor/blade-graphics/src/vulkan/{init,mod}.rs`: patched Blade copy that enables
-  `VK_KHR_external_semaphore`/`_fd` and adds encoder wait/signal hooks for video frames
-  (see `vendor/blade-graphics/PATCHES.md`).
+  `VK_KHR_external_semaphore`/`_fd` and adds encoder wait/signal hooks and external image
+  ownership barriers for video frames (see `vendor/blade-graphics/PATCHES.md`).
 - `vendor/gpui/src/platform/blade/blade_renderer.rs`, `shaders.wgsl`: external texture/semaphore
   creation, GPU texture pipeline and draw batch.
 - `vendor/gpui/src/platform/linux/{x11,wayland}/window.rs`: platform texture creation.
@@ -120,8 +123,9 @@ Not implemented or not verified (remaining #190 acceptance work):
 
 - Native X11, Wayland and Windows baselines for overlays/resize/focus/idle/battery; Windows
   D3D11 path.
-- Vulkan/GL external queue-family ownership transitions are not explicit (validated on Mesa
-  Intel; other drivers untested).
+- Vulkan/GL external queue-family ownership transitions are explicit (`VK_QUEUE_FAMILY_EXTERNAL`
+  acquire/release barriers around each sampled frame, `GENERAL` layout on both sides) but only
+  validated on Mesa Intel; other drivers are untested.
 - p50/p95 first-frame and seek latency vs native; 24/30/60 fps, 1×/2×, 1080p/4K, A/V drift and
   dropped-frame measurements; 10-minute playback/paused/minimized/audio-only CPU and power runs.
 - Subtitles (including embedded/external tracks), live streams, tab restoration, hardware

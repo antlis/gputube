@@ -13,7 +13,7 @@ use gpui::{
 use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::os::fd::{IntoRawFd, OwnedFd};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -45,7 +45,6 @@ const GL_COLOR_ATTACHMENT0: Glenum = 0x8CE0;
 const GL_FRAMEBUFFER_COMPLETE: Glenum = 0x8CD5;
 const GL_HANDLE_TYPE_OPAQUE_FD_EXT: Glenum = 0x9586;
 const GL_LAYOUT_GENERAL_EXT: Glenum = 0x958D;
-const GL_LAYOUT_COLOR_ATTACHMENT_EXT: Glenum = 0x958E;
 const GL_RENDERER: Glenum = 0x1F01;
 
 type GlCreateMemoryObjects = unsafe extern "C" fn(Glsizei, *mut Gluint);
@@ -759,7 +758,7 @@ fn try_render(
                 std::ptr::null(),
                 1,
                 &gl_slot.texture,
-                &GL_LAYOUT_COLOR_ATTACHMENT_EXT,
+                &GL_LAYOUT_GENERAL_EXT,
             );
         }
     }
@@ -1087,12 +1086,26 @@ fn run_render_loop(
 }
 
 /// Live render threads, so the window's renderer can join them before its Vulkan device dies.
-static LIVE: Mutex<Vec<(Arc<JoinHandle<()>>, Arc<Mutex<SharedState>>, Sender<Msg>)>> =
+static NEXT_LIVE_ID: AtomicU64 = AtomicU64::new(0);
+static LIVE: Mutex<Vec<(u64, Arc<JoinHandle<()>>, Arc<Mutex<SharedState>>, Sender<Msg>)>> =
     Mutex::new(Vec::new());
 
 /// Register a render thread so the window's teardown can join it.
-fn register(thread: Arc<JoinHandle<()>>, shared: Arc<Mutex<SharedState>>, tx: Sender<Msg>) {
-    LIVE.lock().unwrap().push((thread, shared, tx));
+fn register(
+    id: u64,
+    thread: Arc<JoinHandle<()>>,
+    shared: Arc<Mutex<SharedState>>,
+    tx: Sender<Msg>,
+) {
+    let mut live = LIVE.lock().unwrap();
+    if !shared.lock().unwrap().quit {
+        live.push((id, thread, shared, tx));
+    }
+}
+
+/// Remove a render thread that exited so its handles are freed before window teardown.
+fn forget_live(id: u64) {
+    LIVE.lock().unwrap().retain(|entry| entry.0 != id);
 }
 
 /// Ask every live render thread to stop. Called when the window's renderer is destroyed: the
@@ -1102,10 +1115,10 @@ pub fn quit_live() {
     let mut live = LIVE.lock().unwrap();
     // The window's teardown runs before `GpuVideo::drop`, so nothing else sends Quit: send it
     // here, or the threads would never exit.
-    for (_, _, tx) in live.iter() {
+    for (_, _, _, tx) in live.iter() {
         let _ = tx.send(Msg::Quit);
     }
-    live.retain(|(thread, shared, _)| !(thread.is_finished() || shared.lock().unwrap().quit));
+    live.retain(|(_, thread, shared, _)| !(thread.is_finished() || shared.lock().unwrap().quit));
 }
 
 struct Host {
@@ -1159,30 +1172,41 @@ impl GpuVideo {
         let thread_tx = tx.clone();
         let alive = Arc::new(AtomicBool::new(false));
         let thread_alive = alive.clone();
+        let id = NEXT_LIVE_ID.fetch_add(1, Ordering::Relaxed);
         let thread = Arc::new(
             std::thread::Builder::new()
                 .name("gpu-video".into())
-                .spawn(move || match Egl::load(expected_uuid) {
-                Ok(egl) => {
-                    let renderer = egl.renderer.clone();
-                    let mut state = thread_shared.lock().unwrap();
-                    state.renderer = Some(renderer);
-                    drop(state);
-                    run_render_loop(egl, thread_tx, rx, wake, thread_shared, thread_alive);
-                }
-                Err(e) => {
-                    let mut state = thread_shared.lock().unwrap();
-                    if state.renderer.is_none() && state.error.is_none() {
-                        state.error = Some(e);
+                .spawn(move || {
+                    match Egl::load(expected_uuid) {
+                        Ok(egl) => {
+                            let renderer = egl.renderer.clone();
+                            let mut state = thread_shared.lock().unwrap();
+                            state.renderer = Some(renderer);
+                            drop(state);
+                            run_render_loop(
+                                egl,
+                                thread_tx,
+                                rx,
+                                wake,
+                                thread_shared,
+                                thread_alive,
+                            );
+                        }
+                        Err(e) => {
+                            let mut state = thread_shared.lock().unwrap();
+                            if state.renderer.is_none() && state.error.is_none() {
+                                state.error = Some(e);
+                            }
+                            // No render loop runs, so this is the only place `quit` is
+                            // set; `register` checks it to skip an already-exited thread.
+                            state.quit = true;
+                        }
                     }
-                    // No render loop runs, so this is the only place `quit` is set: without
-                    // it the thread would never be pruned from `LIVE`.
-                    state.quit = true;
-                }
+                    forget_live(id);
                 })
                 .map_err(|e| format!("video thread: {e}"))?,
         );
-        register(Arc::clone(&thread), shared.clone(), tx.clone());
+        register(id, Arc::clone(&thread), shared.clone(), tx.clone());
         let host = Arc::new(Host {
             tx: tx.clone(),
             alive,
@@ -1470,5 +1494,25 @@ mod tests {
         assert_eq!((x, y, w, h), (10.0, 195.0, 800.0, 450.0));
         let (x, y, w, h) = fit_rect((0, 0, 400, 800), (16, 9));
         assert_eq!((x, y, w, h), (0.0, 287.5, 400.0, 225.0));
+    }
+
+    #[test]
+    fn live_registry_prunes_exited_threads() {
+        let shared = Arc::new(Mutex::new(SharedState::default()));
+        let (tx, _rx) = channel();
+        let thread = Arc::new(std::thread::spawn(|| {}));
+        while !thread.is_finished() {
+            std::thread::yield_now();
+        }
+        let id = NEXT_LIVE_ID.fetch_add(1, Ordering::Relaxed);
+        register(id, Arc::clone(&thread), shared.clone(), tx.clone());
+        assert!(LIVE.lock().unwrap().iter().any(|entry| entry.0 == id));
+        forget_live(id);
+        assert!(!LIVE.lock().unwrap().iter().any(|entry| entry.0 == id));
+
+        shared.lock().unwrap().quit = true;
+        let id = NEXT_LIVE_ID.fetch_add(1, Ordering::Relaxed);
+        register(id, thread, shared, tx);
+        assert!(!LIVE.lock().unwrap().iter().any(|entry| entry.0 == id));
     }
 }
