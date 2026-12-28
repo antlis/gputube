@@ -23,6 +23,8 @@ use std::sync::Mutex;
 use std::sync::Arc;
 
 const MAX_FRAME_TIME_MS: u32 = 10000;
+#[cfg(target_os = "linux")]
+pub(crate) const TEARDOWN_GPU_WAIT_MS: u32 = 100;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -524,6 +526,20 @@ impl BladeRenderer {
         }
     }
 
+    /// Wait at most `timeout_ms` for the last submitted frame to finish. Used during window
+    /// teardown so a busy GPU cannot stall the UI thread for the full frame timeout.
+    #[cfg(target_os = "linux")]
+    pub fn wait_for_gpu_bounded(&mut self, timeout_ms: u32) -> bool {
+        let Some(last_sp) = self.last_sync_point.take() else {
+            return true;
+        };
+        let idle = self.gpu.wait_for(&last_sp, timeout_ms);
+        if !idle {
+            log::warn!("GPU still busy after {timeout_ms} ms during teardown");
+        }
+        idle
+    }
+
     pub fn update_drawable_size(&mut self, size: Size<DevicePixels>) {
         self.update_drawable_size_impl(size, false);
     }
@@ -765,6 +781,21 @@ impl BladeRenderer {
 
     pub fn destroy(&mut self) {
         self.wait_for_gpu();
+        self.destroy_resources();
+    }
+
+    /// Tear down after the GPU video producers were told to stop: drain pending GPU work
+    /// with a short bound instead of the full frame timeout.
+    #[cfg(target_os = "linux")]
+    pub fn destroy_bounded(&mut self, timeout_ms: u32) {
+        self.wait_for_gpu_bounded(timeout_ms);
+        self.destroy_resources();
+    }
+
+    fn destroy_resources(&mut self) {
+        // `destroy_surface` waits for the device to idle before destroying the swapchain, so
+        // resources freed after it are no longer used by submitted work.
+        self.gpu.destroy_surface(&mut self.surface);
         self.atlas.destroy();
         self.gpu.destroy_sampler(self.atlas_sampler);
         self.gpu.destroy_sampler(self.video_sampler);
@@ -785,7 +816,6 @@ impl BladeRenderer {
         self.instance_belt.destroy(&self.gpu);
         self.gpu.destroy_command_encoder(&mut self.command_encoder);
         self.pipelines.destroy(&self.gpu);
-        self.gpu.destroy_surface(&mut self.surface);
         self.gpu.destroy_texture(self.path_intermediate_texture);
         self.gpu
             .destroy_texture_view(self.path_intermediate_texture_view);

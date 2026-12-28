@@ -555,8 +555,11 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
 
     #[cfg(target_os = "linux")]
-    fn register_gpu_texture(&mut self, _texture: crate::UnregisteredGpuTexture) -> Option<GpuTextureId> {
-        None
+    fn register_gpu_texture(
+        &mut self,
+        texture: crate::UnregisteredGpuTexture,
+    ) -> Result<GpuTextureId, crate::UnregisteredGpuTexture> {
+        Err(texture)
     }
 
     #[cfg(target_os = "linux")]

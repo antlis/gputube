@@ -1,7 +1,9 @@
 use anyhow::{Context as _, anyhow};
 use x11rb::connection::RequestConnection;
 
-use crate::platform::blade::{BladeContext, BladeRenderer, BladeSurfaceConfig};
+use crate::platform::blade::{
+    BladeContext, BladeRenderer, BladeSurfaceConfig, TEARDOWN_GPU_WAIT_MS,
+};
 use crate::{
     AnyWindowHandle, Bounds, Decorations, DevicePixels, ForegroundExecutor, GpuSpecs, Modifiers,
     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
@@ -721,14 +723,12 @@ pub(crate) struct X11Window(pub X11WindowStatePtr);
 
 impl Drop for X11Window {
     fn drop(&mut self) {
-        // Flush pending GPU work so the external "done" semaphores the video threads wait on
-        // are signaled before they stop.
-        self.0.state.borrow_mut().renderer.wait_for_gpu();
         // Tell GPU video render threads to stop without waiting: the renderer hands its
         // textures to their factory, which destroys them after releasing its GL slots.
         gputube_gpu_video_quit();
         let mut state = self.0.state.borrow_mut();
-        state.renderer.destroy();
+        // Bound the teardown wait so a busy GPU cannot freeze the UI for the full frame timeout.
+        state.renderer.destroy_bounded(TEARDOWN_GPU_WAIT_MS);
 
         let destroy_x_window = maybe!({
             check_reply(
@@ -1680,8 +1680,11 @@ impl PlatformWindow for X11Window {
         Some(self.0.state.borrow().renderer.gpu_texture_factory())
     }
 
-    fn register_gpu_texture(&mut self, texture: crate::UnregisteredGpuTexture) -> Option<crate::GpuTextureId> {
-        Some(self.0.state.borrow_mut().renderer.register_gpu_texture(texture))
+    fn register_gpu_texture(
+        &mut self,
+        texture: crate::UnregisteredGpuTexture,
+    ) -> Result<crate::GpuTextureId, crate::UnregisteredGpuTexture> {
+        Ok(self.0.state.borrow_mut().renderer.register_gpu_texture(texture))
     }
 
     fn create_gpu_texture(

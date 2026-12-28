@@ -1157,7 +1157,7 @@ pub struct GpuVideo {
     thread: Option<Arc<std::thread::JoinHandle<()>>>,
     rect: (i32, i32, u32, u32),
     scale: f32,
-    factory_sent: bool,
+    factory: Option<GpuTextureFactory>,
     frame_seq: u32,
 }
 
@@ -1218,7 +1218,7 @@ impl GpuVideo {
             thread: Some(thread),
             rect: (0, 0, 16, 9),
             scale: 1.,
-            factory_sent: false,
+            factory: None,
             frame_seq: 0,
         })
     }
@@ -1278,6 +1278,14 @@ impl GpuVideo {
         self.shared.lock().unwrap().error.clone()
     }
 
+    fn destroy_unregistered(&self, window: &Window, texture: UnregisteredGpuTexture) {
+        if let Some(factory) = &self.factory {
+            factory.destroy_texture(texture);
+        } else if let Some(factory) = window.gpu_texture_factory() {
+            factory.destroy_texture(texture);
+        }
+    }
+
     fn poll_pending(&mut self, window: &mut Window) {
         let Some(pending) = self.shared.lock().unwrap().pending_register.take() else {
             return;
@@ -1294,16 +1302,25 @@ impl GpuVideo {
             window.destroy_gpu_texture(id);
         }
         let [first, second] = pending.textures;
-        let Some(id0) = window.register_gpu_texture(first) else {
-            self.shared.lock().unwrap().error =
-                Some("GPU textures are not supported by this window".into());
-            return;
+        let id0 = match window.register_gpu_texture(first) {
+            Ok(id) => id,
+            Err(texture) => {
+                self.destroy_unregistered(window, texture);
+                self.destroy_unregistered(window, second);
+                self.shared.lock().unwrap().error =
+                    Some("GPU textures are not supported by this window".into());
+                return;
+            }
         };
-        let Some(id1) = window.register_gpu_texture(second) else {
-            window.destroy_gpu_texture(id0);
-            self.shared.lock().unwrap().error =
-                Some("GPU textures are not supported by this window".into());
-            return;
+        let id1 = match window.register_gpu_texture(second) {
+            Ok(id) => id,
+            Err(texture) => {
+                self.destroy_unregistered(window, texture);
+                window.destroy_gpu_texture(id0);
+                self.shared.lock().unwrap().error =
+                    Some("GPU textures are not supported by this window".into());
+                return;
+            }
         };
         {
             let mut state = self.shared.lock().unwrap();
@@ -1328,7 +1345,7 @@ impl GpuVideo {
 
     fn ensure_textures(&mut self, window: &mut Window) {
         self.poll_pending(window);
-        if self.factory_sent {
+        if self.factory.is_some() {
             return;
         }
         if self.shared.lock().unwrap().error.is_some() {
@@ -1338,8 +1355,8 @@ impl GpuVideo {
         // thread never waits on the driver.
         match window.gpu_texture_factory() {
             Some(factory) => {
-                self.factory_sent = true;
-                let _ = self.tx.send(Msg::Factory(factory));
+                let _ = self.tx.send(Msg::Factory(factory.clone()));
+                self.factory = Some(factory);
             }
             None => {
                 self.shared.lock().unwrap().error =

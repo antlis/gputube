@@ -3144,12 +3144,12 @@ impl Window {
     }
 
     /// Register an external texture created with a [`crate::GpuTextureFactory`] and return its
-    /// paintable id.
+    /// paintable id. On failure the texture is returned so the caller can destroy it.
     #[cfg(target_os = "linux")]
     pub fn register_gpu_texture(
         &mut self,
         texture: crate::UnregisteredGpuTexture,
-    ) -> Option<GpuTextureId> {
+    ) -> Result<GpuTextureId, crate::UnregisteredGpuTexture> {
         self.platform_window.register_gpu_texture(texture)
     }
 

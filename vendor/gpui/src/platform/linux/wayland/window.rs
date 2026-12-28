@@ -35,7 +35,7 @@ use crate::{
     Capslock,
     platform::{
         PlatformAtlas, PlatformInputHandler, PlatformWindow,
-        blade::{BladeContext, BladeRenderer, BladeSurfaceConfig},
+        blade::{BladeContext, BladeRenderer, BladeSurfaceConfig, TEARDOWN_GPU_WAIT_MS},
         linux::wayland::{display::WaylandDisplay, serial::SerialKind},
     },
 };
@@ -237,13 +237,11 @@ impl Drop for WaylandWindow {
         let surface_id = state.surface.id();
         let client = state.client.clone();
 
-        // Flush pending GPU work so the external "done" semaphores the video threads wait on
-        // are signaled before they stop.
-        state.renderer.wait_for_gpu();
         // Tell GPU video render threads to stop without waiting: the renderer hands its
         // textures to their factory, which destroys them after releasing its GL slots.
         gputube_gpu_video_quit();
-        state.renderer.destroy();
+        // Bound the teardown wait so a busy GPU cannot freeze the UI for the full frame timeout.
+        state.renderer.destroy_bounded(TEARDOWN_GPU_WAIT_MS);
         if let Some(decoration) = &state.decoration {
             decoration.destroy();
         }
@@ -1109,8 +1107,11 @@ impl PlatformWindow for WaylandWindow {
         Some(self.borrow().renderer.gpu_texture_factory())
     }
 
-    fn register_gpu_texture(&mut self, texture: crate::UnregisteredGpuTexture) -> Option<crate::GpuTextureId> {
-        Some(self.borrow_mut().renderer.register_gpu_texture(texture))
+    fn register_gpu_texture(
+        &mut self,
+        texture: crate::UnregisteredGpuTexture,
+    ) -> Result<crate::GpuTextureId, crate::UnregisteredGpuTexture> {
+        Ok(self.borrow_mut().renderer.register_gpu_texture(texture))
     }
 
     fn create_gpu_texture(
