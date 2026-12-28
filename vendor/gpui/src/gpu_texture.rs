@@ -69,7 +69,8 @@ pub struct GpuTextureFree {
 
 #[cfg(target_os = "linux")]
 impl GpuTextureFree {
-    pub(crate) fn new() -> Self {
+    /// Create a free texture slot.
+    pub fn new() -> Self {
         Self {
             inner: std::sync::Arc::new((
                 std::sync::Mutex::new(GpuTextureFreeState::Free),

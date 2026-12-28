@@ -105,6 +105,19 @@ def make_clip(root):
     return clip
 
 
+def make_hdr_clip(root):
+    clip = root / "gpu-hdr.mp4"
+    sp.run([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "lavfi", "-i", "color=c=gray:s=320x180:r=30:d=4",
+        "-vf", "format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc",
+        "-c:v", "libx265", "-pix_fmt", "yuv420p10le",
+        "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
+        "-x265-params", "log-level=error", str(clip),
+    ], check=True)
+    return clip
+
+
 def make_fixture(root, clip, theme="dark"):
     make_dirs(root)
     ui_x11.write_fixture(root, theme, compact=True, reduce_motion=True)
@@ -352,6 +365,48 @@ def run_x11(rt, display, shot_env, icd, root, clip, out_dir):
         log.unlink(missing_ok=True)
 
 
+def run_hdr_replacement(rt, display, icd, root, clip, out_dir):
+    """SDR then HDR via mpv's IPC loadfile replace must fall back to native playback."""
+    root.mkdir(parents=True, exist_ok=True)
+    fixture = root / "fixture.mp4"
+    make_fixture(root, fixture)
+    shutil.copyfile(clip, fixture)
+    env = app_env(root, rt, icd, fixture, display=display)
+    proc, log = launch(root, env, "hdr")
+    try:
+        fields = wait_gpu_ready(env, proc, log)
+        assert fields["state"] == "paused", fields
+        cli(env, "play")
+        wait(lambda: status(env).get("state") == "playing", timeout=5)
+        time.sleep(1.0)
+        fields = status(env)
+        assert fields["video backend"].startswith("gpu-texture"), fields
+        assert "video fallback" not in fields, fields
+
+        hdr = make_hdr_clip(root)
+        os.replace(hdr, fixture)
+        cli(env, "next")
+
+        def fell_back():
+            f = status(env)
+            return f if f.get("video fallback") == "HDR video (gamma pq) uses native playback" else None
+
+        fields = wait(fell_back, timeout=15, interval=0.2)
+        assert fields["video fallback"] == "HDR video (gamma pq) uses native playback", fields
+        assert not fields["video backend"].startswith("gpu-texture"), fields
+        if "GPU video failed (HDR video (gamma pq) uses native playback)" not in log.read_text():
+            raise AssertionError(f"fallback log missing\n{log.read_text()}")
+        if "panicked" in log.read_text().lower():
+            raise AssertionError(f"app panicked\n{log.read_text()}")
+        print("PASS x11-hdr-ipc-replacement-fallback")
+    except BaseException:
+        print(f"status={status(env)}\n{log.read_text()}", file=sys.stderr)
+        raise
+    finally:
+        stop_proc(proc)
+        log.unlink(missing_ok=True)
+
+
 def run_wayland(rt, shot_env, icd, root, clip, out_dir):
     make_fixture(root, clip)
     env = app_env(root, rt, icd, clip, wayland=SOCKET)
@@ -418,6 +473,7 @@ def main():
             time.sleep(2.5)
             shot_env = {"XDG_RUNTIME_DIR": str(rt), "WAYLAND_DISPLAY": SOCKET, "PATH": os.environ.get("PATH", "")}
             run_x11(rt, display, shot_env, icd, tmp / "x11", clip, OUT)
+            run_hdr_replacement(rt, display, icd, tmp / "hdr", clip, OUT)
             run_wayland(rt, shot_env, icd, tmp / "wayland", clip, OUT)
             print(f"PASS GPU texture playback on X11/Xwayland and Wayland; screenshots in {OUT}")
         finally:

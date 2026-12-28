@@ -482,6 +482,49 @@ fn destroy_gl_slots(gl: &Gl, slots: &mut [Option<GlSlot>; 2]) {
     *slots = [None, None];
 }
 
+/// Destroy the current slot pair and any textures waiting for UI registration. A restart at the
+/// same size must allocate a fresh pair: an unconsumed Ready slot cannot be claimed again.
+fn retire_slots(
+    gl: &Gl,
+    factory: &Option<GpuTextureFactory>,
+    slots: &mut [Option<GlSlot>; 2],
+    slots_size: &mut Option<(u32, u32)>,
+    shared: &Arc<Mutex<SharedState>>,
+) {
+    destroy_gl_slots(gl, slots);
+    *slots_size = None;
+    let pending = {
+        let mut state = shared.lock().unwrap();
+        state.ready = None;
+        state.current = None;
+        state.slot_size = None;
+        state.pending_register.take()
+    };
+    if let (Some(pending), Some(factory)) = (pending, factory) {
+        for texture in pending.textures {
+            factory.destroy_texture(texture);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stop_and_retire(
+    gl: &Gl,
+    lib: &Option<LibMpv>,
+    playing: &mut Option<Playing>,
+    factory: &Option<GpuTextureFactory>,
+    slots: &mut [Option<GlSlot>; 2],
+    slots_size: &mut Option<(u32, u32)>,
+    shared: &Arc<Mutex<SharedState>>,
+    pending: &mut bool,
+) {
+    if let Some(p) = playing.take() {
+        stop_playing(lib.as_ref(), p);
+    }
+    *pending = false;
+    retire_slots(gl, factory, slots, slots_size, shared);
+}
+
 struct SlotMeta {
     id: GpuTextureId,
     width: u32,
@@ -546,7 +589,6 @@ struct Playing {
     handle: *mut c_void,
     render: *mut c_void,
     _wake: Box<Sender<Msg>>,
-    hdr_checked: bool,
 }
 
 unsafe extern "C" fn on_update(ctx: *mut c_void) {
@@ -658,8 +700,12 @@ fn start_playing(
         handle,
         render,
         _wake: wake,
-        hdr_checked: false,
     })
+}
+
+fn hdr_fallback_error(gamma: &str) -> Option<String> {
+    matches!(gamma, "pq" | "hlg")
+        .then(|| format!("HDR video (gamma {gamma}) uses native playback"))
 }
 
 fn try_render(
@@ -680,17 +726,13 @@ fn try_render(
     let Some(playing) = playing.as_mut() else {
         return;
     };
-    if !playing.hdr_checked {
-        if let Some(gamma) = lib.get_string(playing.handle, "video-params/gamma") {
-            playing.hdr_checked = true;
-            if matches!(gamma.as_str(), "pq" | "hlg") {
-                shared.lock().unwrap().error =
-                    Some(format!("HDR video (gamma {gamma}) uses native playback"));
-                let _ = wake.try_send(());
-                *pending = false;
-                return;
-            }
-        }
+    if let Some(gamma) = lib.get_string(playing.handle, "video-params/gamma")
+        && let Some(error) = hdr_fallback_error(&gamma)
+    {
+        shared.lock().unwrap().error = Some(error);
+        let _ = wake.try_send(());
+        *pending = false;
+        return;
     }
     let Some((width, height)) = slots_size else {
         return;
@@ -918,10 +960,16 @@ fn run_render_loop(
                 break;
             }
             Msg::Start(options, url) => {
-                if let Some(p) = playing.take() {
-                    stop_playing(lib.as_ref(), p);
-                }
-                pending = false;
+                stop_and_retire(
+                    gl,
+                    &lib,
+                    &mut playing,
+                    &factory,
+                    &mut slots,
+                    &mut slots_size,
+                    &shared,
+                    &mut pending,
+                );
                 match start_playing(&mut lib, options, &url, tx.clone(), &proc_addr) {
                     Ok(p) => playing = Some(p),
                     Err(e) => {
@@ -932,11 +980,16 @@ fn run_render_loop(
                 }
             }
             Msg::Stop => {
-                if let Some(p) = playing.take() {
-                    stop_playing(lib.as_ref(), p);
-                }
-                pending = false;
-                shared.lock().unwrap().ready = None;
+                stop_and_retire(
+                    gl,
+                    &lib,
+                    &mut playing,
+                    &factory,
+                    &mut slots,
+                    &mut slots_size,
+                    &shared,
+                    &mut pending,
+                );
             }
             Msg::Command(args) => {
                 if let (Some(p), Some(l)) = (&playing, &lib) {
@@ -1510,6 +1563,141 @@ impl Drop for GpuVideo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    macro_rules! fake_gl_fn {
+        ($name:ident($($arg:ty),*) -> ()) => {
+            unsafe extern "C" fn $name($(_: $arg),*) {}
+        };
+        ($name:ident($($arg:ty),*) -> $ret:ty) => {
+            unsafe extern "C" fn $name($(_: $arg),*) -> $ret {
+                0 as $ret
+            }
+        };
+    }
+
+    fake_gl_fn!(fake_create_memory_objects(Glsizei, *mut Gluint) -> ());
+    fake_gl_fn!(fake_import_memory_fd(Gluint, u64, Glenum, Glint) -> ());
+    fake_gl_fn!(fake_texture_storage_mem_2d(Gluint, Glsizei, Glint, Glsizei, Glsizei, Gluint, u64) -> ());
+    fake_gl_fn!(fake_delete_memory_objects(Glsizei, *const Gluint) -> ());
+    fake_gl_fn!(fake_create_textures(Glenum, Glsizei, *mut Gluint) -> ());
+    fake_gl_fn!(fake_delete_textures(Glsizei, *const Gluint) -> ());
+    fake_gl_fn!(fake_bind_texture(Glenum, Gluint) -> ());
+    fake_gl_fn!(fake_tex_parameter_i(Glenum, Glenum, Glint) -> ());
+    fake_gl_fn!(fake_create_framebuffers(Glsizei, *mut Gluint) -> ());
+    fake_gl_fn!(fake_delete_framebuffers(Glsizei, *const Gluint) -> ());
+    fake_gl_fn!(fake_bind_framebuffer(Glenum, Gluint) -> ());
+    fake_gl_fn!(fake_framebuffer_texture_2d(Glenum, Glenum, Glenum, Gluint, Glint) -> ());
+    fake_gl_fn!(fake_check_framebuffer_status(Glenum) -> Glenum);
+    fake_gl_fn!(fake_finish() -> ());
+    fake_gl_fn!(fake_get_error() -> Glenum);
+    fake_gl_fn!(fake_get_string(Glenum) -> *const u8);
+    fake_gl_fn!(fake_gen_semaphores(Glsizei, *mut Gluint) -> ());
+    fake_gl_fn!(fake_delete_semaphores(Glsizei, *const Gluint) -> ());
+    fake_gl_fn!(fake_import_semaphore_fd(Gluint, Glenum, Glint) -> ());
+    fake_gl_fn!(fake_signal_semaphore(Gluint, Gluint, *const Gluint, Gluint, *const Gluint, *const Glenum) -> ());
+    fake_gl_fn!(fake_flush() -> ());
+
+    fn fake_gl() -> Gl {
+        Gl {
+            create_memory_objects: fake_create_memory_objects,
+            import_memory_fd: fake_import_memory_fd,
+            texture_storage_mem_2d: fake_texture_storage_mem_2d,
+            delete_memory_objects: fake_delete_memory_objects,
+            create_textures: fake_create_textures,
+            delete_textures: fake_delete_textures,
+            bind_texture: fake_bind_texture,
+            tex_parameter_i: fake_tex_parameter_i,
+            create_framebuffers: fake_create_framebuffers,
+            delete_framebuffers: fake_delete_framebuffers,
+            bind_framebuffer: fake_bind_framebuffer,
+            framebuffer_texture_2d: fake_framebuffer_texture_2d,
+            check_framebuffer_status: fake_check_framebuffer_status,
+            finish: fake_finish,
+            get_error: fake_get_error,
+            get_string: fake_get_string,
+            gen_semaphores: fake_gen_semaphores,
+            delete_semaphores: fake_delete_semaphores,
+            import_semaphore_fd: fake_import_semaphore_fd,
+            signal_semaphore: fake_signal_semaphore,
+            flush: fake_flush,
+        }
+    }
+
+    #[test]
+    fn stop_retires_ready_slot_so_same_size_restart_can_render() {
+        let gl = fake_gl();
+        let free1 = GpuTextureFree::new();
+        free1.set_ready();
+        let old_ready = free1.clone();
+        let mut slots = [
+            Some(GlSlot {
+                fbo: 1,
+                texture: 2,
+                memory: 3,
+                ready: 4,
+                free: GpuTextureFree::new(),
+            }),
+            Some(GlSlot {
+                fbo: 5,
+                texture: 6,
+                memory: 7,
+                ready: 8,
+                free: free1,
+            }),
+        ];
+        let mut slots_size = Some((320, 240));
+        let shared = Arc::new(Mutex::new(SharedState {
+            current: Some(0),
+            ready: Some(1),
+            slot_size: Some((320, 240)),
+            wanted: Some((320, 240)),
+            ..Default::default()
+        }));
+        let lib: Option<LibMpv> = None;
+        let mut playing: Option<Playing> = None;
+        let factory: Option<GpuTextureFactory> = None;
+        let mut pending = true;
+        stop_and_retire(
+            &gl,
+            &lib,
+            &mut playing,
+            &factory,
+            &mut slots,
+            &mut slots_size,
+            &shared,
+            &mut pending,
+        );
+        assert!(slots.iter().all(Option::is_none));
+        assert_eq!(slots_size, None);
+        assert!(!pending);
+        {
+            let state = shared.lock().unwrap();
+            assert_eq!(state.ready, None);
+            assert_eq!(state.current, None);
+            assert_eq!(state.slot_size, None);
+        }
+        // The old Ready slot was stranded; the retired pair must not be reused.
+        assert!(!old_ready.take_if_free());
+        // Same-size restart: slots_size is None, so maybe_create_slots allocates a fresh pair.
+        let fresh = [GpuTextureFree::new(), GpuTextureFree::new()];
+        let slot = free_slot(None, None).unwrap();
+        assert!(fresh[slot].take_if_free());
+        fresh[slot].set_ready();
+        assert!(fresh[1 - slot].take_if_free());
+    }
+
+    #[test]
+    fn hdr_gamma_uses_native_fallback() {
+        assert_eq!(hdr_fallback_error("bt.1886"), None);
+        assert_eq!(
+            hdr_fallback_error("pq"),
+            Some("HDR video (gamma pq) uses native playback".into())
+        );
+        assert_eq!(
+            hdr_fallback_error("hlg"),
+            Some("HDR video (gamma hlg) uses native playback".into())
+        );
+    }
 
     #[test]
     fn free_slot_never_overwrites_current_or_ready() {
