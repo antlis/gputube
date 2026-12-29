@@ -602,16 +602,11 @@ and verifies that a PQ replacement still triggers native playback.
 
 #### Inline video and hover controls (#208)
 
-With hover controls enabled, a wrapped title and channel row used to take
-space before the picture. That left a wide, shallow rectangle. A 16:9
-video then had to shrink to fit its height. The black space on the sides
-came from fitting the picture into that rectangle.
-
-The inline GPU player now uses the texture aspect ratio and available
-width to reserve picture height first. The picture can take up to 91% of
-the inner pane. Metadata scrolls in the remaining space. This preserves
-the user’s split and avoids stretching or cropping. A short pane or tall
-video can still require side bars.
+The native and GPU players share the same inline layout. The title,
+channel and actions keep their space. A wide, shallow pane leaves black
+bars beside the centered picture to preserve its aspect ratio. Reserving
+the full 16:9 height first pushed the actions out of view on a desktop
+with fractional scaling, so we reverted that experiment.
 
 The Lua controls draw inside the video texture. For example, scaling a
 1920-pixel-wide source down to 1100 pixels also shrinks an icon drawn in

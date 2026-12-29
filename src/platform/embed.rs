@@ -987,15 +987,6 @@ impl Embed {
         }
     }
 
-    pub fn gpu_aspect_ratio(&self) -> Option<f32> {
-        #[cfg(target_os = "linux")]
-        if let Self::Gpu(video) = self {
-            let (w, h) = video.video_size();
-            return Some(w as f32 / h.max(1) as f32);
-        }
-        None
-    }
-
     /// Paint the GPU-backed video into the current GPUI scene.
     pub fn paint_gpu_video(&mut self, window: &mut gpui::Window, bounds: gpui::Bounds<gpui::Pixels>) {
         #[cfg(target_os = "linux")]

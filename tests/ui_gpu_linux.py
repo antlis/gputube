@@ -577,10 +577,13 @@ def run_inline_hover(rt, display, shot_env, icd, root, clip, out_dir):
         boxes = color_boxes(shot(shot_env, out_dir, "inline-wide"), region=(440, 0, 1100, 680))
         left, top = boxes["red"][:2]
         right, bottom = boxes["yellow"][2:]
-        assert right - left > 600 and abs((right - left) / (bottom - top) - 16/9) < 0.04, boxes
-        # The hit area's center sits 54 design units above the picture bottom.
+        # Wrapped metadata shares the pane with the picture. At this split
+        # the picture is height-limited and has side bars.
+        width, height = right - left, bottom - top
+        assert 0 < width < 600 and abs(width / height - 16/9) < 0.04, boxes
+        # Use the visible picture, including the small-pane cap in controls.lua.
         x = (left + right) // 2
-        y = bottom - round(54 * 38 / 46)
+        y = bottom - round(54 * min(38 / 46, height / 300))
         sp.run(["xdotool", "mousemove", str(x), str(y)], env=env, check=True)
         time.sleep(0.5)
         shot(shot_env, out_dir, "inline-hover")

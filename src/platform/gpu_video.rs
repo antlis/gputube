@@ -1495,7 +1495,7 @@ impl GpuVideo {
         self.rect
     }
 
-    pub(super) fn video_size(&self) -> (u32, u32) {
+    fn video_size(&self) -> (u32, u32) {
         let state = self.shared.lock().unwrap();
         state.slot_size.or(state.wanted).unwrap_or((16, 9))
     }
