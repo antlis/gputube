@@ -388,7 +388,14 @@ def run_x11(rt, display, shot_env, icd, root, clip, out_dir):
         cli(env, "pause")
         wait(lambda: status(env).get("state") == "paused", timeout=3)
         paused_at = position_seconds(status(env)["position"])
-        time.sleep(0.5)
+        # A static video must survive keyboard input with no new mpv frames.
+        # Opening and closing the overlay must still redraw immediately.
+        sp.run(["xdotool", "key", "Shift_L", "ctrl+k"], env=env, check=True)
+        time.sleep(0.4)
+        verify_video_visible_behind_overlay(shot(shot_env, out_dir, "x11-paused-quick-jump"), boxes)
+        sp.run(["xdotool", "key", "Escape"], env=env, check=True)
+        time.sleep(0.3)
+        verify_test_pattern(shot(shot_env, out_dir, "x11-paused-after-input"))
         assert abs(position_seconds(status(env)["position"]) - paused_at) < 0.1
         verify_paused_seek(env, shot_env, out_dir, "x11-seek-22", 22)
         verify_paused_seek(env, shot_env, out_dir, "x11-seek-10", 10)

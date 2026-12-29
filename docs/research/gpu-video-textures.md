@@ -74,6 +74,52 @@ after restart warrant a longer frame-pacing test on a physical display. These sh
 samples include compositor scheduling and background load. They do not measure YouTube
 startup, total GPU memory or power use.
 
+### Frame pacing during keyboard input
+
+GPUI normally keeps presenting the last scene for one second after input so a
+display can stay at its active refresh rate. Repeated keystrokes can keep that
+timer active indefinitely. A paused video then submits the identical picture
+on every refresh. At 30 fps on a 60 Hz display, many submissions repeat frames.
+
+Linux windows showing a GPU texture now skip a presentation when the input timer
+is its only cause. A new texture, an overlay change, a dirty view, a forced redraw
+or an expose event still triggers presentation. Frame completion callbacks still
+run, including Wayland surface commits. Windows without video textures retain
+the normal GPUI behavior.
+
+Release comparison against `777f77c`, using the same Intel UHD 620 and a private
+Xwayland display. A modifier key was pressed every 250 ms without changing the UI.
+The paused samples lasted three seconds. During playback, CPU and GPU samples ran
+for four seconds followed by six seconds of polling a changing pixel every ~2 ms.
+Results are medians, with six paused samples, two 30 fps samples and four 60 fps
+samples per build. CPU is a percentage of one core. GPU is this process's render
+engine time from DRM fdinfo, excluding decoding and other processes.
+
+| Repeated input | Before | Skip unchanged presentations |
+| --- | ---: | ---: |
+| Paused CPU | 7.65% | 1.50% |
+| Paused GPU render time | 21.27% | 0.00% |
+| 1080p30 CPU / GPU | 22.45% / 30.84% | 15.71% / 28.63% |
+| 1080p30 p95 interval | 43.70 ms | 39.24 ms |
+| 1080p60 CPU / GPU | 24.32% / 47.74% | 27.81% / 43.95% |
+| 1080p60 p95 interval | 22.38 ms | 22.79 ms |
+| 1080p60 intervals over 25 ms per sample | 5 | 7.5 |
+
+The clearest benefit is lower paused resource use. The 60 fps samples showed
+slightly worse pacing during repeated input, with 59.63 visible updates per second
+versus 59.76 previously. Background load and compositor scheduling varied. A longer
+test on a physical display is needed before drawing conclusions about 60 fps.
+This change does not affect the normal refresh path outside the input timer.
+
+Two timing experiments were discarded:
+
+- Immediately presenting a finished texture on X11 doubled the median number
+  of gaps over 25 ms from 9 to 18 in seven seconds of 1080p60 playback.
+- A shorter mpv render lead initially looked promising. Across six release runs
+  per build, the 8 ms lead reduced the median count of long gaps from 9 to 8 but
+  increased the 99th-percentile gap from 26.7 to 28.4 ms. The production code
+  leaves mpv's timing and GPU synchronization intact.
+
 ### Memory after seeking
 
 On glibc the renderer counts mpv seek events, including jumps issued via IPC. After

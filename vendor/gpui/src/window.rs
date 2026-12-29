@@ -1035,12 +1035,12 @@ impl Window {
                         .log_err();
                 }
 
-                // Keep presenting the current scene for 1 extra second since the
-                // last input to prevent the display from underclocking the refresh rate.
-                let needs_present = request_frame_options.require_presentation
-                    || needs_present.get()
-                    || (active.get()
-                        && last_input_timestamp.get().elapsed() < Duration::from_secs(1));
+                let needs_present =
+                    request_frame_options.require_presentation || needs_present.get();
+                // Keep ordinary windows refreshing briefly after input to avoid
+                // display downclocking. Video frames already request presentation.
+                let keep_alive = active.get()
+                    && last_input_timestamp.get().elapsed() < Duration::from_secs(1);
 
                 if invalidator.is_dirty() || request_frame_options.force_render {
                     measure("frame duration", || {
@@ -1053,9 +1053,19 @@ impl Window {
                             })
                             .log_err();
                     })
-                } else if needs_present {
+                } else if needs_present || keep_alive {
                     handle
-                        .update(&mut cx, |_, window, _| window.present())
+                        .update(&mut cx, |_, window, _| {
+                            // Never resubmit the same video texture just to keep
+                            // the display awake. Expose events and real frames win.
+                            #[cfg(target_os = "linux")]
+                            if !needs_present
+                                && !window.rendered_frame.scene.gpu_texture_sprites.is_empty()
+                            {
+                                return;
+                            }
+                            window.present();
+                        })
                         .log_err();
                 }
 
