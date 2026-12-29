@@ -1,3 +1,22 @@
+/// Linux CLOCK_MONOTONIC microseconds, or zero when video tracing is off.
+/// The external X Present observer uses the same clock for event receipt.
+#[cfg(target_os = "linux")]
+#[inline]
+pub fn video_trace_us() -> u64 {
+    static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var_os("GPUTUBE_FRAME_TRACE").as_deref() == Some(std::ffi::OsStr::new("1"))
+    });
+    if !*ENABLED {
+        return 0;
+    }
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: ts is writable and clock_gettime does not retain the pointer.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) } != 0 {
+        return 0;
+    }
+    ts.tv_sec as u64 * 1_000_000 + ts.tv_nsec as u64 / 1_000
+}
+
 /// Identifies a GPU texture owned by a window's renderer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct GpuTextureId(pub u32);

@@ -845,6 +845,8 @@ impl BladeRenderer {
         {
             self.frame_number += 1;
         }
+        #[cfg(target_os = "linux")]
+        let draw = crate::video_trace_us();
         self.command_encoder.start();
         self.atlas.before_frame(&mut self.command_encoder);
 
@@ -852,6 +854,8 @@ impl BladeRenderer {
             profiling::scope!("acquire frame");
             self.surface.acquire_frame()
         };
+        #[cfg(target_os = "linux")]
+        let acquired = crate::video_trace_us();
         self.command_encoder.init_texture(frame.texture());
 
         let globals = GlobalParams {
@@ -1166,7 +1170,11 @@ impl BladeRenderer {
             self.command_encoder.wait_external_semaphore(semaphore);
         }
         self.command_encoder.present(frame);
+        #[cfg(target_os = "linux")]
+        let submit = crate::video_trace_us();
         let sync_point = self.gpu.submit(&mut self.command_encoder);
+        #[cfg(target_os = "linux")]
+        let submitted = crate::video_trace_us();
 
         profiling::scope!("finish");
         self.instance_belt.flush(&sync_point);
@@ -1175,11 +1183,22 @@ impl BladeRenderer {
         self.wait_for_gpu();
         #[cfg(target_os = "linux")]
         {
+            let done = crate::video_trace_us();
             let previous = std::mem::replace(&mut self.pending_free, sampled_free);
             for free in previous {
                 free.release_sampled();
             }
             self.destroy_pending_gpu_textures();
+            if draw != 0 {
+                for quad in &scene.gpu_texture_sprites {
+                    use std::io::Write;
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "video-draw {} {} {draw} {acquired} {submit} {submitted} {done}",
+                        quad.pad_b, self.frame_number,
+                    );
+                }
+            }
         }
         self.last_sync_point = Some(sync_point);
     }

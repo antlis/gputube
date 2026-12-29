@@ -303,7 +303,10 @@ def wait_gpu_ready(env, proc, log):
         if proc.poll() is not None:
             raise AssertionError(f"app exited ({proc.returncode})\n{log.read_text()}")
         fields = status(env)
+        # mpv can be paused before the UI registers its first texture.
         if fields.get("state") in ("paused", "playing") and "video backend" in fields:
+            if "no slots" in fields["video backend"]:
+                return None
             return fields
         return None
     time.sleep(2.5)
@@ -335,6 +338,28 @@ def verify_decoder(rt, proc):
     raise AssertionError("mpv closed the connection before reporting the decoder")
 
 
+def progress_pixels(path):
+    """Find the accent seek fill below the picture and sample the elapsed clock beneath it."""
+    # The private Weston fixture is 1280x900 with the player in the right column.
+    raw = sp.check_output([
+        "ffmpeg", "-v", "error", "-i", str(path), "-vf", "crop=640:220:600:310",
+        "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+    ])
+    def accent(x, y):
+        i = (640 * y + x) * 3
+        r, g, b = raw[i:i + 3]
+        return r > 230 and 110 < g < 160 and 85 < b < 130
+
+    for y in range(160):
+        if not accent(10, y):
+            continue
+        length = sum(accent(x, y) for x in range(640))
+        clock = b"".join(raw[(640 * row + 118) * 3:(640 * row + 164) * 3]
+                         for row in range(y + 21, y + 49))
+        return length, clock
+    raise AssertionError(f"{path.name}: inline seek fill missing")
+
+
 def run_x11(rt, display, shot_env, icd, root, clip, out_dir):
     make_fixture(root, clip)
     env = app_env(root, rt, icd, clip, display=display)
@@ -356,7 +381,14 @@ def run_x11(rt, display, shot_env, icd, root, clip, out_dir):
         start = position_seconds(fields["position"])
         time.sleep(1.2)
         wait(lambda: position_seconds(status(env)["position"]) > start, timeout=5, interval=0.2)
-        boxes = verify_test_pattern(shot(shot_env, out_dir, "x11-playing"))
+        playing = shot(shot_env, out_dir, "x11-playing")
+        boxes = verify_test_pattern(playing)
+        length, clock = progress_pixels(playing)
+        # No keyboard/mouse input or forced refresh between the captures.
+        time.sleep(2.1)
+        later, elapsed = progress_pixels(shot(shot_env, out_dir, "x11-progress"))
+        assert later > length and elapsed != clock, "seek fill or elapsed clock froze"
+        print("PASS x11-inline-playback-progress")
 
         sp.run(["xdotool", "windowfocus", wid, "key", "ctrl+k"], env=env, check=True)
         time.sleep(0.4)
@@ -406,6 +438,12 @@ def run_x11(rt, display, shot_env, icd, root, clip, out_dir):
         sp.run(["xdotool", "windowsize", wid, "1000", "650"], env=env, check=True)
         time.sleep(0.8)
         verify_test_pattern(shot(shot_env, out_dir, "x11-resized-1000x650"))
+        # Wrapped metadata and controls used to consume the entire video pane.
+        sp.run(["xdotool", "windowsize", wid, "900", "550"], env=env, check=True)
+        time.sleep(0.8)
+        small = verify_test_pattern(shot(shot_env, out_dir, "x11-resized-900x550"))
+        height = max(box[3] for box in small.values()) - min(box[1] for box in small.values())
+        assert height >= 50, small
         sp.run(["xdotool", "windowsize", wid, "1240", "800"], env=env, check=True)
         time.sleep(0.8)
         verify_test_pattern(shot(shot_env, out_dir, "x11-resized-back"))

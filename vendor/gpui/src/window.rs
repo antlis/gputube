@@ -665,7 +665,17 @@ pub(crate) struct DeferredDraw {
     paint_range: Range<PaintIndex>,
 }
 
+// These callbacks paint only fixed-geometry primitives. They never install
+// listeners or change layout. The recorded ranges belong to this frame alone.
+struct VideoProgressPaint {
+    range: Range<usize>,
+    mask: ContentMask<Pixels>,
+    opacity: f32,
+    paint: Box<dyn Fn(f64, &mut Window, &mut App) -> bool>,
+}
+
 pub(crate) struct Frame {
+    video_progress: Vec<VideoProgressPaint>,
     pub(crate) focus: Option<FocusId>,
     pub(crate) window_active: bool,
     pub(crate) element_states: FxHashMap<(GlobalElementId, TypeId), ElementStateBox>,
@@ -719,6 +729,7 @@ impl Frame {
             mouse_listeners: Vec::new(),
             dispatch_tree,
             scene: Scene::default(),
+            video_progress: Vec::new(),
             hitboxes: Vec::new(),
             window_control_hitboxes: Vec::new(),
             deferred_draws: Vec::new(),
@@ -744,6 +755,7 @@ impl Frame {
         self.mouse_listeners.clear();
         self.dispatch_tree.clear();
         self.scene.clear();
+        self.video_progress.clear();
         self.input_handlers.clear();
         self.tooltip_requests.clear();
         self.cursor_styles.clear();
@@ -1042,7 +1054,19 @@ impl Window {
                 let keep_alive = active.get()
                     && last_input_timestamp.get().elapsed() < Duration::from_secs(1);
 
-                if invalidator.is_dirty() || request_frame_options.force_render {
+                let redraw = invalidator.is_dirty() || request_frame_options.force_render;
+                #[cfg(target_os = "linux")]
+                {
+                    let decision = crate::video_trace_us();
+                    if decision != 0 {
+                        use std::io::Write;
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "video-decision {decision} {redraw} {needs_present} {keep_alive}",
+                        );
+                    }
+                }
+                if redraw {
                     measure("frame duration", || {
                         handle
                             .update(&mut cx, |_, window, cx| {
@@ -3168,6 +3192,68 @@ impl Window {
     #[cfg(target_os = "linux")]
     pub fn destroy_gpu_texture(&mut self, id: GpuTextureId) {
         self.platform_window.destroy_gpu_texture(id);
+    }
+
+    /// Record a paint-only video control. Return false from the painter when
+    /// the new value needs different layout. Only draw text or quads here.
+    pub fn paint_video_progress(
+        &mut self,
+        position: f64,
+        cx: &mut App,
+        paint: impl Fn(f64, &mut Window, &mut App) -> bool + 'static,
+    ) {
+        self.invalidator.debug_assert_paint();
+        let start = self.next_frame.scene.len();
+        paint(position, self, cx);
+        let mask = self.content_mask();
+        let opacity = self.element_opacity();
+        let end = self.next_frame.scene.len();
+        self.next_frame.video_progress.push(VideoProgressPaint {
+            range: start..end,
+            mask,
+            opacity,
+            paint: Box::new(paint),
+        });
+    }
+
+    /// Repaint the clock and progress bars between video frames. Keep the
+    /// original scene intact on failure so the caller can request a full draw.
+    pub fn update_video_progress(&mut self, position: f64, cx: &mut App) -> bool {
+        if self.invalidator.is_dirty()
+            || !self.invalidator.not_drawing()
+            || self.rendered_frame.scene.gpu_texture_sprites.len() != 1
+            || self.rendered_frame.video_progress.is_empty()
+            || self.next_frame.scene.len() != 0
+        {
+            return false;
+        }
+        let paints = mem::take(&mut self.rendered_frame.video_progress);
+        let layout = self.text_system().layout_index();
+        self.invalidator.set_phase(DrawPhase::Paint);
+        let mut cursor = 0;
+        let valid = paints.iter().all(|part| {
+            self.next_frame.scene.replay(cursor..part.range.start, &self.rendered_frame.scene);
+            cursor = part.range.end;
+            let fits = self.with_content_mask(Some(part.mask.clone()), |window| {
+                window.with_element_opacity(Some(part.opacity), |window| {
+                    (part.paint)(position, window, cx)
+                })
+            });
+            // Cached views retain indices into the original paint operations.
+            fits && self.next_frame.scene.len() == cursor
+        });
+        self.invalidator.set_phase(DrawPhase::None);
+        self.text_system().truncate_layouts(layout);
+        self.rendered_frame.video_progress = paints;
+        if valid {
+            let scene = &mut self.rendered_frame.scene;
+            self.next_frame.scene.replay(cursor..scene.len(), scene);
+            self.next_frame.scene.finish();
+            mem::swap(scene, &mut self.next_frame.scene);
+            self.needs_present.set(true);
+        }
+        self.next_frame.scene.clear();
+        valid
     }
 
     /// Reuse a clean scene for a new frame of its sole video surface. The two

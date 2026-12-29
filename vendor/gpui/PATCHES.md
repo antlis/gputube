@@ -7,3 +7,12 @@ Patched from crates.io gpui 0.2.2 (see git diff against the crate):
 - `src/window.rs`: on Linux, skip input keep-alive presentations when the current
   scene contains a shared video texture. New video frames request presentation
   explicitly. Dirty UI, forced draws and platform presentation requests still run.
+- `src/gpu_texture.rs` and `src/platform/blade/blade_renderer.rs`: opt-in Linux
+  frame timings for shared video textures. `src/window.rs` records redraw decisions
+  and `src/platform/linux/x11/client.rs` measures periodic refresh lateness and
+  event processing. See the texture research note for
+  `GPUTUBE_FRAME_TRACE=1` and interpretation of the timestamps.
+- `src/window.rs`: record fixed-layout video progress painters with the current
+  frame. For a clock-only update, replay the scene around those ranges, restore
+  clipping and opacity, and swap only after validating the paint counts. No
+  changes to element layout, hit testing or texture ownership on this path.

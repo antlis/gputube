@@ -1,0 +1,190 @@
+"""Summarize one continuous GPU video playback. See docs/research/gpu-video-textures.md."""
+
+import argparse
+import math
+from bisect import bisect_right
+from pathlib import Path
+
+
+def report(label, samples):
+    if not samples:
+        return
+    values = sorted(samples)
+    quantiles = [values[math.ceil(q * len(values)) - 1] / 1000 for q in (.5, .95, .99, 1)]
+    print(f"{label:23} {len(values):5}", *(f"{v:8.2f}" for v in quantiles),
+          f"{sum(x > 25000 for x in values):6}")
+
+
+def gaps(timestamps):
+    return [b - a for a, b in zip(timestamps, timestamps[1:])]
+
+
+def refresh_report(ticks, decisions, draws):
+    """Match draws only inside their actual callback, for a single X11 window."""
+    if not ticks:
+        return
+    if len({t[0] for t in ticks}) != 1:
+        print("Multiple X11 windows in interval, skipping refresh attribution")
+        return
+    starts = [t[1] for t in ticks]
+    report("callback lateness", [t[2] for t in ticks])
+    report("callback gaps", gaps(starts))
+    report("X event processing", [t[4] - t[3] for t in ticks])
+    overruns = sum(end - start + late >= period
+                   for _, start, late, _, end, period in ticks)
+    print(f"Callbacks reaching the next deadline: {overruns}")
+    paths = {"redraw": [], "present": [], "keep-alive": []}
+    delayed = []
+    for i, (_, draw, _, _, submitted, _) in enumerate(draws):
+        j = bisect_right(starts, draw) - 1
+        if j < 0:
+            continue
+        _, start, late, refreshed, _, _ = ticks[j]
+        decision, path = decisions.get(draw, (0, None))
+        if not (start <= decision <= draw <= refreshed):
+            continue
+        paths[path].append(draw - decision)
+        if i and submitted - draws[i - 1][4] > 25000:
+            previous = draws[i - 1][4]
+            between = j - bisect_right(starts, previous)
+            delayed.append((path, late, decision - start, draw - decision, between))
+    for path, samples in paths.items():
+        report(path + " to Blade", samples)
+    if delayed:
+        print(f"Long submission gaps matched to callbacks: {len(delayed)} "
+              f"(full redraws: {sum(d[0] == 'redraw' for d in delayed)})")
+        print(f"Gaps with an intervening refresh and no video submission: "
+              f"{sum(d[4] > 0 for d in delayed)}")
+        for i, label in enumerate(("late wake", "before decision", "decision to Blade"), 1):
+            report(label, [row[i] for row in delayed])
+
+
+def pause_report(events, draws):
+    """Time isolated local toggles. A timer or a second key can win the race."""
+    if not any(stage == "toggle" for _, stage in events):
+        return
+    # Worker and UI log lines can arrive out of clock order.
+    timeline = sorted(events + [(draw, "draw") for _, draw, *_ in draws])
+    submitted = {draw: end for _, draw, _, _, end, _ in draws}
+    steps = ("toggle", "event", "wake", "query", "reply", "notify", "view", "draw")
+    state = target = None
+    samples = []
+    pending = []
+    toggles = 0
+    for at, stage in timeline:
+        if stage == "toggle":
+            toggles += 1
+            target = {"playing": "paused", "paused": "playing"}.get(state)
+            pending = [at] if target else []
+            continue
+        if stage in ("playing", "paused"):
+            state = stage
+            if state != target:
+                continue
+            stage = "view"
+        if not pending:
+            continue
+        if stage == steps[len(pending)]:
+            pending.append(at)
+            if stage == "draw":
+                samples.append([*pending, submitted[at]])
+                pending = []
+        elif stage in ("event", "wake", "view"):
+            # Ambiguous notification or another path already changed the UI.
+            pending = []
+    print(f"Pause feedback: {len(samples)}/{toggles} complete event-driven toggles")
+    for i, label in enumerate(("toggle to event", "event to UI wake", "dispatch query",
+                               "state IPC", "reply to notify", "wait for view",
+                               "view to Blade", "draw through submit")):
+        report(label, [row[i + 1] - row[i] for row in samples])
+    report("event to submitted", [row[-1] - row[1] for row in samples])
+
+
+def summarize(lines, start, end, present=None):
+    # One player per log. Repeated UI draws may carry the same texture sequence.
+    pause = []
+    ticks = []
+    decisions = {}
+    decision = None
+    frames = {}
+    draws = []
+    seen = set()
+    for line in lines:
+        if line.startswith("video-pause "):
+            _, stage, us = line.split()
+            if start <= int(us) < end:
+                pause.append((int(us), stage))
+        elif line.startswith("video-tick "):
+            tick = tuple(map(int, line.split()[1:]))
+            if tick[3] >= start and tick[1] < end:
+                ticks.append(tick)
+        elif line.startswith("video-decision "):
+            _, at, redraw, present_requested, keep_alive = line.split()
+            path = ("redraw" if redraw == "true" else
+                    "present" if present_requested == "true" else "keep-alive")
+            decision = (int(at), path) if "true" in (redraw, present_requested, keep_alive) else None
+        elif line.startswith("video-frame "):
+            _, seq, requested, render, ready, adopted = line.split()
+            frames[int(seq)] = tuple(map(int, (requested, render, ready, adopted)))
+        elif line.startswith("video-draw "):
+            _, seq, _number, draw, acquired, submit, submitted, done = line.split()
+            if decision:
+                decisions[int(draw)] = decision
+                decision = None
+            if int(submitted) < start:
+                seen.add(int(seq))
+            elif int(submitted) < end:
+                draws.append(tuple(map(int, (seq, draw, acquired, submit, submitted, done))))
+    if not draws:
+        raise ValueError("No video draws in this interval. Check GPUTUBE_FRAME_TRACE=1.")
+    fresh = []
+    late = []
+    for idx, (seq, draw, *rest) in enumerate(draws):
+        if seq in frames and seq not in seen and frames[seq][-1] <= draw:
+            seen.add(seq)
+            fresh.append((*frames[seq], draw, *rest))
+            # Compare with the immediately preceding submission, including UI redraws.
+            if idx:
+                previous = draws[idx - 1][4]
+                if draws[idx][4] - previous > 25000:
+                    ready, adopted = frames[seq][-2:]
+                    late.append((max(0, ready - previous), adopted - ready, draw - adopted))
+    print(f"{len(draws)} draws, {len(fresh)} matched first draws in interval")
+    print("stage (ms)                  n      p50      p95      p99      max    >25")
+    for i, label in enumerate(("update to render", "mpv render + flush", "ready to adoption",
+                               "adoption to draw", "start + acquire", "encode", "submit + present",
+                               "cleanup + prior wait")):
+        report(label, [f[i + 1] - f[i] for f in fresh if f[i]])
+    for i, label in ((2, "ready gaps"), (7, "new submission gaps")):
+        report(label, gaps([f[i] for f in fresh]))
+    report("all submission gaps", gaps([d[4] for d in draws]))
+    if late:
+        print(f"Before {len(late)} long gaps ending in a new frame:")
+        for i, label in enumerate(("wait for ready", "ready to adoption", "adoption to draw")):
+            report(label, [row[i] for row in late])
+    refresh_report(ticks, decisions, draws)
+    pause_report(pause, draws)
+    if present is not None:
+        timestamps = []
+        skips = 0
+        for line in present:
+            receipt, ust, _msc, mode, _serial = line.split()
+            if start <= float(receipt) * 1e6 < end:
+                if int(mode) == 2:
+                    skips += 1
+                else:
+                    timestamps.append(int(ust))
+        print(f"X Present: {len(timestamps)} non-skipped, {skips} skipped")
+        report("X non-skipped gaps", gaps(timestamps))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("log", type=Path)
+    parser.add_argument("--present", type=Path)
+    parser.add_argument("--start", type=float, default=0, help="CLOCK_MONOTONIC seconds")
+    parser.add_argument("--end", type=float, default=math.inf, help="CLOCK_MONOTONIC seconds")
+    args = parser.parse_args()
+    with args.log.open(errors="replace") as log:
+        summarize(log, args.start * 1e6, args.end * 1e6,
+                  args.present.read_text().splitlines() if args.present else None)

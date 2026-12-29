@@ -104,6 +104,22 @@ pub(crate) fn playback_error_report(video: &Video, error: &PlaybackError) -> Str
     out
 }
 
+/// A wake can outlive its mpv instance. Accept only a live snapshot of the
+/// displayed file. Leave position, actions and other state for the regular tick.
+pub(super) fn confirm_pause(
+    current: &mut player::State,
+    sample: &player::State,
+    native_source: Option<&str>,
+) -> bool {
+    // SABR replaces the transport path with the YouTube URL on regular ticks.
+    let expected = native_source.unwrap_or(&current.path);
+    if !sample.playing || sample.idle || sample.path.is_empty() || sample.path != expected {
+        return false;
+    }
+    current.paused = sample.paused;
+    true
+}
+
 /// Bound startup IPC only. Slow connections fall back to the normal cadence.
 pub(super) fn poll_delay(loading: bool, elapsed: Duration, until_tick: Duration) -> Duration {
     if !loading || elapsed >= Duration::from_secs(3) { return until_tick; }
@@ -553,7 +569,8 @@ impl GpuTube {
                 self.gpu_cleanups.push(cleanup);
             }
         }
-        let (embed, reason) = Embed::new(false, self.gpu_wake.clone(), None);
+        let (embed, reason) =
+            Embed::new(false, self.gpu_wake.clone(), self.wake_poll.clone(), None);
         if let Some(reason) = reason {
             self.gpu_fallback = Some(reason);
         }
@@ -572,8 +589,12 @@ impl GpuTube {
 
     fn init_embed(&mut self) {
         if self.embed.is_none() {
-            let (embed, fallback) =
-                Embed::new(self.gpu_opt_in, self.gpu_wake.clone(), self.gpu_uuid);
+            let (embed, fallback) = Embed::new(
+                self.gpu_opt_in,
+                self.gpu_wake.clone(),
+                self.wake_poll.clone(),
+                self.gpu_uuid,
+            );
             if let Some(reason) = fallback {
                 self.gpu_fallback = Some(reason);
             }
@@ -1116,6 +1137,69 @@ mod tests {
 
     fn buffering() -> player::State {
         player::State { path: "stream".into(), paused_for_cache: true, duration: 60., ..Default::default() }
+    }
+
+    #[test]
+    fn pause_confirmation_only_updates_the_current_files_pause_flag() {
+        let mut current = player::State {
+            path: "current".into(),
+            playing: true,
+            position: 15.,
+            ..Default::default()
+        };
+        let original = current.clone();
+        let mut sample = player::State {
+            paused: true,
+            position: 18.,
+            action: "next".into(),
+            ..current.clone()
+        };
+        assert!(confirm_pause(&mut current, &sample, None));
+        assert_eq!(
+            current,
+            player::State {
+                paused: true,
+                ..original.clone()
+            }
+        );
+        sample.paused = false;
+        assert!(confirm_pause(&mut current, &sample, None));
+        assert_eq!(current, original);
+
+        sample.paused = true;
+        let stream = player::State {
+            path: "edl://stream".into(),
+            ..sample.clone()
+        };
+        assert!(!confirm_pause(&mut current, &stream, Some("edl://other")));
+        assert!(!confirm_pause(&mut current, &sample, Some(&stream.path)));
+        assert_eq!(current, original);
+        let mut native = original.clone();
+        assert!(confirm_pause(&mut native, &stream, Some(&stream.path)));
+        assert!(native.paused);
+        assert_eq!(native.path, original.path);
+
+        for invalid in [
+            player::State {
+                path: "replaced".into(),
+                ..sample.clone()
+            },
+            player::State {
+                path: String::new(),
+                ..sample.clone()
+            },
+            player::State {
+                playing: false,
+                ..sample.clone()
+            },
+            player::State {
+                idle: true,
+                ..sample
+            },
+        ] {
+            assert!(!confirm_pause(&mut current, &invalid, None));
+            assert_eq!(current, original);
+        }
     }
 
     #[test]

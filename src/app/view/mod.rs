@@ -44,6 +44,9 @@ fn filter_choice(
 
 impl Render for GpuTube {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(state) = &self.state {
+            crate::platform::trace_pause(if state.paused { "paused" } else { "playing" });
+        }
         if !self.startup_first_paint_scheduled {
             self.startup_first_paint_scheduled = true;
             cx.on_next_frame(window, |_, _, _| crate::backend::startup::first_paint());

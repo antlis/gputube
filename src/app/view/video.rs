@@ -1,6 +1,55 @@
 use super::*;
 use crate::backend::sponsorblock;
 
+/// Keep the track's geometry stable while only the filled portion changes.
+pub(super) fn progress_fill(position: f64, duration: f64) -> impl IntoElement + Styled {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            let color = themed(ACCENT_TEXT);
+            window.paint_video_progress(position, cx, move |seconds, window, _| {
+                let mut fill = bounds;
+                fill.size.width *= (seconds / duration).clamp(0., 1.) as f32;
+                window.paint_quad(gpui::fill(fill, color));
+                true
+            });
+        },
+    )
+}
+
+pub(super) fn playback_clock(
+    position: f64,
+    format: impl Fn(f64) -> String + 'static,
+) -> impl IntoElement {
+    let initial = format(position);
+    div()
+        .relative()
+        // Let normal GPUI text layout reserve the exact space used by the clock.
+        .child(div().opacity(0.).child(initial))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    let style = window.text_style();
+                    let size = style.font_size.to_pixels(window.rem_size());
+                    let height = window.line_height();
+                    window.paint_video_progress(position, cx, move |seconds, window, cx| {
+                        let label = format(seconds);
+                        let run = style.to_run(label.len());
+                        let line =
+                            window
+                                .text_system()
+                                .shape_line(label.into(), size, &[run], None);
+                        let fits = line.width <= bounds.size.width + px(1.);
+                        line.paint(bounds.origin, height, window, cx).is_ok() && fits
+                    });
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+}
+
 /// Display counts beside the vote buttons when either is shown; otherwise keep the text line.
 fn vote_parts(votes: Option<(u64, u64)>, show_like: bool, show_dislike: bool) -> (Option<u64>, Option<u64>, Option<String>) {
     match votes {
@@ -32,6 +81,7 @@ impl GpuTube {
         let title_size = if self.cinematic { 24. } else { TEXT_TITLE };
         let resume = self.history.position(&video.id);
         let screen = self.screen(&video, false, cx);
+        let gpu = self.embed.as_ref().is_some_and(|e| e.borrow().draws_in_gpui());
         let cast_status = self.casting.as_ref().map(|c| c.status.clone());
         let (pos, dur, paused, active) = match (&cast_status, &self.state) {
             (Some(Some(c)), _) => (c.position, c.duration, c.paused, true),
@@ -81,13 +131,12 @@ impl GpuTube {
             })
         };
 
-        div()
-            .size_full()
+        // Keep the picture fixed while wrapped actions and controls scroll below it.
+        let details = div()
             .flex()
             .flex_col()
             .gap_3()
-            .p(px(pad))
-            .child(screen)
+            .flex_none()
             .child({
                 // A DeArrow title, with YouTube's own under it, small.
                 let (title, original) = self.shown_title(&video, cx);
@@ -303,7 +352,12 @@ impl GpuTube {
                 d.child(div().id("inline-seek").relative().h(px(14.)).flex_none().py(px(5.)).cursor_pointer()
                     .child(canvas(move |b, _, _| track.set(b), |_, _, _, _| {}).absolute().inset_0())
                     .child(div().relative().size_full().bg(themed(BORDER))
-                        .child(div().h_full().w(relative((pos / dur).clamp(0., 1.) as f32)).bg(themed(ACCENT_TEXT)))
+                        .child(if gpu {
+                            progress_fill(pos, dur).size_full().into_any_element()
+                        } else {
+                            div().h_full().w(relative((pos / dur).clamp(0., 1.) as f32))
+                                .bg(themed(ACCENT_TEXT)).into_any_element()
+                        })
                         .children(segment_spans.iter().map(|span| {
                             div().absolute().top_0().left(relative(span.start)).w(relative((span.end - span.start).max(0.))).h_full()
                                 .bg(rgb(span.color)).opacity(0.7)
@@ -345,7 +399,16 @@ impl GpuTube {
                                 .px_1()
                                 .text_xs()
                                 .text_color(themed(MUTED))
-                                .child(format!("{} / {}", fmt_duration(pos), fmt_duration(dur))),
+                                .child(if gpu {
+                                    let duration = fmt_duration(dur);
+                                    playback_clock(pos, move |seconds| {
+                                        format!("{} / {duration}", fmt_duration(seconds))
+                                    })
+                                    .into_any_element()
+                                } else {
+                                    format!("{} / {}", fmt_duration(pos), fmt_duration(dur))
+                                        .into_any_element()
+                                }),
                         )
                     })
                     .child(
@@ -417,7 +480,23 @@ impl GpuTube {
                             .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.cycle_speed(cx)),
                     )
                     .when(self.settings.volume_control, |d| d.child(self.volume_bar(cx)))
-            ))
+            ));
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p(px(pad))
+            .child(screen.min_h(relative(0.35)))
+            .child(
+                div()
+                    .id(SharedString::from(format!("player-details-{}", video.id)))
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(details)
+                    .scrollbar(self.settings.scrollbars),
+            )
     }
 
     /// Mute button and a ten-step volume bar (click a step to set the volume).

@@ -762,10 +762,29 @@ impl GpuTube {
             let mut delay = normal;
             loop {
                 let timer = cx.background_executor().timer(delay);
-                futures_lite::future::or(async { let _ = wake.recv().await; }, async { timer.await; }).await;
-                let Ok((attempt, poller)) = this.update(cx, |this, _| (this.load_attempt, this.player.poller())) else { break };
+                let woken = futures_lite::future::or(async { wake.recv().await.is_ok() }, async {
+                    timer.await;
+                    false
+                })
+                .await;
+                let Ok((attempt, poller)) =
+                    this.update(cx, |this, _| (this.load_attempt, this.player.poller()))
+                else {
+                    break;
+                };
                 let state = match poller {
-                    Some(poller) => blocking::unblock(move || poller.query()).await,
+                    Some(poller) => {
+                        if woken {
+                            platform::trace_pause("wake");
+                        }
+                        blocking::unblock(move || {
+                            platform::trace_pause("query");
+                            let state = poller.query();
+                            platform::trace_pause("reply");
+                            state
+                        })
+                        .await
+                    }
                     None => None,
                 };
                 let Ok(next) = this.update_in(cx, |this, window, cx| {
@@ -773,12 +792,45 @@ impl GpuTube {
                     if attempt != this.load_attempt {
                         return Duration::ZERO;
                     }
-                    let ready = this.loading && state.as_ref().is_some_and(|s| {
-                        let url = this.current.as_ref().map(|v| this.media_path(v));
-                        let url = this.player.native.as_ref().and_then(|session| session.source.clone()).or(url);
-                        playback::load_finished(s, url.as_deref(), this.load_started.elapsed())
-                    });
-                    let ready = ready || this.player.native.as_ref().is_some_and(|session| session.bootstrap_complete());
+                    let ready = this.loading
+                        && state.as_ref().is_some_and(|s| {
+                            let url = this.current.as_ref().map(|v| this.media_path(v));
+                            let url = this
+                                .player
+                                .native
+                                .as_ref()
+                                .and_then(|session| session.source.clone())
+                                .or(url);
+                            playback::load_finished(s, url.as_deref(), this.load_started.elapsed())
+                        });
+                    let ready = ready
+                        || this
+                            .player
+                            .native
+                            .as_ref()
+                            .is_some_and(|session| session.bootstrap_complete());
+                    // A pause property change wakes the same serialized poller
+                    // as startup. Redraw even if a CLI command predicted the value.
+                    if woken
+                        && !ready
+                        && !this.loading
+                        && this.casting.is_none()
+                        && let (Some(current), Some(sample)) = (&mut this.state, &state)
+                        && playback::confirm_pause(
+                            current,
+                            sample,
+                            this.player
+                                .native
+                                .as_ref()
+                                .and_then(|s| s.source.as_deref()),
+                        )
+                    {
+                        if let Some(session) = this.player.native.as_mut() {
+                            session.paused = sample.paused;
+                        }
+                        platform::trace_pause("notify");
+                        cx.notify();
+                    }
                     // Keep the normal cadence for history saves, feeds and other maintenance.
                     if ready || last_tick.elapsed() >= normal {
                         this.tick(state, window, cx);
@@ -1349,10 +1401,25 @@ impl GpuTube {
             // mpv kept its old frame while the new video loaded; now show the new one.
             self.hide_while_loading = false;
         }
+        let mut progress = None;
         let changed = was_loading != self.loading
             || match (&state, &self.state) {
-                (Some(a), Some(b)) => a.position as u64 != b.position as u64 || a.paused != b.paused
-                    || a.chapters != b.chapters,
+                (Some(a), Some(b)) => {
+                    let controls = a.paused != b.paused
+                        || a.chapters != b.chapters
+                        || a.duration != b.duration
+                        || a.ended != b.ended
+                        || a.sub_on != b.sub_on
+                        || a.muted != b.muted
+                        // History membership can change between integer clock ticks.
+                        || (a.position > 30.) != (b.position > 30.)
+                        || (a.position > a.duration - 15.) != (b.position > b.duration - 15.);
+                    let moved = a.position as u64 != b.position as u64;
+                    if moved && !controls && self.can_repaint_progress(b, a) {
+                        progress = Some(a.position);
+                    }
+                    controls || moved
+                }
                 (a, b) => a.is_some() != b.is_some(),
             };
         // A seek the bar showed ahead of mpv is over (or failed): follow mpv again.
@@ -1368,8 +1435,35 @@ impl GpuTube {
             self.fetch_missing_chapters(cx);
         }
         self.sync_embed();
-        if changed {
+        if changed && !progress.is_some_and(|pos| window.update_video_progress(pos, cx)) {
             cx.notify();
         }
+    }
+
+    fn can_repaint_progress(&self, old: &player::State, new: &player::State) -> bool {
+        // A normal draw handles seeks, timed lists, history membership changes,
+        // and a wider clock. Periodic layout also bounds the text layout cache.
+        let second = new.position as u64;
+        let previous = old.position as u64;
+        new.playing
+            && !new.paused
+            && !new.ended
+            && !new.seeking
+            && !old.seeking
+            && new.duration > 0.
+            && old.path == new.path
+            && second == previous.saturating_add(1)
+            && previous > 0
+            && second % 60 != 0
+            && self.picker.is_none()
+            && self.closing_picker.is_none()
+            && self.seek_target.is_none()
+            && self.casting.is_none()
+            && !self.pip
+            && !self.loading
+            && self
+                .embed
+                .as_ref()
+                .is_some_and(|e| e.borrow().draws_in_gpui())
     }
 }

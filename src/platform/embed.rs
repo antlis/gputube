@@ -712,16 +712,17 @@ impl Embed {
     pub fn new(
         gpu: bool,
         wake: async_channel::Sender<()>,
+        wake_poll: async_channel::Sender<()>,
         gpu_uuid: Option<[u8; 16]>,
     ) -> (Option<Self>, Option<String>) {
-        let _ = (&wake, gpu_uuid);
+        let _ = (&wake, &wake_poll, gpu_uuid);
         #[cfg(not(target_os = "linux"))]
         let fallback = gpu.then(|| "GPU video textures are not implemented on this platform".to_string());
         #[cfg(target_os = "linux")]
         let mut fallback = None;
         #[cfg(target_os = "linux")]
         if gpu {
-            match crate::platform::gpu_video::GpuVideo::new(wake, gpu_uuid) {
+            match crate::platform::gpu_video::GpuVideo::new(wake, wake_poll, gpu_uuid) {
                 Ok(video) => return (Some(Self::Gpu(video)), fallback),
                 Err(e) => {
                     eprintln!("gputube: GPU video unavailable ({e}); using native playback");

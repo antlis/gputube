@@ -120,6 +120,446 @@ Two timing experiments were discarded:
   increased the 99th-percentile gap from 26.7 to 28.4 ms. The production code
   leaves mpv's timing and GPU synchronization intact.
 
+### 1080p60 on a physical X11 desktop
+
+Release `dcd62e7`, Intel UHD 620, VAAPI, local 60 fps H.264 test pattern,
+null audio, 1920×1080 texture slots. The laptop ran i3 and Picom on a 60 Hz
+panel. The control used i3 in Xwayland on headless Weston. Both used a test
+profile with 78% of the right column allocated to the player. Each row is
+one 8–9 second sample after settling, in playback order.
+
+| Desktop and window | Non-skipped presents/s | X11 skips | p95 gap | Gaps >25 ms | mpv frame drops | App CPU (one core) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Laptop tiled 1920×1062 | 59.62 | 1 | 16.68 ms | 3 | 3 | 17.3% |
+| Laptop floating 1280×900 | 55.97 | 36 | 33.33 ms | 35 | 0 | 19.2% |
+| Laptop tiled again (lost focus) | 58.17 | 12 | 16.68 ms | 16 | 4 | 22.4% |
+| Control tiled 1920×1080 | 59.80 | 0 | 17.01 ms | 2 | 1 | 16.3% |
+| Control floating 1280×900 | 59.29 | 0 | 18.79 ms | 17 | 5 | 13.0% |
+| Control tiled again | 59.57 | 0 | 16.93 ms | 5 | 3 | 18.9% |
+
+Count X Present pixmap completions on the app window, excluding Skip mode,
+and divide by elapsed time. Measure gaps between those remaining events using
+their server timestamps. The laptop used Copy mode. The control switched from
+Flip to Copy when floating. Completions can repeat content or share a refresh.
+They do not measure final panel scanout. All six samples had zero decoder drops.
+
+At 60 Hz a frame has about 16.7 ms. In the floating laptop sample, counting
+all 514 events would suggest 60/s. Only 478 completed without a skip, and
+35 gaps lasted longer than 25 ms. mpv alone missed this symptom. The next
+timing test should correlate texture readiness, GPUI submissions and X Present
+completion serials before changing the decoder or render lead.
+
+**Keyboard check.** In a separate focused, tiled run, eight seconds without
+input averaged 59.41 non-skipped presentations/s with five gaps over 25 ms.
+Eight seconds of targeted Shift key events roughly four times per second
+averaged 59.57/s with four such gaps. Both had a 16.68 ms p95. The run
+terminated before the second pair. This single pair cannot establish a
+keyboard effect or a regression against the previous build.
+
+**Separate resize failure.** With the UI test fixture's usual 45% player
+allocation, a long title and wrapped controls left almost no visible video at
+1280×900. Two floating samples fell to roughly one presentation per second.
+In one run the rate went from 59.2 to 0.9 and back to 59.1 when tiled again.
+X11 reported the floating window as unobscured. Increasing the allocation to
+78% restored a visible picture at the same window size. The picture was the only flexible child
+with a zero minimum height. Wrapped controls could consume all available space.
+
+The split player now reserves at least 35% of its inner height for the picture
+and scrolls overflowing details and controls below it. A private Xwayland
+replay at 1280×900, 1.6× scale and 45% player allocation showed no picture on
+the old release. The updated debug build kept a moving test pattern visible
+while scrolling to the transport controls. The GPU suite checks picture
+orientation, aspect and a minimum 50 px pattern height at 900×550 before
+resizing back. This verifies layout recovery. The physical display timing
+table above predates the fix.
+
+### Tracing frame pacing on Linux
+
+Set `GPUTUBE_FRAME_TRACE=1` for one playback session. The default is off.
+Redirect stderr to a local file. Writing to a slow terminal can stall playback.
+Keep the file private because other app diagnostics also use stderr.
+
+```sh
+GPUTUBE_GPU_VIDEO=1 GPUTUBE_FRAME_TRACE=1 target/debug/gputube 2>frames.log
+python3 scripts/frame_trace.py frames.log
+```
+
+On X11, optionally record Present completions in another terminal. Use the
+numeric window ID of the player. Stop the observer with Ctrl+C after sampling.
+This helper requires the xcb and xcb-present development packages.
+
+```sh
+cc scripts/x11_present.c -o /tmp/x11-present $(pkg-config --cflags --libs xcb-present xcb)
+/tmp/x11-present "$WINDOW_ID" >present.times
+python3 scripts/frame_trace.py frames.log --present present.times --start "$START" --end "$END"
+```
+
+Use the same interval for both logs. START and END are monotonic seconds
+(`python3 -c 'import time; print(time.monotonic())'`). Exclude startup and
+resize transitions for steady-state tests. Analyze one player session at a
+time because sequence numbers restart. The app records use microseconds.
+
+```text
+mpv update observed -> slot available -> render + GL flush -> UI adopts
+                                                        | texture sequence
+                                                        v
+                      Blade draw -> acquire -> encode -> submit -> prior GPU wait
+
+X11 observer         pixmap completions, skips and refresh counters
+```
+
+- `video-frame` records sequence, first pending update, render start, texture
+  publication time and adoption. A zero update timestamp can occur on a resize
+  redraw. The first interval includes scheduling, metadata and slot waits.
+  mpv can pace inside render. GL flush queues work and leaves GPU completion
+  to the semaphore.
+- `video-draw` records sequence, draw number, draw start, acquired, submit
+  start, submit return and end of the prior-frame wait. Repainting an overlay
+  can reuse a sequence. A draw can include time blocked inside the driver.
+- `video-decision` records when GPUI chose a path after running next-frame
+  callbacks, followed by full redraw, presentation requested and input
+  keep-alive flags. The analyzer counts the path only if Blade actually drew.
+- `video-tick` records X11 window ID, timer callback start, lateness relative
+  to its scheduled deadline, end of refresh, end of X event processing and
+  nominal refresh period. Subtract lateness from start to recover the deadline.
+  A callback finishing beyond the next deadline can make the timer skip a tick.
+  The analyzer matches decisions to draws inside the refresh interval and
+  skips attribution when multiple X11 windows appear. It reports long gaps
+  with an intervening refresh separately from late callback starts.
+- The observer records local receipt seconds, server timestamp in microseconds,
+  refresh counter, mode and X11 serial. The analyzer uses receipt time to select
+  the interval and server timestamps for gaps. It excludes Skip completions.
+  X11 serials and texture sequences are independent. Compare distributions
+  across stages without pairing individual events by index.
+
+#### Follow-up after the resize fix
+
+The instrumented debug build played a local 1080p60 H.264 pattern through
+VAAPI with 45% player allocation. Both laptop samples were unfocused, on the
+same Intel UHD 620 and 60 Hz desktop. The 1280×900 screenshot confirmed the
+picture remained visible. Focus, build profile and tracing differ from the
+earlier release samples, so use this run for diagnosis only.
+
+| Window | Seconds | Draws | X non-skipped/s | Submission gaps >25 ms | X gaps >25 ms | mpv drops |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1920×1062 tiled | 8.71 | 517 | 59.33 | 6 | 5 | 4 |
+| 1280×900 floating | 8.65 | 511 | 59.10 | 10 | 8 | 7 |
+
+Every draw matched a distinct frame sequence. Neither sample had decoder
+drops or X11 skips. In all 16 long submission gaps, the next texture was
+ready within 1.72 ms of the previous submission. For 15 of them, adoption
+followed within 0.2 ms and the wait from adoption to Blade draw lasted
+23.6–34.3 ms. In the remaining case adoption took 33.74 ms. Typical
+adoption-to-draw time was 14.2 ms. Pipeline stages overlap across frames,
+so summing median waits would give a misleading frame time.
+
+These results point to draw scheduling. Trace the X11 refresh deadline,
+actual callback time and GPUI redraw decision next. Check whether a late
+timer, a busy UI thread or a deferred redraw accounts for each gap before
+changing refresh policy. Repeat in focused release builds. The earlier
+X11 skips did not recur here and their cause remains open.
+
+#### Release timing by refresh path
+
+Same Intel GPU, local 1080p60 VAAPI pattern, 45% player allocation and tracing.
+Each row covers 12.1–12.5 seconds after warmup. The isolated Xwayland window
+held focus at 1.6× scale. The laptop test started focused but had lost focus
+by both sample starts. Use the rows to localize delays within each environment.
+
+| Release run | Callback lateness p95 | Full redraw median | Existing scene median | Long submissions ending in redraw / total | X11 skips |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Xwayland tiled | 0.17 ms | 10.69 ms | 0.06 ms | 11 / 12 | 0 |
+| Xwayland floating | 0.16 ms | 10.46 ms | 0.07 ms | 10 / 10 | 0 |
+| Laptop tiled | 0.17 ms | 7.44 ms | 0.04 ms | 6 / 7 | 26 |
+| Laptop floating | 0.64 ms | 11.37 ms | 0.07 ms | 9 / 10 | 134 |
+
+Redraw and existing-scene times measure the decision through entry into
+Blade, excluding GPU work. A long submission interval exceeds 25 ms.
+The next refresh generally starts on time, but the UI work can delay submission
+by another 7–11 ms. The longest laptop redraw took 27.40 ms. Only two of 39
+long intervals had an intervening refresh without a video submission.
+
+Full redraws came about once a second. `GpuTube::tick` currently notifies the
+root view when the integer playback second changes. Isolate that progress
+update next. Check the timestamp, seek bar, timed overlays and subtitles
+before and after. Keep pause, seek, chapter and loading changes immediate.
+The trace establishes the cost of the redraw, but does not identify which
+notification triggered each one.
+
+X11 also skipped 134 presentations during the floating laptop sample with
+only ten long app-side intervals. That requires a separate presentation
+experiment. The display server can discard an older queued picture even
+when the app submits at a steady cadence.
+
+#### FIFO screening experiment
+
+Blade requests `DisplaySync::Recent` by default. The Vulkan backend prefers
+MAILBOX where supported. For a short comparison, only the child test process
+requested FIFO via `MESA_VK_WSI_PRESENT_MODE=fifo`. The app did not query the
+driver to verify the effective mode. FIFO queues pictures in order and may
+increase latency or block image acquisition.
+
+| Focused Xwayland | Default X gaps >25 ms / second | FIFO request X gaps >25 ms / second | FIFO request app gaps >25 ms |
+| --- | ---: | ---: | ---: |
+| Tiled | 14 / 12.34 s = 1.13 | 0 / 9.27 s = 0 | 2 |
+| Floating | 35 / 12.38 s = 2.83 | 2 / 9.32 s = 0.21 | 8 |
+
+Tiled acquisition p95 with FIFO requested reached 3.16 ms. All ten remaining
+long submission gaps ended in full redraws. In the unfocused laptop tiled
+sample there were zero skips and one long completion gap over 9.48 s.
+The workspace changed during the floating sample, so it was discarded.
+These single short runs do not establish input latency or consistent gains.
+Keep the default until repeated alternating trials cover floating playback,
+pause/seek response and UI latency. Avoid a system-wide Mesa override.
+
+#### Progress-only repaint
+
+On ordinary consecutive playback seconds the GPU player reuses the layout,
+hitboxes and event listeners. GPUI records the paint ranges for the clock,
+seek fill and active thumbnail during a full draw. It replays the surrounding
+scene into a scratch scene, paints the changed values under the original
+clip and opacity, sorts the batches and swaps the completed scene in. It
+still submits the scene through the usual renderer. This saves CPU layout
+work without changing how frames reach the display.
+
+```text
+mpv state changes
+  ├─ controls, seek, timed picker, history boundary or minute → normal redraw
+  └─ consecutive playback second
+       ├─ dirty window or missing video surface → normal redraw
+       └─ repaint fixed-size controls
+            ├─ wider label or changed paint count → discard and redraw
+            └─ same layout → present updated scene on the usual refresh
+```
+
+The thumbnail uses history progress. A transition into Continue Watching
+or the finished state can change the list itself and takes the full path.
+An open chapter or transcript picker still updates its active line normally.
+mpv continues to render the video and subtitles. A full layout at each minute
+limits the lifetime of per-second shaped text retained by the window cache.
+
+**Initial release comparison.** Focused Xwayland on Intel UHD 620 with VAAPI,
+a local 1080p60 H.264 pattern, 1.6× scale and a 78% player allocation to keep
+inline controls visible. Each build ran twice, in A/B then B/A order. Each
+run had about 12 seconds tiled and 12 seconds floating. Tracing was enabled.
+These samples precede the follow-up for the Continue Watching countdown.
+
+| Across four intervals per build | Before | Progress repaint |
+| --- | ---: | ---: |
+| Full redraws during playback | 50 | 5 |
+| App submission gaps over 25 ms | 16 | 2 |
+| X non-skipped completion gaps over 25 ms | 80 | 22 |
+| Tiled CPU, mean % of one core | 19.68 | 16.75 |
+| Floating CPU, mean % of one core | 17.22 | 19.20 |
+
+CPU varied by layout and X completion gaps varied between runs. One floating
+baseline accounted for 63 of the 80 long X gaps. The clearest result is fewer
+full draws. No change was made to the X11 refresh timer or Vulkan present mode.
+
+**Follow-up verification.** The active Continue Watching row now reserves
+space for a countdown alongside the truncated metadata. In a separate
+72-second fixture on the final debug and release builds, the row appeared after 30 seconds. Weston output
+showed 0:39, 0:35 and 0:33 remaining as the seek fill and both thumbnail
+strips advanced. Three external SRT cues appeared in order and cleared.
+Direct X11 window captures occasionally repeated an entire old frame under
+Xwayland, so use compositor screenshots for this check. The automated GPU
+suite also compares the elapsed clock and inline seek fill across two
+screenshots with no intervening input.
+
+#### Alternating presentation trials after the progress repaint
+
+Tested the same optimized release binary with the Mesa override unset and
+with `MESA_VK_WSI_PRESENT_MODE=fifo` set only for the test client. The
+override requests FIFO. The effective driver mode was not independently
+queried. All samples used a focused window in private i3 on Xwayland under
+headless Weston, Intel UHD 620, VAAPI, 1.6× scale, 78% player allocation,
+null audio and frame tracing. Nothing changed in the desktop configuration.
+
+Four paired runs used the order default/FIFO, FIFO/default, FIFO/default,
+default/FIFO. One interrupted pair was restarted and only complete pairs
+were counted. Each launch played a local 1080p60 H.264 pattern at 1×.
+After warmup, sample roughly nine seconds tiled (1920×1080), then nine
+seconds floating (1280×900) after allowing two seconds to settle. Count
+server gaps over 25 ms between consecutive non-skipped X Present
+completions. CPU is process time divided by measured wall time, as a
+percentage of one core. The two window sizes used Flip and Copy respectively.
+
+| Window and mode | Presents/s | X gaps >25 ms | App gaps >25 ms | mpv drops | CPU |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Tiled default | 59.97 | 3 | 3 | 2 | 23.76% |
+| Tiled FIFO request | 59.88 | 2 | 5 | 5 | 23.11% |
+| Floating default | 59.72 | 47 | 13 | 12 | 24.41% |
+| Floating FIFO request | 59.91 | 4 | 5 | 3 | 26.13% |
+
+Each row covers about 37.5 seconds. There were no decoder drops or
+X11 Skip completions. Long gaps can occur when completions bunch up.
+The four floating gap counts were 1, 26, 10, 10 for the default and
+1, 0, 2, 1 for FIFO. Removing the most extreme pair still leaves 21
+versus 4. In that extreme default run, 25 of the 561 completions shared
+a refresh counter with another completion. App submission gaps over 25 ms
+were zero in that same run.
+
+**Keyboard response.** While playing in the floating window, time from
+starting `xdotool key --delay 1` to an X11 root pixel changing at the
+expected location. Test eight open/close cycles and eight forward/back
+cycles per launch. Quick Jump covers the bright test patch and Escape
+reveals it. For seeks, use the Vim bindings period and comma. A central
+patch alternates white and green every ten seconds in the local clip,
+with H.264 keyframes every second. Require the destination color and
+record mpv's position. Reset to one second before each group. Poll with
+a 1.5 ms sleep between reads. Each cell below shows median / p95 in ms
+over 32 observations. These timings include key injection and X reads.
+They measure client-visible changes and exclude network delay and physical
+panel scanout.
+
+| Action | Default | FIFO request |
+| --- | ---: | ---: |
+| Open Quick Jump | 84.9 / 97.4 | 81.0 / 94.6 |
+| Close Quick Jump | 61.1 / 88.3 | 63.6 / 116.6 |
+| Seek forward 10 s | 81.3 / 115.7 | 81.4 / 124.5 |
+| Seek back 10 s | 74.4 / 113.1 | 75.8 / 110.4 |
+
+**Space key.** In a separate set of four launches (default, FIFO, FIFO,
+default), detect the switch between the Play triangle and Pause bars at a
+calibrated pixel, then confirm the expected mpv state. For 20 presses per
+direction per mode, the median pause/resume icon delays were 264/252 ms
+with the default and 254/261 ms with FIFO requested. The fixed 190 ms wait
+after each icon change can synchronize key events with the polling loop.
+
+A follow-up varied the wait between about 110 and 357 ms and queried
+mpv's pause flag over local IPC roughly every 5 ms until it changed.
+Each mode had ten pause and ten resume events. The medians below pool
+both directions. The last column is the median of paired differences.
+
+| Mode | Key to mpv state | Key to icon change | State to icon |
+| --- | ---: | ---: | ---: |
+| Default | 28 ms | 181 ms | 146 ms |
+| FIFO request | 24 ms | 209 ms | 182 ms |
+
+This measures the transport icon and mpv state, not the time when the
+picture or audio stopped. The normal player poll in `src/app/mod.rs` has
+a 250 ms cadence. `toggle_play` in `src/app/playback.rs` delegates to the
+player, and the icon reads the sampled state. The lag fits that cadence.
+The [pause experiment](#event-driven-pause-feedback) below isolates this
+delay and checks how the icon behaves when mpv changes state externally.
+
+**Decision.** Keep the current default. FIFO deserves a physical floating
+window trial. It reduced long X gaps in this setup, but increased floating
+CPU by 1.72 percentage points of one core. Tiled results were close and
+there was no consistent keyboard advantage. A focused hardware run should
+verify the active swapchain mode and measure input through display output
+before changing the policy. No global or application override was installed.
+
+#### Event-driven pause feedback
+
+Pressing Space reached mpv quickly. The icon could spend another quarter
+second waiting for the app to ask mpv what happened. On the GPU texture
+path, mpv now wakes the existing reader when its `pause` property changes.
+This also covers changes from another controller.
+
+```mermaid
+flowchart LR
+    A[Space or external control] --> B[mpv changes pause]
+    B --> C[Queue one wake]
+    C --> D[Read latest state in background]
+    D --> E{Same active video?}
+    E -->|Yes| F[Update pause flag and redraw]
+    E -->|No| G[Discard stale result]
+    H[250 ms timer] --> I[Regular player and history updates]
+```
+
+The render thread never waits for the UI. Several changes can share one
+pending wake because the reader asks for the latest value. The app checks
+the load generation and file path. For native SABR it checks the active
+transport address because the displayed URL has already been converted
+to the YouTube URL. The regular timer still handles history and feed work
+and recovers missed notifications. No faster idle timer is required.
+
+| Measured interval | Before median | After median | Before p95 | After p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Space to observed mpv state | 24.8 ms | 23.9 ms | 37.5 ms | 35.0 ms |
+| Observed state to icon | 152.6 ms | 46.4 ms | 280.0 ms | 74.2 ms |
+| Space to icon | 177.8 ms | 72.2 ms | 298.7 ms | 100.8 ms |
+
+Each row summarizes individual samples independently. At p95, 95% of
+keypresses had visible feedback within about 101 ms in the new build.
+The slowest took 114 ms, down from 330 ms.
+
+**Method.** Four release launches in old/new/new/old order, each with
+12 pause/resume pairs at varied intervals. All 48 samples per build
+captured both transitions. A focused 1280 × 900 floating window played
+the same local 1080p60 H.264 clip with VA-API and null audio on Intel
+UHD 620 under nested Xwayland. The presentation policy stayed unchanged.
+The probe timed simulated Space input, queried mpv over IPC and sampled
+a pixel that distinguishes the play triangle from the pause bars.
+These numbers include input injection and sampling delay. They measure
+client pixels and player state, leaving physical display timing, audio
+latency, live SABR and frame pacing unmeasured.
+
+**Additional checks.** All six bursts (34 presses total) settled on the
+expected icon and player state after 450 ms. Four external IPC changes
+appeared in 29–69 ms. An invalid pause value left both unchanged.
+A unit test covers matching and stale SABR addresses, idle samples and
+preserving unrelated state. The SABR address check was added after the
+local clip measurements.
+
+#### Where pause feedback spends time
+
+The previous 46 ms median from observed mpv state to icon varied between
+runs. Two fresh release launches with the same window and an independently
+generated 1080p60 fixture measured **29.5 ms** for that interval. Only
+diagnostics changed for this local path. These runs do not establish a
+speedup. The useful comparison is between stages of the same keypress.
+
+```mermaid
+flowchart LR
+    E[libmpv event drained] -->|5.1 ms| N[GPUI notified]
+    N -->|7.0 ms| V[Changed view starts]
+    V -->|4.8 ms| B[Blade starts draw]
+    B -->|0.4 ms| S[Submission returns]
+    S -->|9.1 ms| P[Icon pixel observed]
+```
+
+| Stage, 48 measured toggles | Median | p95 |
+| --- | ---: | ---: |
+| Simulated input to application toggle | 10.67 ms | 24.75 ms |
+| Toggle to pause event on render thread | 1.20 ms | 17.14 ms |
+| Event to UI wake | 0.11 ms | 13.35 ms |
+| Dispatch background query | 0.06 ms | 0.16 ms |
+| State IPC including parsing | 1.08 ms | 2.47 ms |
+| Reply to UI notification | 0.14 ms | 9.60 ms |
+| Notification to changed view | 7.02 ms | 14.67 ms |
+| View start to Blade draw | 4.77 ms | 12.22 ms |
+| Draw through submission return | 0.43 ms | 0.96 ms |
+| Submission return to sampled pixel | 9.13 ms | 15.21 ms |
+| **Pause event to sampled pixel** | **29.93 ms** | **42.57 ms** |
+| **Simulated input to sampled pixel** | **47.41 ms** | **73.66 ms** |
+
+Each percentile is computed independently. Long waits can occur on
+different sides of the query, so adding the individual medians misses
+some delay. The last stage includes queued GPU work, nested Xwayland
+presentation and pixel sampling. It does not isolate scanout. The event
+timestamp is when the render thread reads the change. The external IPC
+probe samples state independently and can observe it earlier or later.
+
+**Reproduce the internal trace on Linux.** Run one local GPU video in one
+window with `GPUTUBE_FRAME_TRACE=1` and stderr redirected to a file. Wait
+for steady playback, then alternate Space presses, letting each icon
+settle. Run `python3 scripts/frame_trace.py frames.log`. The pause section
+matches a toggle to the next property wake, query, notification, changed
+view and video submission. It reports the matched fraction. Use isolated
+inputs because events have no command IDs. An unrelated timer can update
+the icon first. The external key and pixel timings require a separate
+probe as described above. The table excludes two calibration presses per
+launch that also appear in the internal trace.
+
+**Next experiment.** Keep IPC and the presentation policy. Compare the
+current full view redraw with invalidating just the playback controls.
+Check whether the changed view reaches the same refresh deadline more
+often, and track CPU, video submission gaps and stale icons alongside
+latency. At 60 Hz one missed refresh costs about 16.7 ms. Reducing the
+1 ms state query alone offers little benefit unless it avoids that miss.
+
 ### Memory after seeking
 
 On glibc the renderer counts mpv seek events, including jumps issued via IPC. After

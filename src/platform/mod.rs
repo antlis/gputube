@@ -25,6 +25,19 @@ pub(crate) mod stubs;
 pub(crate) mod paths;
 pub(crate) mod process;
 
+/// Pause diagnostics share the frame trace's monotonic clock. No media identifiers.
+#[inline]
+pub(crate) fn trace_pause(_stage: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Write;
+        let us = gpui::video_trace_us();
+        if us != 0 {
+            let _ = writeln!(std::io::stderr(), "video-pause {_stage} {us}");
+        }
+    }
+}
+
 /// An in-process mpv host (Wayland subsurface or the GPU scene path). Plain mpv processes are
 /// controlled through their IPC socket instead.
 pub(crate) trait VideoHost: Send + Sync {

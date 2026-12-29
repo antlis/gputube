@@ -370,6 +370,7 @@ impl Mpv {
     }
 
     pub fn toggle_pause(&self) {
+        crate::platform::trace_pause("toggle");
         let _ = self.command(json!(["cycle", "pause"]));
     }
 

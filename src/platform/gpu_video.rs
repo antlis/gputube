@@ -571,8 +571,29 @@ struct SlotMeta {
     free: GpuTextureFree,
 }
 
+#[derive(Default, Clone, Copy)]
+struct FrameTiming {
+    requested: u64,
+    render: u64,
+    ready: u64,
+}
+
+impl FrameTiming {
+    fn adopted(self, seq: u32) {
+        if self.ready != 0 {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "video-frame {seq} {} {} {} {}",
+                self.requested, self.render, self.ready, gpui::video_trace_us(),
+            );
+        }
+    }
+}
+
 #[derive(Default)]
 struct SharedState {
+    timing: FrameTiming,
     /// GL renderer name, set by the render thread once EGL is initialized.
     renderer: Option<String>,
     /// Physical pane extent after the window scale has been applied once.
@@ -823,6 +844,7 @@ fn try_render(
     shared: &Arc<Mutex<SharedState>>,
     pending: &mut bool,
     slots_generation: u64,
+    requested: u64,
     wake: &async_channel::Sender<()>,
 ) {
     if !*pending {
@@ -871,6 +893,7 @@ fn try_render(
             let _ = wake.try_send(());
         }
     }
+    let render = gpui::video_trace_us();
     if let Err(e) = lib.render_to(
         playing.render,
         gl_slot.fbo as c_int,
@@ -898,9 +921,11 @@ fn try_render(
     }
     lib.render_report_swap(playing.render);
     gl_slot.free.set_ready();
+    let ready = gpui::video_trace_us();
     {
         let mut state = shared.lock().unwrap();
         if state.generation == slots_generation {
+            state.timing = FrameTiming { requested, render, ready };
             if let Some(pair) = &mut state.pending_register {
                 debug_assert_eq!(slot, 0);
                 pair.filled = true;
@@ -1070,6 +1095,7 @@ fn run_render_loop(
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     wake: async_channel::Sender<()>,
+    wake_poll: async_channel::Sender<()>,
     shared: Arc<Mutex<SharedState>>,
     alive: Arc<AtomicBool>,
 ) {
@@ -1081,10 +1107,14 @@ fn run_render_loop(
     let mut slots_size: Option<(u32, u32)> = None;
     let mut slots_generation = 0u64;
     let mut pending = false;
+    let mut requested = 0;
     let mut factory: Option<GpuTextureFactory> = None;
 
     let mut seeks = 0u8;
     while let Some(msg) = next_message(&rx, pending, &mut seeks) {
+        if !pending {
+            requested = 0;
+        }
         match msg {
             Msg::Quit => {
                 if let Some(p) = playing.take() {
@@ -1145,8 +1175,13 @@ fn run_render_loop(
                 };
                 // Clear before draining so a callback racing the drain queues another turn.
                 p.wake.queued.store(false, Ordering::Release);
-                pending |= l.render_update(p.render) & RENDER_UPDATE_FRAME != 0;
-                match l.drain_video_events(p.handle, &mut p.params) {
+                if l.render_update(p.render) & RENDER_UPDATE_FRAME != 0 {
+                    if !pending {
+                        requested = gpui::video_trace_us();
+                    }
+                    pending = true;
+                }
+                match l.drain_video_events(p.handle, &mut p.params, &wake_poll) {
                     Ok(count) => seeks = seeks.saturating_add(count),
                     Err(error) => {
                         shared.lock().unwrap().error = Some(error);
@@ -1224,6 +1259,7 @@ fn run_render_loop(
             &shared,
             &mut pending,
             slots_generation,
+            requested,
             &wake,
         );
     }
@@ -1340,7 +1376,11 @@ pub struct GpuVideo {
 }
 
 impl GpuVideo {
-    pub fn new(wake: async_channel::Sender<()>, gpu_uuid: Option<[u8; 16]>) -> Result<Self, String> {
+    pub fn new(
+        wake: async_channel::Sender<()>,
+        wake_poll: async_channel::Sender<()>,
+        gpu_uuid: Option<[u8; 16]>,
+    ) -> Result<Self, String> {
         let expected_uuid = gpu_uuid.filter(|uuid| uuid.iter().any(|&b| b != 0));
         let shared = Arc::new(Mutex::new(SharedState::default()));
         let (tx, rx) = channel::<Msg>();
@@ -1370,6 +1410,7 @@ impl GpuVideo {
                                     thread_tx,
                                     rx,
                                     wake,
+                                    wake_poll,
                                     thread_shared,
                                     thread_alive,
                                 );
@@ -1599,8 +1640,10 @@ impl GpuVideo {
         self.frame_seq = seq;
         state.current = Some(ready);
         state.ready = None;
+        let timing = state.timing;
         drop(state);
         let _ = self.tx.send(Msg::Retry);
+        timing.adopted(seq);
         true
     }
 
@@ -1632,7 +1675,7 @@ impl GpuVideo {
             }
         }
         self.ensure_textures(window);
-        let (frame, adopted) = {
+        let (frame, adopted, timing) = {
             let mut state = self.shared.lock().unwrap();
             if !state.visible {
                 return;
@@ -1662,7 +1705,7 @@ impl GpuVideo {
                     .as_ref()
                     .map(|m| (m.id, (m.width, m.height)))
             });
-            (frame, changed)
+            (frame, changed, state.timing)
         };
         if adopted {
             self.frame_seq = self.frame_seq.wrapping_add(1).max(1);
@@ -1674,6 +1717,7 @@ impl GpuVideo {
             window.paint_gpu_texture(bounds, id, size, self.frame_seq);
             if adopted {
                 let _ = self.tx.send(Msg::Retry);
+                timing.adopted(self.frame_seq);
             }
         }
     }

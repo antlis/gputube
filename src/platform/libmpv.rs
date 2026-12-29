@@ -79,6 +79,7 @@ const WIDTH: u64 = 1;
 const HEIGHT: u64 = 2;
 const GAMMA: u64 = 3;
 const LOAD_FILE: u64 = 4;
+const PAUSE: u64 = 5;
 const EVENT_NONE: c_int = 0;
 const EVENT_COMMAND_REPLY: c_int = 5;
 const EVENT_SEEK: c_int = 20;
@@ -244,6 +245,10 @@ impl LibMpv {
                 return Err(format!("observe {name:?}: {}", self.error(code)));
             }
         }
+        // This is a hint to refresh the current player over IPC. If observation
+        // is unavailable, the ordinary state poll still covers pause changes.
+        // SAFETY: the initialized handle and static property name are valid.
+        unsafe { (self.observe)(handle, PAUSE, c"pause".as_ptr(), MPV_FORMAT_STRING) };
         // SAFETY: Playing owns the callback data through terminate_destroy.
         unsafe { (self.set_wakeup)(handle, callback, data) };
         Ok(())
@@ -254,6 +259,7 @@ impl LibMpv {
         &self,
         handle: *mut c_void,
         params: &mut VideoParams,
+        wake_poll: &async_channel::Sender<()>,
     ) -> Result<u8, String> {
         let mut seeks = 0u8;
         loop {
@@ -266,6 +272,11 @@ impl LibMpv {
                 EVENT_QUEUE_OVERFLOW => return Err("mpv event queue overflow".into()),
                 EVENT_COMMAND_REPLY if event.userdata == LOAD_FILE && event.error < 0 => {
                     return Err(format!("loadfile: {}", self.error(event.error)));
+                }
+                EVENT_PROPERTY_CHANGE if event.userdata == PAUSE => {
+                    // Coalesce bursts. Never wait for IPC or the UI on the GL thread.
+                    super::trace_pause("event");
+                    let _ = wake_poll.try_send(());
                 }
                 EVENT_PROPERTY_CHANGE => {
                     // SAFETY: mpv_event_property::data has the requested type or
