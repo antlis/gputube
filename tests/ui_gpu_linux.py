@@ -11,6 +11,7 @@ Set E2E_GPU_HWDEC=vaapi to require direct VAAPI for the H.264 playback checks.
 Set WESTON=/path/to/weston if it is not on PATH. Screenshots go to E2E_GPU_OUT
 (default: e2e-artifacts/gpu) and the private test data is removed on exit.
 """
+import http.server
 import json
 import os
 import re
@@ -20,6 +21,7 @@ import socket
 import subprocess as sp
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -455,6 +457,63 @@ def run_x11(rt, display, shot_env, icd, root, clip, out_dir):
         log.unlink(missing_ok=True)
 
 
+def verify_slow_video_start(rt, proc, env, root):
+    """Expose MP4 dimensions before the decoder has enough bytes for a picture."""
+    path = root / "slow.mp4"
+    sp.run([
+        "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30",
+        "-t", "1", "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast",
+        "-movflags", "+faststart", str(path),
+    ], check=True)
+    data = path.read_bytes()
+    split = 32768
+    assert 0 < data.find(b"mdat") < split < len(data)
+    release = threading.Event()
+
+    class SlowVideo(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data[:split])
+            if release.wait(timeout=10):
+                self.wfile.write(data[split:])
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), SlowVideo) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            with socket.socket(socket.AF_UNIX) as client:
+                client.settimeout(3)
+                client.connect(str(rt / f"gputube-mpv-{proc.pid}.sock"))
+                with client.makefile("rb") as stream:
+                    def command(*args):
+                        client.sendall((json.dumps({"command": args, "request_id": 1}) + "\n").encode())
+                        for line in stream:
+                            reply = json.loads(line)
+                            if reply.get("request_id") == 1:
+                                return reply.get("data")
+                        raise AssertionError("Lost mpv while waiting for the first picture")
+
+                    command("loadfile", f"http://127.0.0.1:{server.server_port}/slow.mp4", "replace")
+                    def dimensions_only():
+                        params = command("get_property", "video-params") or {}
+                        return params.get("h") == 1080 and not params.get("gamma")
+
+                    wait(dimensions_only, timeout=5)
+                    time.sleep(2)
+                    assert status(env)["video backend"].startswith("gpu-texture")
+                    release.set()
+                    wait(lambda: command("get_property", "video-params/gamma"), timeout=5)
+                    wait(lambda: "slots 1920x1080" in status(env)["video backend"], timeout=5)
+                    print("PASS x11-slow-first-picture")
+        finally:
+            release.set()
+            server.shutdown()
+            worker.join()
+
+
 def run_texture_resize(rt, display, shot_env, icd, root, clip, out_dir):
     """Changing texture sizes must redraw a paused frame without a seek."""
     root.mkdir(parents=True, exist_ok=True)
@@ -482,9 +541,67 @@ def run_texture_resize(rt, display, shot_env, icd, root, clip, out_dir):
             width = max(box[2] for box in boxes.values()) - min(box[0] for box in boxes.values())
             assert (width > 960) == (label == "full"), boxes
         print("PASS x11-paused-texture-resize")
+        verify_slow_video_start(rt, proc, env, root)
     finally:
         stop_proc(proc)
         log.unlink(missing_ok=True)
+
+
+def run_inline_hover(rt, display, shot_env, icd, root, clip, out_dir):
+    """The visible seek track and the pointer must agree after texture scaling."""
+    root.mkdir(parents=True, exist_ok=True)
+    wide = root / "wide.mp4"
+    sp.run([
+        "ffmpeg", "-loglevel", "error", "-i", str(clip), "-vf", "scale=1920:1080,setsar=1",
+        "-an", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", str(wide),
+    ], check=True)
+    make_fixture(root, wide)
+    settings = root / "XDG_CONFIG_HOME/gputube/settings.json"
+    values = json.loads(settings.read_text())
+    values.update(video_controls=True, split=0.4, player=0.68, window_buttons=False)
+    settings.write_text(json.dumps(values))
+    history = root / "XDG_DATA_HOME/gputube/history.json"
+    videos = json.loads(history.read_text())
+    for item in videos["items"]:
+        item["video"]["title"] = "Long inline title with enough words to wrap across two lines of metadata"
+    history.write_text(json.dumps(videos))
+    env = app_env(root, rt, icd, wide, display=display)
+    proc, log = launch(root, env, "inline-hover")
+    try:
+        wait_gpu_ready(env, proc, log)
+        wid = sp.check_output(["xdotool", "search", "--onlyvisible", "--name", "GPUTube"],
+                              env=env, text=True).split()[-1]
+        sp.run(["xdotool", "windowfocus", wid, "windowsize", wid, "1100", "680",
+                "windowmove", wid, "0", "0", "mousemove", "20", "20"], env=env, check=True)
+        time.sleep(1)
+        boxes = color_boxes(shot(shot_env, out_dir, "inline-wide"), region=(440, 0, 1100, 680))
+        left, top = boxes["red"][:2]
+        right, bottom = boxes["yellow"][2:]
+        assert right - left > 600 and abs((right - left) / (bottom - top) - 16/9) < 0.04, boxes
+        # The hit area's center sits 54 design units above the picture bottom.
+        x = (left + right) // 2
+        y = bottom - round(54 * 38 / 46)
+        sp.run(["xdotool", "mousemove", str(x), str(y)], env=env, check=True)
+        time.sleep(0.5)
+        shot(shot_env, out_dir, "inline-hover")
+        sp.run(["xdotool", "click", "1"], env=env, check=True)
+        wait(lambda: 14 <= position_seconds(status(env)["position"]) <= 16, timeout=5)
+        assert status(env)["state"] == "paused"
+        print(f"PASS inline GPU bounds and hover seek ({left}, {top}, {right}, {bottom})")
+    finally:
+        stop_proc(proc)
+
+    env = app_env(root, rt, icd, wide, wayland=SOCKET)
+    proc, log = launch(root, env, "wayland-inline")
+    try:
+        wait_gpu_ready(env, proc, log)
+        boxes = color_boxes(shot(shot_env, out_dir, "wayland-inline"))
+        left, top = boxes["red"][:2]
+        right, bottom = boxes["yellow"][2:]
+        assert abs((right - left) / (bottom - top) - 16/9) < 0.04, boxes
+        print(f"PASS Wayland inline aspect ({left}, {top}, {right}, {bottom})")
+    finally:
+        stop_proc(proc)
 
 
 def run_hdr_replacement(rt, display, icd, root, clip, out_dir):
@@ -596,6 +713,7 @@ def main():
             shot_env = {"XDG_RUNTIME_DIR": str(rt), "WAYLAND_DISPLAY": SOCKET, "PATH": os.environ.get("PATH", "")}
             run_x11(rt, display, shot_env, icd, tmp / "x11", clip, OUT)
             run_texture_resize(rt, display, shot_env, icd, tmp / "resize", clip, OUT)
+            run_inline_hover(rt, display, shot_env, icd, tmp / "inline", clip, OUT)
             run_hdr_replacement(rt, display, icd, tmp / "hdr", clip, OUT)
             run_wayland(rt, shot_env, icd, tmp / "wayland", clip, OUT)
             print(f"PASS GPU texture playback on X11/Xwayland and Wayland; screenshots in {OUT}")

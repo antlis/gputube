@@ -560,6 +560,71 @@ often, and track CPU, video submission gaps and stale icons alongside
 latency. At 60 Hz one missed refresh costs about 16.7 ms. Reducing the
 1 ms state query alone offers little benefit unless it avoids that miss.
 
+#### Inline pause icon experiment
+
+The experiment reused the progress painter for the play/pause SVG. The
+existing button kept its hit area. If the scene was dirty, the app requested
+a full redraw. In two sets of four release launches (ABBA then BAAB) the
+specialized path ran on 81 of 96 measured keypresses. Each launch used the
+same local 1080p60 fixture, 1280 × 900 floating window and 1.6× Xwayland
+scale. Each included seven seconds of steady playback followed by twelve
+pause/resume pairs. Delays between keypresses varied on a fixed schedule.
+
+| Metric | Baseline e71cd90 | Experimental build |
+| --- | ---: | ---: |
+| Space to icon, median | 39.21 ms | 39.75 ms |
+| Space to icon, p95 | 63.27 ms | 92.15 ms |
+| Pause event to icon, median | 24.97 ms | 24.21 ms |
+| Steady X Present gap, p95 | 17.01 ms | 17.76 ms |
+| Steady gaps over 25 ms | 17 / 1846 | 46 / 1799 |
+| Steady CPU, range in % of one core | 14.41–19.35 | 15.33–25.73 |
+
+**Decision.** Discard the SVG optimization. The CPU ranges overlap, the
+median gain is negligible and the slowest responses got worse. Background
+load varied and one experimental run included a 191 ms presentation gap.
+These short runs cannot establish the cause. The experimental build also
+included the delayed metadata fix below. The fixture played from disk.
+
+#### Delayed first frame
+
+A localhost server sent the first 32 KiB of a fast-start MP4 and held the
+rest for three seconds. During replacement mpv exposed width and height
+without gamma or pixel format. Its output parameters still described the
+previous picture. Using those as a fallback would risk displaying HDR
+through the SDR path.
+
+The old one-second deadline forced native playback. Allow up to ten
+seconds while waiting for the first decoded pixel format. Once available,
+limit any remaining wait for gamma to one second. Repeated updates cannot
+extend the deadline. The delayed H.264 fixture now stays on shared textures
+and reports VA-API and bt.1886. The Linux GPU suite exercises the delay
+and verifies that a PQ replacement still triggers native playback.
+
+#### Inline video and hover controls (#208)
+
+With hover controls enabled, a wrapped title and channel row used to take
+space before the picture. That left a wide, shallow rectangle. A 16:9
+video then had to shrink to fit its height. The black space on the sides
+came from fitting the picture into that rectangle.
+
+The inline GPU player now uses the texture aspect ratio and available
+width to reserve picture height first. The picture can take up to 91% of
+the inner pane. Metadata scrolls in the remaining space. This preserves
+the user’s split and avoids stretching or cropping. A short pane or tall
+video can still require side bars.
+
+The Lua controls draw inside the video texture. For example, scaling a
+1920-pixel-wide source down to 1100 pixels also shrinks an icon drawn in
+source pixels. GPUI now sends the visible video height in logical pixels
+when the texture generation or displayed height changes. The script aims
+for a 38-unit button row with limits for very small pictures. It uses
+the same geometry for drawing and hit testing. The pixel buffer remains
+on the GPU. Native playback keeps its existing sizing.
+
+The Linux GPU test uses a long title, checks 16:9 bounds, clicks the
+middle of a paused 30-second clip’s seek track and verifies that playback
+remains paused at 15 seconds. The delayed-start test uses only loopback.
+
 ### Memory after seeking
 
 On glibc the renderer counts mpv seek events, including jumps issued via IPC. After

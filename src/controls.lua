@@ -166,10 +166,17 @@ local function remove_picture()
     end
 end
 
+local viewport_height
+
 local function layout()
     local w, h = mp.get_osd_size()
     if not w or w < 120 or h < 120 then return false end
     local u = math.max(1, h / 540)
+    -- A 1080p texture can be displayed in a much smaller pane. Target a
+    -- 38 logical pixel button, capped on tiny pictures to leave video visible.
+    if viewport_height and viewport_height > 0 then
+        u = math.max(u, math.min(h / 300, w / 240, h * 38 / (46 * viewport_height)))
+    end
     local bar, m = i(46 * u), i(12 * u)
     local ty = h - bar
     local size = function(name)
@@ -531,6 +538,11 @@ mp.observe_property("user-data/gputube/autoplay", "native", function(_, v)
     if v ~= nil then
         autoplay = v == true or v == "yes" or v == "true" or v == 1 or v == "1"
     end
+    if visible then render() end
+end)
+
+mp.register_script_message("gputube-viewport", function(height)
+    viewport_height = tonumber(height)
     if visible then render() end
 end)
 

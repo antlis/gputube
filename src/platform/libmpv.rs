@@ -73,6 +73,7 @@ pub(super) struct VideoParams {
     pub width: Option<i64>,
     pub height: Option<i64>,
     pub gamma: Option<String>,
+    pub has_pixel_format: bool,
 }
 
 const WIDTH: u64 = 1;
@@ -80,6 +81,7 @@ const HEIGHT: u64 = 2;
 const GAMMA: u64 = 3;
 const LOAD_FILE: u64 = 4;
 const PAUSE: u64 = 5;
+const PIXEL_FORMAT: u64 = 6;
 const EVENT_NONE: c_int = 0;
 const EVENT_COMMAND_REPLY: c_int = 5;
 const EVENT_SEEK: c_int = 20;
@@ -245,6 +247,17 @@ impl LibMpv {
                 return Err(format!("observe {name:?}: {}", self.error(code)));
             }
         }
+        // Container dimensions can arrive seconds before the first decoded frame.
+        // Older mpv builds can use the longer startup deadline if this is unavailable.
+        // SAFETY: the initialized handle and static property name are valid.
+        unsafe {
+            (self.observe)(
+                handle,
+                PIXEL_FORMAT,
+                c"video-params/pixelformat".as_ptr(),
+                MPV_FORMAT_STRING,
+            )
+        };
         // This is a hint to refresh the current player over IPC. If observation
         // is unavailable, the ordinary state poll still covers pause changes.
         // SAFETY: the initialized handle and static property name are valid.
@@ -289,6 +302,10 @@ impl LibMpv {
                     match event.userdata {
                         WIDTH => params.width = number(),
                         HEIGHT => params.height = number(),
+                        PIXEL_FORMAT => {
+                            params.has_pixel_format =
+                                prop.format == MPV_FORMAT_STRING && !prop.data.is_null();
+                        }
                         GAMMA => {
                             params.gamma =
                                 if prop.format == MPV_FORMAT_STRING && !prop.data.is_null() {

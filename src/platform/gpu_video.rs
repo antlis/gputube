@@ -536,7 +536,7 @@ fn retire_slots(
         state.wanted = None;
         // A UI registration already in progress must not resurrect a stopped clip.
         state.generation = state.generation.wrapping_add(1);
-        state.awaiting_gamma = None;
+        state.gamma_deadline = None;
         state.pending_register.take()
     };
     if let (Some(pending), Some(factory)) = (pending, factory) {
@@ -601,7 +601,7 @@ struct SharedState {
     /// Size of the aspect-preserving render targets requested by the producer.
     wanted: Option<(u32, u32)>,
     /// Only armed for a pending picture with dimensions but no transfer function.
-    awaiting_gamma: Option<std::time::Instant>,
+    gamma_deadline: Option<std::time::Instant>,
     /// GPUI textures currently installed for the render thread.
     slots: [Option<SlotMeta>; 2],
     slot_size: Option<(u32, u32)>,
@@ -815,6 +815,17 @@ fn start_playing(
         params: VideoParams::default(),
         wake,
     })
+}
+
+// mpv can publish dimensions from the container while the decoder is still
+// waiting for bytes. Bound that wait separately from incomplete frame metadata.
+fn gamma_deadline(
+    previous: Option<std::time::Instant>,
+    decoded: bool,
+    now: std::time::Instant,
+) -> std::time::Instant {
+    let limit = now + std::time::Duration::from_secs(if decoded { 1 } else { 10 });
+    previous.map_or(limit, |deadline| deadline.min(limit))
 }
 
 fn hdr_fallback_error(gamma: &str) -> Option<String> {
@@ -1206,11 +1217,13 @@ fn run_render_loop(
                     && p.params.width.is_some_and(|w| w > 0)
                     && p.params.height.is_some_and(|h| h > 0)
                 {
-                    state
-                        .awaiting_gamma
-                        .get_or_insert_with(std::time::Instant::now);
+                    state.gamma_deadline = Some(gamma_deadline(
+                        state.gamma_deadline,
+                        p.params.has_pixel_format,
+                        std::time::Instant::now(),
+                    ));
                 } else {
-                    state.awaiting_gamma = None;
+                    state.gamma_deadline = None;
                 }
                 continue;
             }
@@ -1225,7 +1238,7 @@ fn run_render_loop(
         };
         {
             let mut state = shared.lock().unwrap();
-            state.awaiting_gamma = None;
+            state.gamma_deadline = None;
             let Some(pane) = state.pane else {
                 let _ = wake.try_send(());
                 continue;
@@ -1373,6 +1386,7 @@ pub struct GpuVideo {
     scale: f32,
     factory: Option<GpuTextureFactory>,
     frame_seq: u32,
+    control_viewport: Option<(u64, u32)>,
 }
 
 impl GpuVideo {
@@ -1455,6 +1469,7 @@ impl GpuVideo {
             scale: 1.,
             factory: None,
             frame_seq: 0,
+            control_viewport: None,
         })
     }
 
@@ -1480,7 +1495,7 @@ impl GpuVideo {
         self.rect
     }
 
-    fn video_size(&self) -> (u32, u32) {
+    pub(super) fn video_size(&self) -> (u32, u32) {
         let state = self.shared.lock().unwrap();
         state.slot_size.or(state.wanted).unwrap_or((16, 9))
     }
@@ -1515,8 +1530,8 @@ impl GpuVideo {
         let mut state = self.shared.lock().unwrap();
         if state.error.is_none()
             && state
-                .awaiting_gamma
-                .is_some_and(|since| since.elapsed() >= std::time::Duration::from_secs(1))
+                .gamma_deadline
+                .is_some_and(|deadline| std::time::Instant::now() >= deadline)
         {
             state.error = Some("video gamma unavailable; using native playback".into());
         }
@@ -1675,7 +1690,7 @@ impl GpuVideo {
             }
         }
         self.ensure_textures(window);
-        let (frame, adopted, timing) = {
+        let (frame, adopted, timing, generation) = {
             let mut state = self.shared.lock().unwrap();
             if !state.visible {
                 return;
@@ -1705,13 +1720,25 @@ impl GpuVideo {
                     .as_ref()
                     .map(|m| (m.id, (m.width, m.height)))
             });
-            (frame, changed, state.timing)
+            (frame, changed, state.timing, state.generation)
         };
         if adopted {
             self.frame_seq = self.frame_seq.wrapping_add(1).max(1);
         }
         window.paint_quad(fill(bounds, gpui::black()));
         if let Some((id, size)) = frame {
+            // The Lua overlay is painted into the source-sized texture. Tell it
+            // the actual on-screen height in GPUI units only when geometry changes.
+            let (_, _, _, height) = fit_rect(self.rect, size);
+            let viewport = (generation, (height / scale).round() as u32);
+            if self.control_viewport != Some(viewport) {
+                self.control_viewport = Some(viewport);
+                self.host.command(vec![
+                    "script-message".into(),
+                    "gputube-viewport".into(),
+                    viewport.1.to_string(),
+                ]);
+            }
             // A UI change may redraw between replace_frame and presentation.
             // Keep the sequence until Blade has consumed its semaphore.
             window.paint_gpu_texture(bounds, id, size, self.frame_seq);
@@ -1886,7 +1913,7 @@ mod tests {
             ready: Some(1),
             slot_size: Some((320, 240)),
             wanted: Some((320, 240)),
-            awaiting_gamma: Some(std::time::Instant::now()),
+            gamma_deadline: Some(std::time::Instant::now()),
             ..Default::default()
         }));
         let lib: Option<LibMpv> = None;
@@ -1912,7 +1939,7 @@ mod tests {
             assert_eq!(state.current, None);
             assert_eq!(state.slot_size, None);
             assert_eq!(state.wanted, None);
-            assert_eq!(state.awaiting_gamma, None);
+            assert_eq!(state.gamma_deadline, None);
         }
         // The old Ready slot was stranded; the retired pair must not be reused.
         assert!(!old_ready.take_if_free());
@@ -1929,11 +1956,25 @@ mod tests {
     }
 
     #[test]
+    fn container_dimensions_allow_slow_decode_without_extending_the_deadline() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let startup = gamma_deadline(None, false, now);
+        let later = now + Duration::from_secs(3);
+        assert!(startup > later);
+        assert_eq!(gamma_deadline(Some(startup), false, later), startup);
+        let decoded = gamma_deadline(Some(startup), true, later);
+        assert_eq!(decoded, later + Duration::from_secs(1));
+        assert_eq!(gamma_deadline(Some(decoded), true, decoded), decoded);
+    }
+
+    #[test]
     fn video_metadata_waits_for_format_and_rechecks_same_size_hdr() {
         let mut params = VideoParams {
             width: Some(1920),
             height: Some(1080),
             gamma: None,
+            has_pixel_format: false,
         };
         assert_eq!(video_dimensions(&params), Ok(None));
         params.gamma = Some("bt.1886".into());

@@ -81,7 +81,13 @@ impl GpuTube {
         let title_size = if self.cinematic { 24. } else { TEXT_TITLE };
         let resume = self.history.position(&video.id);
         let screen = self.screen(&video, false, cx);
-        let gpu = self.embed.as_ref().is_some_and(|e| e.borrow().draws_in_gpui());
+        let aspect = self
+            .embed
+            .as_ref()
+            .and_then(|e| e.borrow().gpu_aspect_ratio());
+        let gpu = aspect.is_some();
+        let inline =
+            aspect.filter(|_| self.hover_controls() && !self.pip && self.casting.is_none());
         let cast_status = self.casting.as_ref().map(|c| c.status.clone());
         let (pos, dur, paused, active) = match (&cast_status, &self.state) {
             (Some(Some(c)), _) => (c.position, c.duration, c.paused, true),
@@ -487,8 +493,20 @@ impl GpuTube {
             .flex()
             .flex_col()
             .gap_3()
-            .p(px(pad))
-            .child(screen.min_h(relative(0.35)))
+            .px(px(pad))
+            .py(px(pad))
+            .when(inline.is_some(), |d| d.py(px(4.)).gap_1())
+            .child(if let Some(aspect) = inline {
+                // Reserve picture space before measuring wrapped metadata. The
+                // details scroll independently and the split remains user-sized.
+                let height = (width - 2. * pad).max(0.) / aspect;
+                screen
+                    .flex_none()
+                    .flex_basis(px(height))
+                    .max_h(relative(0.91))
+            } else {
+                screen.min_h(relative(0.35))
+            })
             .child(
                 div()
                     .id(SharedString::from(format!("player-details-{}", video.id)))
