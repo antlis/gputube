@@ -7,6 +7,7 @@ Vulkan/EGL device. Covers orientation/letterbox, live frame updates, Quick jump 
 weston-screenshooter, Xwayland, xdotool, ffmpeg/ffprobe and a hardware Vulkan ICD.
 
 Run:  TEST_APP=target/debug/gputube GPUTUBE_GPU_ICD=/path/to/icd.json python3 tests/ui_gpu_linux.py
+Set E2E_GPU_HWDEC=vaapi to require direct VAAPI for the H.264 playback checks.
 Set WESTON=/path/to/weston if it is not on PATH. Screenshots go to E2E_GPU_OUT
 (default: e2e-artifacts/gpu) and the private test data is removed on exit.
 """
@@ -15,6 +16,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess as sp
 import sys
 import tempfile
@@ -314,12 +316,32 @@ def wait_gpu_ready(env, proc, log):
     return fields
 
 
+def verify_decoder(rt, proc):
+    """A working picture alone could be a silent fallback to software decoding."""
+    expected = os.getenv("E2E_GPU_HWDEC")
+    if not expected:
+        return
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(3)
+        client.connect(str(rt / f"gputube-mpv-{proc.pid}.sock"))
+        client.sendall(b'{"command":["get_property","hwdec-current"],"request_id":42}\n')
+        with client.makefile("rb") as stream:
+            for line in stream:
+                reply = json.loads(line)
+                if reply.get("request_id") == 42:
+                    assert reply.get("data") == expected, reply
+                    print(f"PASS active hardware decoder {expected}")
+                    return
+    raise AssertionError("mpv closed the connection before reporting the decoder")
+
+
 def run_x11(rt, display, shot_env, icd, root, clip, out_dir):
     make_fixture(root, clip)
     env = app_env(root, rt, icd, clip, display=display)
     proc, log = launch(root, env, "x11")
     try:
         fields = wait_gpu_ready(env, proc, log)
+        verify_decoder(rt, proc)
         assert fields["state"] == "paused", fields
         assert "slots 320x240" in fields["video backend"], fields
         wid = wait(lambda: sp.run(["xdotool", "search", "--onlyvisible", "--name", "GPUTube"],
@@ -388,6 +410,38 @@ def run_x11(rt, display, shot_env, icd, root, clip, out_dir):
         log.unlink(missing_ok=True)
 
 
+def run_texture_resize(rt, display, shot_env, icd, root, clip, out_dir):
+    """Changing texture sizes must redraw a paused frame without a seek."""
+    root.mkdir(parents=True, exist_ok=True)
+    large = root / "large.mp4"
+    sp.run([
+        "ffmpeg", "-loglevel", "error", "-y", "-i", str(clip), "-t", "3",
+        "-vf", "scale=1920:1440", "-an", "-c:v", "libx264", "-preset", "ultrafast",
+        "-threads", "2", str(large),
+    ], check=True)
+    make_fixture(root, large)
+    env = app_env(root, rt, icd, large, display=display)
+    proc, log = launch(root, env, "resize")
+    try:
+        initial = wait_gpu_ready(env, proc, log)
+        wid = sp.check_output(["xdotool", "search", "--onlyvisible", "--name", "GPUTube"],
+                              env=env, text=True).split()[-1]
+        for label, size in (("split", "960x720"), ("full", "1280x960"), ("back", "960x720")):
+            if label != "split":
+                sp.run(["xdotool", "windowfocus", wid, "key", "f"], env=env, check=True)
+            wait(lambda: f"slots {size}" in status(env).get("video backend", ""), timeout=6)
+            time.sleep(0.5)
+            fields = status(env)
+            assert fields["state"] == "paused" and fields["position"] == initial["position"], fields
+            boxes = verify_test_pattern(shot(shot_env, out_dir, f"x11-paused-{label}"))
+            width = max(box[2] for box in boxes.values()) - min(box[0] for box in boxes.values())
+            assert (width > 960) == (label == "full"), boxes
+        print("PASS x11-paused-texture-resize")
+    finally:
+        stop_proc(proc)
+        log.unlink(missing_ok=True)
+
+
 def run_hdr_replacement(rt, display, icd, root, clip, out_dir):
     """SDR then HDR via mpv's IPC loadfile replace must fall back to native playback."""
     root.mkdir(parents=True, exist_ok=True)
@@ -436,6 +490,7 @@ def run_wayland(rt, shot_env, icd, root, clip, out_dir):
     proc, log = launch(root, env, "wayland")
     try:
         fields = wait_gpu_ready(env, proc, log)
+        verify_decoder(rt, proc)
         assert fields["state"] == "paused", fields
         cli(env, "play")
         wait(lambda: status(env).get("state") == "playing", timeout=5)
@@ -495,6 +550,7 @@ def main():
             time.sleep(2.5)
             shot_env = {"XDG_RUNTIME_DIR": str(rt), "WAYLAND_DISPLAY": SOCKET, "PATH": os.environ.get("PATH", "")}
             run_x11(rt, display, shot_env, icd, tmp / "x11", clip, OUT)
+            run_texture_resize(rt, display, shot_env, icd, tmp / "resize", clip, OUT)
             run_hdr_replacement(rt, display, icd, tmp / "hdr", clip, OUT)
             run_wayland(rt, shot_env, icd, tmp / "wayland", clip, OUT)
             print(f"PASS GPU texture playback on X11/Xwayland and Wayland; screenshots in {OUT}")

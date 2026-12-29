@@ -523,7 +523,7 @@ fn render_loop(owned: Owned, rx: Receiver<Msg>, tx: Sender<Msg>, host: Arc<Host>
                         return Err(e);
                     }
                     let wake = Box::new(tx.clone());
-                    let render = match l.render_context(handle, get_proc_address, &egl as *const Egl as *mut c_void, wl_display as *mut c_void) {
+                    let render = match l.render_context(handle, get_proc_address, &egl as *const Egl as *mut c_void, wl_display as *mut c_void, None) {
                         Ok(r) => r,
                         Err(e) => {
                             l.terminate_destroy(handle);

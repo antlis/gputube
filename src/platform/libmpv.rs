@@ -11,6 +11,19 @@ pub const RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
 pub const RENDER_PARAM_OPENGL_FBO: c_int = 3;
 pub const RENDER_PARAM_FLIP_Y: c_int = 4;
 pub const RENDER_PARAM_WL_DISPLAY: c_int = 9;
+const RENDER_PARAM_DRM_DISPLAY_V2: c_int = 16;
+
+// mpv/render_gl.h: mpv_opengl_drm_params_v2. Only render_fd is needed
+// for decoder interop. The compositor owns modesetting and scanout.
+#[repr(C)]
+struct DrmParams {
+    fd: c_int,
+    crtc_id: c_int,
+    connector_id: c_int,
+    atomic_request_ptr: *mut *mut c_void,
+    render_fd: c_int,
+}
+
 /// `mpv_render_context_update` says a new frame is due.
 pub const RENDER_UPDATE_FRAME: u64 = 1;
 const MPV_FORMAT_STRING: c_int = 1;
@@ -68,6 +81,7 @@ const GAMMA: u64 = 3;
 const LOAD_FILE: u64 = 4;
 const EVENT_NONE: c_int = 0;
 const EVENT_COMMAND_REPLY: c_int = 5;
+const EVENT_SEEK: c_int = 20;
 const EVENT_PROPERTY_CHANGE: c_int = 22;
 const EVENT_QUEUE_OVERFLOW: c_int = 24;
 
@@ -235,17 +249,20 @@ impl LibMpv {
         Ok(())
     }
 
+    /// Returns the number of seek events, including seeks issued over IPC.
     pub(super) fn drain_video_events(
         &self,
         handle: *mut c_void,
         params: &mut VideoParams,
-    ) -> Result<(), String> {
+    ) -> Result<u8, String> {
+        let mut seeks = 0u8;
         loop {
             // SAFETY: this is the handle's only reader. Zero timeout is required
             // on a render thread. No borrowed data escapes the current iteration.
             let event = unsafe { &*(self.wait_event)(handle, 0.0) };
             match event.id {
-                EVENT_NONE => return Ok(()),
+                EVENT_NONE => return Ok(seeks),
+                EVENT_SEEK => seeks = seeks.saturating_add(1),
                 EVENT_QUEUE_OVERFLOW => return Err("mpv event queue overflow".into()),
                 EVENT_COMMAND_REPLY if event.userdata == LOAD_FILE && event.error < 0 => {
                     return Err(format!("loadfile: {}", self.error(event.error)));
@@ -297,6 +314,7 @@ impl LibMpv {
         get_proc_address: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
         proc_ctx: *mut c_void,
         wl_display: *mut c_void,
+        render_node: Option<&std::fs::File>,
     ) -> Result<*mut c_void, String> {
         let mut gl = OpenglInitParams { get_proc_address, ctx: proc_ctx };
         let api = CString::new("opengl").unwrap();
@@ -304,6 +322,20 @@ impl LibMpv {
             RenderParam { kind: RENDER_PARAM_API_TYPE, data: api.as_ptr() as *mut c_void },
             RenderParam { kind: RENDER_PARAM_OPENGL_INIT_PARAMS, data: (&mut gl as *mut OpenglInitParams).cast() },
         ];
+        // mpv copies the parameters, but borrows the fd for the context lifetime.
+        let mut drm = render_node.map(|node| DrmParams {
+            fd: -1,
+            crtc_id: 0,
+            connector_id: 0,
+            atomic_request_ptr: std::ptr::null_mut(),
+            render_fd: std::os::fd::AsRawFd::as_raw_fd(node),
+        });
+        if let Some(params_v2) = &mut drm {
+            params.push(RenderParam {
+                kind: RENDER_PARAM_DRM_DISPLAY_V2,
+                data: std::ptr::from_mut(params_v2).cast(),
+            });
+        }
         if !wl_display.is_null() {
             params.push(RenderParam { kind: RENDER_PARAM_WL_DISPLAY, data: wl_display });
         }

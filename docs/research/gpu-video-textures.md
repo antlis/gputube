@@ -10,14 +10,122 @@ Native mpv windows/subsurfaces are separate presentation layers from GPUI. GPUI 
 menus, Quick jump, help or transitions over moving video without hiding, moving or cutting a
 shape hole in the video window. This experiment samples video textures inside GPUI's own scene.
 
+## Hardware decoding on the texture path
+
+There are two different places where video pixels move. Sharing the finished picture
+between OpenGL and Vulkan solves the second transfer. It leaves the first transfer
+between the decoder and mpv's OpenGL renderer.
+
+```mermaid
+flowchart LR
+    A[Compressed video] --> B[VAAPI decoder]
+    B -->|vaapi-copy| C[CPU-readable frame]
+    C -->|Upload| D[mpv OpenGL renderer]
+    B -->|vaapi via DMA-BUF| D
+    D -->|Shared RGBA texture| E[GPUI Vulkan]
+    E --> F[Display]
+```
+
+The offscreen context has no window-system display to give mpv. The render thread
+queries its selected EGL device for `EGL_DRM_RENDER_NODE_FILE_EXT` and passes the open
+render node through `MPV_RENDER_PARAM_DRM_DISPLAY_V2`. It keeps the descriptor open
+until after the mpv context is destroyed. No display control or hard-coded device
+number is needed. See [mpv's DRM parameters](https://github.com/mpv-player/mpv/blob/v0.41.0/include/mpv/render_gl.h)
+and [VAAPI interop](https://github.com/mpv-player/mpv/blob/v0.41.0/video/out/hwdec/hwdec_vaapi.c).
+
+With hardware decoding enabled, mpv's `auto-safe` selects a compatible decoder. If the
+device query or open fails, playback proceeds without the DRM parameter. Actual decoder
+selection depends on the codec and driver. Native X11 child windows keep `auto-copy`
+to avoid black frames. Explicit mpv arguments still apply last. Set `--hwdec=auto-copy`
+to compare the two paths without changing the GPUI renderer.
+
+For the hardware suite, set `E2E_GPU_HWDEC=vaapi` on a VAAPI-capable machine. It checks
+mpv's active decoder while paused on Xwayland and Wayland. The screenshot tests also
+check for a visible, correctly oriented picture and updated pixels after seeking.
+
+### Release comparison on Intel UHD 620
+
+Same release binary and adaptive texture policy in both columns. The comparison forced
+`--hwdec=auto-copy` for one run and used the app default for the other. The test read
+`hwdec-current` from mpv to verify `vaapi-copy` or `vaapi` each time. The release app
+loaded synthetic local H.264 clips from the downloads library under Xwayland on a
+private 1280×900 Weston display. The player stayed in split view. No network was involved.
+
+| Metric | 4K24 copy | 4K24 direct | 1080p60 copy | 1080p60 direct |
+| --- | ---: | ---: | ---: | ---: |
+| Process CPU (% of one core) | 95.6 | 15.8 | 58.0 | 18.7 |
+| Process RSS (MiB) | 321 | 224.5 | 214.5 | 189 |
+| Paused seek to visible change (ms) | 110.2 | 45.0 | 37.8 | 29.9 |
+| Seek to mpv playback restart (ms) | 80.3 | 15.1 | 21.5 | 9.9 |
+| Restart to visible change (ms) | 32.8 | 29.6 | 15.4 | 19.9 |
+| Visible updates per second | 21.5 | 23.8 | 52.1 | 56.1 |
+| Total mpv frame drops over two 4 s samples | 13 | 7 | 66 | 24 |
+
+Each cell except frame drops is a median. Two playback samples per configuration
+measured process CPU for four seconds, then sampled a changing pixel for three seconds.
+One interrupted 1080p60 copy trial was repeated. Each seek series measured 12 jumps
+across two launches. Timing ended at the first changed marker pixel. The phase medians
+are independent and need not sum to the total. The mpv restart event is a software
+milestone and does not measure a GPU fence directly.
+
+The largest 4K saving occurred before the restart event. Keep the existing scaling
+quality and frame ownership checks. The remaining drops and the longer 1080p interval
+after restart warrant a longer frame-pacing test on a physical display. These short
+samples include compositor scheduling and background load. They do not measure YouTube
+startup, total GPU memory or power use.
+
+### Memory after seeking
+
+On glibc the renderer counts mpv seek events, including jumps issued via IPC. After
+four or more seeks, it waits for 750 ms without a render message or pending picture,
+then asks glibc to return free pages once. Frames and new commands postpone this
+work. The thread goes back to a blocking receive after cleanup. Other libc
+implementations use the ordinary blocking receive throughout.
+
+A rapid sequence can still raise peak resident memory. Resizing a paused 4K frame
+25 times without seeking kept RSS around 217 MiB after warm-up. Repeated seeks
+grew RSS on direct VAAPI, copy decoding and software decoding. An allocator probe
+showed over 300 MiB of free heap with about 84 MiB in use. Reclaiming the free
+pages cost up to 20 ms in that probe, so doing it after each frame or seek would
+hurt responsiveness. With cleanup enabled in the release build, 60 rapid 4K seeks
+reached 549 MiB RSS, then fell to 218 MiB within one second of idling.
+
+## Adaptive texture sizing results (before direct VAAPI)
+
+Compared with the previous GPU texture build in a 1280×900 Xwayland session on Intel
+UHD 620. Both used the optimized development profile, a local synthetic H.264 4K24
+clip in split view, and VAAPI copy decoding. These are medians from two playback trials
+and 12 paused seeks per build. The seek timer stopped when the displayed pixel changed.
+
+| Measurement | Previous | Adaptive |
+| --- | ---: | ---: |
+| Two RGBA8 images, pixel data only | 63.3 MiB | 4.0 MiB |
+| Process resident memory | 312 MiB | 295.5 MiB |
+| Launch to first visible frame | 1211 ms | 1149 ms |
+| Paused seek to visible change | 86.5 ms | 106 ms |
+| Visible updates per second | 24 | 24 |
+| Reported frame drops over four seconds | 0 | 0 |
+| CPU as a percentage of one core | 77.2% | 87.7% |
+
+The reliable gain is smaller render targets. CPU varied from 64% to 90% on the previous
+build alone. Treat short timing samples as preliminary. These runs used the copy path throughout.
+
 ## Path
 
 1. **Texture slots.** The first time mpv requests a frame, the app creates two RGBA8
    (`Rgba8Unorm`) Vulkan images through the window's GPUI/Blade renderer. Each allocation is
    dedicated to its image and exported as an opaque file descriptor (`VK_KHR_external_memory_fd`)
-   with its size and offset. Their sizes are the
-   decoded video's physical dimensions (`dwidth`/`dheight`, observed through libmpv events), not the pane
-   size.
+   with its size and offset. The producer uses mpv's display dimensions and the physical
+   pane size to pick a fixed fraction of the source that covers the visible picture.
+   Sources at or below 1920 × 1080 pixels in total stay at source size. In short Intel
+   UHD 620 trials, downscaling 1080p60 added about 9 ms to median paused seek latency
+   without consistently reducing GPU render time.
+   It preserves the exact aspect ratio and keeps the long edge at least 960 pixels for
+   subtitles, capped at source size. Larger panes grow immediately. Shrinking requires
+   12.5% headroom to avoid repeated allocations near a boundary.
+   For example, two 3840×2160 RGBA8 images contain 63.3 MiB of pixels. In a 640×360 pane
+   the two 960×540 images contain 4.0 MiB. This excludes decoder surfaces, driver overhead
+   and temporary overlap during a resize. The stream and decode resolution stay unchanged.
 2. **Producer context.** A `gpu-video` thread owns a surfaceless EGL desktop OpenGL context
    (`EGL_EXT_platform_device`, GL 4.5 core, with a 3.3 fallback), on the EGL device whose
    `EGL_DEVICE_UUID_EXT` matches the renderer's Vulkan adapter (`VkPhysicalDeviceIDProperties`),
@@ -41,6 +149,8 @@ shape hole in the video window. This experiment samples video textures inside GP
    and paints a black backdrop behind it. For subsequent frames with unchanged geometry,
    a clean window can replace the existing texture ID and frame sequence in both the scene
    and its replay record. This requests another presentation without rebuilding the app view.
+   When the target size changes, GPUI keeps the old picture until the producer has
+   drawn the first replacement frame. This also redraws paused video without seeking.
    Registration, resizing and UI changes still take the full paint path. GPUI inserts a `GpuTextureQuad` primitive; Blade
    samples it with a dedicated shader pipeline and content mask. Slots are never sampled and
    written at once: the producer only picks a slot that is neither `current` nor `ready`, and the
@@ -89,6 +199,8 @@ shape hole in the video window. This experiment samples video textures inside GP
 - `tests/ui_gpu_linux.py`: hardware X11/Xwayland and Wayland playback check under private
   headless Weston: orientation/letterbox, Quick jump above video, 100 Quick jump cycles,
   pause/play/seek, window resize and OpenGL/EGL device handoff.
+  The paused resize test uses a 1920×1440 clip. It checks the 960×720 → 1280×960 →
+  960×720 texture sizes and verifies the visible picture in each mode.
 
 ## Verified environment and results
 
@@ -137,7 +249,7 @@ Not implemented or not verified (remaining #190 acceptance work):
 - p50/p95 first-frame and seek latency vs native; 24/30/60 fps, 1×/2×, 1080p/4K, A/V drift and
   dropped-frame measurements; 10-minute playback/paused/minimized/audio-only CPU and power runs.
 - Subtitles (including embedded/external tracks), live streams, tab restoration, hardware
-  decoding, audible audio output, and visual HDR output. HDR is explicitly kept on the native
+  decoding on other GPUs, audible audio output, and visual HDR output. HDR is explicitly kept on the native
   path, but HDR rendering itself was not visually checked.
 - Video-resolution-changing slot reallocation (dynamic `dwidth`/`dheight` changes), suspended
   producer, deliberate bad-import injection, and device-loss recovery.

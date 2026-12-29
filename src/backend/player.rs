@@ -123,7 +123,7 @@ impl Player {
     pub fn will_restart(&mut self, cfg: &Config, settings: &Settings, pip: bool, live: bool) -> bool {
         match &mut self.active {
             Some(m) => {
-                let options = mpv::options_for(cfg, settings, pip, live);
+                let options = mpv::options_for(cfg, settings, pip, live, m.uses_render_context());
                 !m.alive() || m.options() != options.as_slice()
             }
             None => true,
@@ -135,7 +135,8 @@ impl Player {
         match &mut self.active {
             Some(m) => {
                 let live = m.is_live();
-                m.alive() && m.options() != mpv::options_for(cfg, settings, pip, live).as_slice()
+                let options = mpv::options_for(cfg, settings, pip, live, m.uses_render_context());
+                m.alive() && m.options() != options.as_slice()
             }
             None => false,
         }
@@ -143,7 +144,8 @@ impl Player {
 
     pub fn play(&mut self, req: PlayRequest) -> Result<(), String> {
         let m = self.active.get_or_insert_with(|| Mpv::new(self.volume));
-        let options = mpv::options_for(req.cfg, req.settings, req.pip, req.live);
+        let render_context = req.wid.is_none() && req.host.is_some();
+        let options = mpv::options_for(req.cfg, req.settings, req.pip, req.live, render_context);
         let format = mpv::format_at(req.settings, req.quality);
         let accent = accent_ass(req.settings.accent_color, req.settings.light_theme);
         let done = m.play(&options, &format, req.url, req.start, req.speed, req.wid, req.host, req.paused, req.live);
@@ -185,7 +187,7 @@ impl Player {
 
     pub fn needs_pointer(&self) -> bool {
         match &self.active {
-            Some(m) => m.needs_pointer(),
+            Some(m) => m.uses_render_context(),
             None => false,
         }
     }

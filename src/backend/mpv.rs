@@ -76,8 +76,8 @@ impl Mpv {
         host.command(cmd);
     }
 
-    /// Whether the pointer has to be passed on (see `pointer`).
-    pub fn needs_pointer(&self) -> bool {
+    /// Whether the app supplies the render context (also needs forwarded pointer input).
+    pub fn uses_render_context(&self) -> bool {
         self.inproc
     }
 
@@ -454,30 +454,52 @@ pub fn format_at(s: &Settings, pick: Option<u32>) -> String {
     }
 }
 
-/// mpv command-line options for the user's settings (everything but per-video ones).
-/// `pip`: play in mpv's own small always-on-top window instead of embedded.
-pub fn options(cfg: &Config, s: &Settings, pip: bool) -> Vec<String> {
-    // Without an embedded surface mpv always owns its window, so keep its own controls.
-    // Linux and Windows embed it in the app; only other platforms need mpv's window.
-    let pip = pip || cfg!(not(any(target_os = "linux", windows)));
-    window_options(cfg, s, pip, pip)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VideoOutput {
+    ChildWindow,
+    RenderContext,
+    Pip,
+    Separate,
+}
+
+impl VideoOutput {
+    fn hwdec_option(self, x11: bool) -> &'static str {
+        // Direct VAAPI can show black frames in X11 child windows. The texture
+        // renderer owns its EGL context and can import the decoder surfaces.
+        if x11 && self == Self::ChildWindow {
+            "--hwdec=auto-copy"
+        } else {
+            "--hwdec=auto-safe"
+        }
+    }
 }
 
 /// Options for a video: read further ahead on live HLS streams so a network hiccup does not
 /// drain the tiny live buffer. HLS's own live start index handles starting behind the edge;
 /// stream-lavf-o is for the stream layer and does not accept the demuxer's live_start_index.
-pub fn options_for(cfg: &Config, s: &Settings, pip: bool, live: bool) -> Vec<String> {
-    let mut out = options(cfg, s, pip);
+pub fn options_for(
+    cfg: &Config,
+    s: &Settings,
+    pip: bool,
+    live: bool,
+    render_context: bool,
+) -> Vec<String> {
+    let output = if pip || cfg!(not(any(target_os = "linux", windows))) {
+        VideoOutput::Pip
+    } else if render_context {
+        VideoOutput::RenderContext
+    } else {
+        VideoOutput::ChildWindow
+    };
+    let mut out = window_options(cfg, s, output);
     if live {
         out.push("--demuxer-readahead-secs=10".into());
     }
     out
 }
 
-/// `own_window`: mpv's own window (with its own controls) instead of the app's; `corner`: the
-/// PiP placement, small and on top in the bottom-right corner.
-fn window_options(_cfg: &Config, s: &Settings, own_window: bool, corner: bool) -> Vec<String> {
-    let pip = own_window;
+fn window_options(_cfg: &Config, s: &Settings, output: VideoOutput) -> Vec<String> {
+    let pip = matches!(output, VideoOutput::Pip | VideoOutput::Separate);
     let mut out = vec![
         format!("--ytdl-format={}", format(s)),
         // Fetch in 1 MB range requests: YouTube throttles one long request to ~150 KB/s, and
@@ -496,12 +518,9 @@ fn window_options(_cfg: &Config, s: &Settings, own_window: bool, corner: bool) -
         out.push(format!("--ytdl-raw-options={}", raw.join(",")));
     }
     if s.hwdec {
-        // Zero-copy VAAPI/EGL interop can report successful playback while
-        // presenting black frames in X11 child windows. Keep hardware decoding
-        // but upload a CPU-readable frame. Explicit mpv_args still come last.
-        let x11 = cfg!(target_os = "linux") && !own_window
+        let x11 = cfg!(target_os = "linux")
             && std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty());
-        out.push(if x11 { "--hwdec=auto-copy" } else { "--hwdec=auto-safe" }.into());
+        out.push(output.hwdec_option(x11).into());
     }
     // Embedded in the app, mpv's own controls and keys are off: the app has its own (the PiP
     // window has nothing else, so it keeps them). `mpv_args` below can still override these.
@@ -539,7 +558,7 @@ fn window_options(_cfg: &Config, s: &Settings, own_window: bool, corner: bool) -
         // Chapter marks and hover titles on the seek bar follow the Chapters toggle.
         out.push(format!("--script-opts-append=gputube-controls-chapterbar={}", if s.chapters { "yes" } else { "no" }));
     }
-    if corner {
+    if output == VideoOutput::Pip {
         // Bottom-right corner; the title lets tiling WMs float it (e.g. i3 for_window rules).
         out.extend(["--ontop", "--geometry=480x270-24-24", "--title=gputube PiP"].map(String::from));
     }
@@ -557,7 +576,7 @@ pub fn play_separate(cfg: &Config, s: &Settings, url: &str, start: f64) -> Resul
         .args(ytdl_hook_arg())
         .envs(crate::backend::prefetch::environment())
         .envs(crate::backend::proxy::url().map(|_| (crate::backend::prefetch::RELAY_ENV, "1")))
-        .args(window_options(cfg, s, true, false))
+        .args(window_options(cfg, s, VideoOutput::Separate))
         .arg("--force-window=immediate")
         .arg(format!("--volume={}", s.volume))
         .arg(format!("--speed={}", s.speed))
@@ -699,6 +718,16 @@ fn mpv_log() -> Stdio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_workaround_only_applies_to_native_x11_children() {
+        assert_eq!(VideoOutput::ChildWindow.hwdec_option(true), "--hwdec=auto-copy");
+        assert_eq!(VideoOutput::ChildWindow.hwdec_option(false), "--hwdec=auto-safe");
+        for output in [VideoOutput::RenderContext, VideoOutput::Pip, VideoOutput::Separate] {
+            assert_eq!(output.hwdec_option(true), "--hwdec=auto-safe");
+            assert_eq!(output.hwdec_option(false), "--hwdec=auto-safe");
+        }
+    }
 
     #[test]
     fn replacement_orders_stop_and_settings_before_one_load() {

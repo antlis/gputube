@@ -31,6 +31,7 @@ const EGL_CONTEXT_MINOR_VERSION: c_int = 0x30FB;
 const EGL_CONTEXT_OPENGL_PROFILE_MASK: c_int = 0x30FD;
 const EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT: c_int = 0x0001;
 const EGL_NONE: c_int = 0x3038;
+const EGL_DRM_RENDER_NODE_FILE_EXT: c_int = 0x3377;
 const EGL_DEVICE_UUID_EXT: c_int = 0x335C;
 
 type Gluint = c_uint;
@@ -98,6 +99,8 @@ struct Gl {
 
 struct Egl {
     _lib: Library,
+    // Outlives every libmpv context on this render thread.
+    render_node: Option<std::fs::File>,
     get_proc_address: unsafe extern "C" fn(*const c_char) -> *mut c_void,
     make_current: unsafe extern "C" fn(EglDisplay, EglSurface, EglSurface, EglContext) -> u32,
     destroy_context: unsafe extern "C" fn(EglDisplay, EglContext) -> u32,
@@ -133,6 +136,32 @@ fn drain_gl_errors(gl: &Gl) {
 
 fn gl_error_string(code: Glenum) -> String {
     format!("0x{code:04x}")
+}
+
+// Ask the selected EGL device for its own render node. Never guess renderD128
+// on multi-GPU systems. Missing extension or permission keeps the copy path.
+unsafe fn open_render_node(
+    device: *mut c_void,
+    query: *mut c_void,
+) -> Option<std::fs::File> {
+    use std::os::unix::ffi::OsStrExt;
+    if query.is_null() {
+        return None;
+    }
+    // SAFETY: the caller resolves eglQueryDeviceStringEXT and supplies a live EGLDevice.
+    let query: unsafe extern "C" fn(*mut c_void, c_int) -> *const c_char =
+        unsafe { std::mem::transmute(query) };
+    let path = unsafe { query(device, EGL_DRM_RENDER_NODE_FILE_EXT) };
+    if path.is_null() {
+        return None;
+    }
+    // EGL owns the returned NUL-terminated device name.
+    let bytes = unsafe { CStr::from_ptr(path) }.to_bytes();
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(std::ffi::OsStr::from_bytes(bytes))
+        .ok()
 }
 
 impl Egl {
@@ -197,6 +226,7 @@ impl Egl {
                 return Err("no EGL devices".into());
             }
             count = count.min(devices.len() as c_int);
+            let mut render_node = None;
             let mut display = std::ptr::null_mut();
             for device in devices.iter().take(count as usize) {
                 if let Some(expected) = expected_uuid {
@@ -224,6 +254,10 @@ impl Egl {
                 let (mut major, mut minor) = (0, 0);
                 if initialize(candidate, &mut major, &mut minor) != 0 {
                     display = candidate;
+                    render_node = open_render_node(
+                        *device,
+                        get_proc_address(c"eglQueryDeviceStringEXT".as_ptr()),
+                    );
                     break;
                 }
             }
@@ -317,6 +351,7 @@ impl Egl {
             };
             Ok(Self {
                 _lib: lib,
+                render_node,
                 get_proc_address,
                 make_current,
                 destroy_context,
@@ -499,6 +534,8 @@ fn retire_slots(
         state.current = None;
         state.slot_size = None;
         state.wanted = None;
+        // A UI registration already in progress must not resurrect a stopped clip.
+        state.generation = state.generation.wrapping_add(1);
         state.awaiting_gamma = None;
         state.pending_register.take()
     };
@@ -538,7 +575,9 @@ struct SlotMeta {
 struct SharedState {
     /// GL renderer name, set by the render thread once EGL is initialized.
     renderer: Option<String>,
-    /// Physical video dimensions requested by mpv's render thread.
+    /// Physical pane extent after the window scale has been applied once.
+    pane: Option<(u32, u32)>,
+    /// Size of the aspect-preserving render targets requested by the producer.
     wanted: Option<(u32, u32)>,
     /// Only armed for a pending picture with dimensions but no transfer function.
     awaiting_gamma: Option<std::time::Instant>,
@@ -574,6 +613,8 @@ struct SlotImport {
 /// Textures allocated on the render thread and imported into OpenGL, waiting for the UI
 /// thread to register them with the window's renderer.
 struct PendingRegister {
+    /// Keep painting the old pair until slot zero of the new pair has a frame.
+    filled: bool,
     textures: [UnregisteredGpuTexture; 2],
     width: u32,
     height: u32,
@@ -585,6 +626,7 @@ enum Msg {
     Command(Vec<String>),
     Update,
     Retry,
+    Resize,
     Factory(GpuTextureFactory),
     Quit,
 }
@@ -635,6 +677,45 @@ fn free_slot(current: Option<usize>, ready: Option<usize>) -> Option<usize> {
     (0..2).find(|slot| Some(*slot) != current)
 }
 
+/// Pick a stable bucket large enough for the letterboxed picture. The shorter
+/// fit constraint wins. Keep source aspect exact and leave headroom for OSD text.
+fn texture_size(source: (u32, u32), pane: (u32, u32), current: Option<(u32, u32)>) -> (u32, u32) {
+    let (w, h) = source;
+    // At 1080p the extra mpv downscale pass cost seek latency without a
+    // consistent GPU win. Reserve resizing for larger texture pairs.
+    if u64::from(w) * u64::from(h) <= 1920 * 1080 {
+        return source;
+    }
+    for (num, den) in [
+        (1, 8),
+        (1, 6),
+        (1, 5),
+        (1, 4),
+        (1, 3),
+        (1, 2),
+        (2, 3),
+        (3, 4),
+    ] {
+        if w * num % den != 0 || h * num % den != 0 {
+            continue;
+        }
+        let size = (w * num / den, h * num / den);
+        if size.0.max(size.1) < 960 {
+            continue;
+        }
+        // Grow immediately. After growing, require some clearance before
+        // shrinking so dragging across a boundary doesn't thrash allocations.
+        let shrinking = current.is_some_and(|(cw, ch)| cw > size.0 && cw * h == ch * w);
+        let margin = if shrinking { 9 } else { 8 };
+        if u64::from(pane.0) * margin <= u64::from(size.0) * 8
+            || u64::from(pane.1) * margin <= u64::from(size.1) * 8
+        {
+            return size;
+        }
+    }
+    source
+}
+
 fn fit_rect(pane: (i32, i32, u32, u32), video: (u32, u32)) -> (f32, f32, f32, f32) {
     let (x, y, w, h) = pane;
     let video_w = video.0.max(1) as f32;
@@ -663,6 +744,7 @@ fn start_playing(
     url: &str,
     tx: Sender<Msg>,
     proc_addr: &ProcAddr,
+    render_node: Option<&std::fs::File>,
 ) -> Result<Playing, String> {
     if lib.is_none() {
         *lib = Some(LibMpv::load()?);
@@ -688,6 +770,7 @@ fn start_playing(
         get_proc_address,
         proc_addr as *const ProcAddr as *mut c_void,
         std::ptr::null_mut(),
+        render_node,
     ) {
         Ok(r) => r,
         Err(e) => {
@@ -754,11 +837,16 @@ fn try_render(
     };
     let Some(slot) = (|| {
         let state = shared.lock().unwrap();
+        if state.stop || state.error.is_some() || state.generation != slots_generation {
+            return None;
+        }
+        // These are fresh GL imports. Their indices are independent of the
+        // previous pair still being displayed by GPUI during this resize.
+        if let Some(pair) = &state.pending_register {
+            return (!pair.filled).then_some(0);
+        }
         if !state.visible
-            || state.error.is_some()
             || state.wanted != Some((width, height))
-            || state.generation != slots_generation
-            || state.pending_register.is_some()
             || state.slot_size != Some((width, height))
             || state.slots.iter().any(Option::is_none)
         {
@@ -813,7 +901,12 @@ fn try_render(
     {
         let mut state = shared.lock().unwrap();
         if state.generation == slots_generation {
-            state.ready = Some(slot);
+            if let Some(pair) = &mut state.pending_register {
+                debug_assert_eq!(slot, 0);
+                pair.filled = true;
+            } else {
+                state.ready = Some(slot);
+            }
         }
     }
     *pending = false;
@@ -900,14 +993,13 @@ fn create_slots(
     state.generation = state.generation.wrapping_add(1);
     *slots_generation = state.generation;
     state.ready = None;
-    state.current = None;
     state.pending_register = Some(PendingRegister {
+        filled: false,
         textures,
         width,
         height,
     });
-    drop(state);
-    let _ = wake.try_send(());
+    // try_render wakes GPUI after the first frame is available.
 }
 
 fn slot_request(
@@ -915,7 +1007,8 @@ fn slot_request(
     slots_size: Option<(u32, u32)>,
 ) -> Option<(u32, u32)> {
     let state = shared.lock().unwrap();
-    if state.error.is_some() || state.pending_register.is_some() {
+    // A mismatch means GPUI has taken a prepared pair but has not installed it yet.
+    if state.error.is_some() || state.pending_register.is_some() || slots_size != state.slot_size {
         return None;
     }
     let wanted = state.wanted?;
@@ -951,6 +1044,27 @@ fn maybe_create_slots(
     );
 }
 
+// glibc can retain hundreds of MiB of freed decoder buffers after repeated
+// seeks. Wait for a quiet render queue, then trim once without holding locks.
+// Normal frame traffic and a pending picture both defer the cleanup.
+fn next_message(rx: &Receiver<Msg>, pending: bool, seeks: &mut u8) -> Option<Msg> {
+    if cfg!(target_env = "gnu") && !pending && *seeks >= 4 {
+        match rx.recv_timeout(std::time::Duration::from_millis(750)) {
+            Ok(msg) => return Some(msg),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                *seeks = 0;
+                // SAFETY: glibc's thread-safe allocator operation takes no pointers.
+                #[cfg(target_env = "gnu")]
+                unsafe {
+                    libc::malloc_trim(0);
+                }
+            }
+        }
+    }
+    rx.recv().ok()
+}
+
 fn run_render_loop(
     egl: Egl,
     tx: Sender<Msg>,
@@ -969,7 +1083,8 @@ fn run_render_loop(
     let mut pending = false;
     let mut factory: Option<GpuTextureFactory> = None;
 
-    while let Ok(msg) = rx.recv() {
+    let mut seeks = 0u8;
+    while let Some(msg) = next_message(&rx, pending, &mut seeks) {
         match msg {
             Msg::Quit => {
                 if let Some(p) = playing.take() {
@@ -989,7 +1104,14 @@ fn run_render_loop(
                     &shared,
                     &mut pending,
                 );
-                match start_playing(&mut lib, options, &url, tx.clone(), &proc_addr) {
+                match start_playing(
+                    &mut lib,
+                    options,
+                    &url,
+                    tx.clone(),
+                    &proc_addr,
+                    egl.render_node.as_ref(),
+                ) {
                     Ok(p) => playing = Some(p),
                     Err(e) => {
                         alive.store(false, Ordering::SeqCst);
@@ -1024,14 +1146,17 @@ fn run_render_loop(
                 // Clear before draining so a callback racing the drain queues another turn.
                 p.wake.queued.store(false, Ordering::Release);
                 pending |= l.render_update(p.render) & RENDER_UPDATE_FRAME != 0;
-                if let Err(error) = l.drain_video_events(p.handle, &mut p.params) {
-                    shared.lock().unwrap().error = Some(error);
-                    let _ = wake.try_send(());
-                    continue;
+                match l.drain_video_events(p.handle, &mut p.params) {
+                    Ok(count) => seeks = seeks.saturating_add(count),
+                    Err(error) => {
+                        shared.lock().unwrap().error = Some(error);
+                        let _ = wake.try_send(());
+                        continue;
+                    }
                 }
             }
             Msg::Retry if !pending => continue,
-            Msg::Retry => {}
+            Msg::Retry | Msg::Resize => {}
             Msg::Factory(f) => factory = Some(f),
         }
 
@@ -1066,9 +1191,19 @@ fn run_render_loop(
         {
             let mut state = shared.lock().unwrap();
             state.awaiting_gamma = None;
-            if state.wanted != Some(dims) {
-                state.wanted = Some(dims);
+            let Some(pane) = state.pane else {
                 let _ = wake.try_send(());
+                continue;
+            };
+            let target = texture_size(dims, pane, slots_size);
+            if state.wanted != Some(target) {
+                state.wanted = Some(target);
+                // Paused mpv has no next frame callback. Redraw its current
+                // picture at the new size without seeking or resuming.
+                pending |= slots_size.is_some();
+            }
+            if !pending || !state.visible || state.stop {
+                continue;
             }
         }
         maybe_create_slots(
@@ -1356,19 +1491,18 @@ impl GpuVideo {
     }
 
     fn poll_pending(&mut self, window: &mut Window) {
-        let Some(pending) = self.shared.lock().unwrap().pending_register.take() else {
-            return;
+        let (pending, generation, old_slots) = {
+            let mut state = self.shared.lock().unwrap();
+            let Some(pending) = state.pending_register.take_if(|pair| pair.filled) else {
+                return;
+            };
+            // Block producer access while registering outside the shared lock.
+            state.slot_size = None;
+            state.current = None;
+            (pending, state.generation, std::mem::take(&mut state.slots))
         };
-        let old_ids: Vec<GpuTextureId> = {
-            let state = self.shared.lock().unwrap();
-            state
-                .slots
-                .iter()
-                .filter_map(|s| s.as_ref().map(|m| m.id))
-                .collect()
-        };
-        for id in old_ids {
-            window.destroy_gpu_texture(id);
+        for slot in old_slots.into_iter().flatten() {
+            window.destroy_gpu_texture(slot.id);
         }
         let [first, second] = pending.textures;
         let free0 = first.free.clone();
@@ -1395,6 +1529,12 @@ impl GpuVideo {
         };
         {
             let mut state = self.shared.lock().unwrap();
+            if state.generation != generation || state.stop {
+                drop(state);
+                window.destroy_gpu_texture(id0);
+                window.destroy_gpu_texture(id1);
+                return;
+            }
             state.slots = [
                 Some(SlotMeta {
                     id: id0,
@@ -1411,9 +1551,9 @@ impl GpuVideo {
             ];
             state.slot_size = Some((pending.width, pending.height));
             state.current = None;
-            state.ready = None;
+            state.ready = Some(0);
         }
-        let _ = self.tx.send(Msg::Retry);
+        // paint adopts the prepared frame and requests the next one.
     }
 
     fn ensure_textures(&mut self, window: &mut Window) {
@@ -1467,6 +1607,29 @@ impl GpuVideo {
     pub fn paint(&mut self, window: &mut Window, bounds: Bounds<Pixels>) {
         if self.thread.is_none() {
             return;
+        }
+        let scale = window.scale_factor();
+        let physical = |px: Pixels| (f32::from(px) * scale).round();
+        let pane = (
+            physical(bounds.size.width) as u32,
+            physical(bounds.size.height) as u32,
+        );
+        if pane.0 == 0 || pane.1 == 0 {
+            return;
+        }
+        self.place(
+            physical(bounds.origin.x) as i32,
+            physical(bounds.origin.y) as i32,
+            pane.0,
+            pane.1,
+            scale,
+        );
+        {
+            let mut state = self.shared.lock().unwrap();
+            if state.pane != Some(pane) {
+                state.pane = Some(pane);
+                let _ = self.tx.send(Msg::Resize);
+            }
         }
         self.ensure_textures(window);
         let (frame, adopted) = {
@@ -1778,6 +1941,41 @@ mod tests {
         assert_eq!(free_slot(None, Some(0)), None);
         assert_eq!(free_slot(Some(0), Some(1)), None);
         assert_eq!(free_slot(Some(1), Some(0)), None);
+    }
+
+    #[test]
+    fn texture_buckets_cover_the_visible_picture_without_upscaling_the_source() {
+        let uhd = (3840, 2160);
+        assert_eq!(texture_size(uhd, (640, 360), None), (960, 540));
+        assert_eq!(texture_size(uhd, (1280, 900), None), (1280, 720));
+        assert_eq!(texture_size(uhd, (2000, 720), None), (1280, 720));
+        assert_eq!(texture_size(uhd, (3840, 2160), None), uhd);
+        assert_eq!(texture_size((2160, 3840), (720, 1920), None), (720, 1280));
+        assert_eq!(texture_size((320, 240), uhd, None), (320, 240));
+        assert_eq!(texture_size((1920, 1080), (640, 360), None), (1920, 1080));
+        assert_eq!(texture_size((3839, 2159), (640, 360), None), (3839, 2159));
+    }
+
+    #[test]
+    fn pane_grows_immediately_and_does_not_oscillate_at_a_bucket_edge() {
+        let uhd = (3840, 2160);
+        let small = (960, 540);
+        let larger = texture_size(uhd, (961, 600), Some(small));
+        assert_eq!(larger, (1280, 720));
+        assert_eq!(texture_size(uhd, (959, 600), Some(larger)), larger);
+        assert_eq!(texture_size(uhd, (800, 600), Some(larger)), small);
+    }
+
+    #[test]
+    fn do_not_allocate_again_while_the_ui_registers_a_pair() {
+        let shared = Arc::new(Mutex::new(SharedState {
+            wanted: Some((1280, 720)),
+            ..Default::default()
+        }));
+        let producer = Some((960, 540));
+        assert_eq!(slot_request(&shared, producer), None);
+        shared.lock().unwrap().slot_size = producer;
+        assert_eq!(slot_request(&shared, producer), Some((1280, 720)));
     }
 
     #[test]
