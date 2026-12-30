@@ -369,7 +369,7 @@ impl GpuTube {
                         let b = bounds.get();
                         if b.size.width > px(0.) {
                             let fraction = (ev.position().x - b.origin.x) / b.size.width;
-                            this.seek_to(dur * fraction.clamp(0., 1.) as f64, cx);
+                            this.scrub_to(dur * fraction.clamp(0., 1.) as f64, cx);
                         }
                     })))
             })
@@ -413,11 +413,11 @@ impl GpuTube {
                     })
                     .child(
                         icon_button("back10", "back", "Back 10 seconds (J)", active)
-                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.seek_by(-10., cx)),
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.step_seek(-10., cx)),
                     )
                     .child(
                         icon_button("fwd10", "forward", "Forward 10 seconds (L)", active)
-                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.seek_by(10., cx)),
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.step_seek(10., cx)),
                     )
                     .child(
                         toggle_icon_button("pip", "pip", if self.pip { "Back into the app" } else { "Picture-in-picture" }, active || self.pip, self.pip)

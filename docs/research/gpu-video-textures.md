@@ -994,6 +994,47 @@ not count as new frames. For playback gaps over 25 ms the report also shows
 the preceding submission's cleanup time. This includes the prior GPU wait
 and can overlap work on the next picture. Do not add it to the other stages.
 
+### Rapid keyboard and inline seeks
+
+For GPU playback of a video with a known duration, the first keyboard step,
+inline ±10 button or inline seek-bar click goes to mpv immediately. Later
+inputs inside the next 80 ms share one timer. The deadline stays fixed as
+more keys arrive, so holding a key still produces intermediate pictures.
+The UI updates its preview for every input. An absolute click replaces older
+queued steps. Relative steps use mpv's current clock, with an absolute
+target after clamping at a clip edge or selecting a point on the bar.
+
+```text
+Paused at 22 s       0 ms       13 ms       26 ms       39 ms       ~80 ms
+Left key               ↓           ↓           ↓           ↓
+Preview               17          12           7           2
+mpv seek              −5                                           −15
+```
+
+A new load attempt, a cleared preview or a newer explicit seek invalidates
+the pending request. A click inside the video flushes pending keyboard steps
+before forwarding pointer input to mpv. The Lua hover bar, CLI, chapter jumps,
+casting, live streams and native playback retain their own direct seek paths.
+The interval is a scheduling choice, not a bound on decoding or display time.
+
+A debug-build comparison against `7f169c2` used the paused 30 s H.264 GPU
+fixture on Xwayland with VA-API, xdotool key delay 13 ms and mpv IPC events.
+The probe read mpv time-pos 500 ms after each burst. Counts are observed
+seek events. They do not measure display latency or network traffic.
+
+| Start and key sequence | Old position | New position | Old events | New events |
+| --- | ---: | ---: | ---: | ---: |
+| 2 s, Right ×4, two runs | 22, 22 | 22, 22 | 3, 3 | 2, 2 |
+| 22 s, Left ×4, two runs | 0, 0 | 2, 2 | 3, 4 | 2, 2 |
+| 2 s, Right ×3 then Left ×2 | 6 | 7 | 3 | 2 |
+
+A separate release-build replay using the same local file produced 21 seek
+events before and 10 after across the five bursts. Both rewinds went from
+0 s to the intended 2 s, and the mixed sequence went from 5 s to 7 s.
+The GPU suite checks both directions against mpv's actual paused position
+and checks it again after settling. The new path requests exact seeks, which
+can cost more decoding work than seeking to the nearest keyframe.
+
 ## Path
 
 1. **Texture slots.** The first time mpv requests a frame, the app creates two RGBA8

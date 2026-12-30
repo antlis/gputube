@@ -251,10 +251,10 @@ impl GpuTube {
         let action = self.keys.normal_action(k.key.as_str(), k.key_char.as_deref(), k.modifiers.shift).map(str::to_owned);
         match action.as_deref() {
             Some("play_pause" | "play_pause_alt") => self.toggle_play(cx),
-            Some("seek_back_5") if active => self.seek_by(-5., cx),
-            Some("seek_forward_5") if active => self.seek_by(5., cx),
-            Some("seek_back_10") if active => self.seek_by(-10., cx),
-            Some("seek_forward_10") if active => self.seek_by(10., cx),
+            Some("seek_back_5") if active => self.step_seek(-5., cx),
+            Some("seek_forward_5") if active => self.step_seek(5., cx),
+            Some("seek_back_10") if active => self.step_seek(-10., cx),
+            Some("seek_forward_10") if active => self.step_seek(10., cx),
             Some("fullscreen") if active && self.casting.is_none() => self.player.set_fullscreen(!self.fullscreen),
             Some("mute") => self.player.toggle_mute(),
             Some("subtitles") => self.toggle_subtitles(cx),
@@ -394,10 +394,10 @@ impl GpuTube {
         let Some(action) = action else { return false; };
         match action.as_str() {
             "play_pause" => self.toggle_play(cx),
-            "seek_back_5" if active => self.seek_by(-5., cx),
-            "seek_forward_5" if active => self.seek_by(5., cx),
-            "seek_back_10" if active => self.seek_by(-10., cx),
-            "seek_forward_10" if active => self.seek_by(10., cx),
+            "seek_back_5" if active => self.step_seek(-5., cx),
+            "seek_forward_5" if active => self.step_seek(5., cx),
+            "seek_back_10" if active => self.step_seek(-10., cx),
+            "seek_forward_10" if active => self.step_seek(10., cx),
             "fullscreen" if active && self.casting.is_none() => self.player.set_fullscreen(!self.fullscreen),
             "mute" => self.player.toggle_mute(),
             "subtitles" => self.toggle_subtitles(cx),

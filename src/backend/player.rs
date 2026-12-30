@@ -258,6 +258,13 @@ impl Player {
         }
     }
 
+    pub fn seek_exact(&self, seconds: f64, relative: bool) {
+        if let Some(m) = &self.active {
+            let mode = if relative { "relative+exact" } else { "absolute+exact" };
+            let _ = m.command(serde_json::json!(["seek", seconds, mode]));
+        }
+    }
+
     pub fn seek_absolute(&self, secs: f64) {
         if let Some(m) = &self.active {
             m.seek_absolute(secs);

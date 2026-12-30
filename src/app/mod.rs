@@ -40,6 +40,7 @@ mod palette;
 mod playback;
 mod playlist_edit;
 mod recommendations;
+mod seek;
 mod segments;
 mod session;
 mod settings;
@@ -609,6 +610,7 @@ pub(crate) struct GpuTube {
     pub(crate) end_retried: Option<(String, bool)>,
     /// Where a seek the app asked for is headed, and when it was sent: the bar shows it at once.
     pub(crate) seek_target: Option<(f64, Instant)>,
+    seek_batch: Option<seek::Batch>,
     /// Hide mpv's window while loading, so the old video's last frame doesn't linger.
     /// Not on a fresh mpv start: mpv keeps its window unmapped if ours is hidden then.
     pub(crate) hide_while_loading: bool,
@@ -1097,6 +1099,7 @@ impl GpuTube {
             stall: None,
             stall_retried: None,
             end_retried: None,
+            seek_batch: None,
             seek_target: None,
             hide_while_loading: false,
             queue: Arc::new([]),

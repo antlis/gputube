@@ -439,6 +439,15 @@ def run_x11(rt, display, shot_env, icd, root, clip, out_dir):
         verify_test_pattern(shot(shot_env, out_dir, "x11-paused-after-input"))
         assert abs(position_seconds(status(env)["position"]) - paused_at) < 0.1
         verify_paused_seek(env, shot_env, out_dir, "x11-seek-22", 22)
+        # Read mpv directly. The optimistic seek preview can be ahead of the decoder.
+        for key, target in (("Left", 2), ("Right", 22)):
+            sp.run(["xdotool", "key", "--delay", "13", *([key] * 4)], env=env, check=True)
+            wait(lambda: abs(mpv_property(rt, proc, "time-pos") - target) < .06, timeout=4)
+            time.sleep(.2)
+            assert abs(mpv_property(rt, proc, "time-pos") - target) < .06
+            assert mpv_property(rt, proc, "pause")
+            wait(lambda: abs(position_seconds(status(env)["position"]) - target) < 1., timeout=4)
+        print("PASS x11-paused-rapid-keyboard-seek")
         verify_paused_seek(env, shot_env, out_dir, "x11-seek-10", 10)
         cli(env, "play")
         wait(lambda: status(env).get("state") == "playing", timeout=3)

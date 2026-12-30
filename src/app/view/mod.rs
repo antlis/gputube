@@ -1060,6 +1060,7 @@ impl GpuTube {
                         cx.listener({
                             let at = at_down.clone();
                             move |this, ev: &gpui::MouseDownEvent, window, _| {
+                                this.flush_steps();
                                 this.player.pointer(Some(at(ev.position, window)), Some(0), ev.click_count > 1);
                             }
                         }),

@@ -6,6 +6,8 @@ may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
 ## Unreleased
 
+- **Linux GPU video** sends the first keyboard or inline seek immediately and combines rapid repeats into precise jumps. The preview follows each input.
+
 - **Linux GPU video** skips the once-per-second window redraw when mpv handles hover controls and there’s no visible progress indicator to update.
 
 - **Linux GPU video** keeps processing player commands and pause events while GPUI finishes drawing the previous frame.
