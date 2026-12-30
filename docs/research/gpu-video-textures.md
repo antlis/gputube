@@ -500,6 +500,7 @@ mpv state changes
   ├─ controls, seek, timed picker, history boundary or minute → normal redraw
   └─ consecutive playback second
        ├─ dirty window or missing video surface → normal redraw
+       ├─ no progress paints in a clean video scene → keep the scene
        └─ repaint fixed-size controls
             ├─ wider label or changed paint count → discard and redraw
             └─ same layout → present updated scene on the usual refresh
@@ -922,6 +923,76 @@ latency. Submission intervals use consecutive `video-draw` submission timestamps
 The first draw after a seek can still show the old picture. These short runs
 support faster event handling. Drops varied from zero to seven per run, and the
 results do not establish smoother playback, faster seeks or lower CPU use.
+
+### Skipping an empty progress repaint
+
+With mpv hover controls there is no inline clock. If no changing thumbnail
+or countdown is visible either, GPUI has no progress paint callbacks. It
+used to report failure on every ordinary second, forcing a full redraw.
+A clean scene with one video surface and no progress paints now returns
+success without requesting a presentation. Dirty windows and layout changes
+retain their normal redraw path. The app still handles history boundaries,
+seeks and pause changes separately.
+
+Release comparison against `16144cf` on Intel UHD 620 with VA-API and nested
+Xwayland. Each row totals two eight-second windows per build in opposite
+orders, after a one-second warmup. A local 1080p60 H.264 clip ran for 15 s
+or was repeated to 45 s. The player treats the last 15 s as finished for
+history, so the short clip has no changing thumbnail. Only complete pairs
+are included. An interrupted pair was repeated.
+
+| Scene | Full redraws, old → new | Submission gaps over 25 ms | mpv drops |
+| --- | ---: | ---: | ---: |
+| Short, hover controls | 18 → 3 | 27 → 11 | 21 → 10 |
+| Short, inline controls | 9 → 3 | 55 → 10 | 82 → 15 |
+| Long, hover controls | 6 → 5 | 17 → 14 | 18 → 17 |
+
+Both short hover runs avoided the recurring full redraw. System load varied.
+One old inline run alone accounted for 77 drops. Inline controls still paint
+progress, so their numbers illustrate variability and cannot establish a
+speedup from this change. Submission timing does not measure physical scanout.
+
+## Paused seeks and long submission intervals
+
+A seek can update mpv's reported position while the old picture is still visible.
+To measure that difference, the test used a local 15-second 1080p60 H.264
+testsrc2 clip (x264 ultrafast, CRF 23, GOP 120). A central patch alternated
+black and white every second. ffprobe confirmed a keyframe on every even
+second. In isolated Xwayland, the probe paused the release build on VA-API,
+primed it at zero, then sent 24 alternating exact absolute seeks via mpv IPC
+per launch. It checked the center pixel with XGetImage about every 2 ms and
+verified the resulting position. It waited another 230 ms after each change.
+Two launches per hover setting gave 96 marker changes on the Intel UHD 620.
+These are X server observations, which exclude physical display scanout.
+
+| Target | Hover | Median request to marker | Request to mpv frame update | Waiting to start render | Render and flush |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Keyframe | on | 23.6 ms | 6.27 ms | 0.08 ms | 2.18 ms |
+| Keyframe | off | 22.1 ms | 6.02 ms | 0.09 ms | 2.57 ms |
+| 60 frames after keyframe | on | 97.1 ms | 62.21 ms | 0.08 ms | 16.74 ms |
+| 60 frames after keyframe | off | 100.6 ms | 63.58 ms | 0.08 ms | 16.62 ms |
+
+These measurements used `16144cf`. Stage medians exclude two ambiguous
+off-keyframe matches with hover off. The largest delay precedes the renderer
+receiving a frame update. Interframe video can require decoding from an
+earlier keyframe to reach the exact target. The test cannot separate demux
+from decode or predict network delay. Keep exact seeking for precise jumps.
+A useful follow-up is to measure bursts of scrub requests separately.
+
+To analyze another probe, record one pair of monotonic timestamps in seconds
+per line, request first and observed target marker second. Use one player per
+log, isolate requests, and keep keyframe and mid-GOP probes in separate files.
+
+```sh
+python3 scripts/frame_trace.py frames.log --seek-times marker.times
+```
+
+All completed observations inside the selected window contribute to marker
+latency. The analyzer splits stages only for a single fresh submission whose
+update followed the request. Repeated presentations of the same texture do
+not count as new frames. For playback gaps over 25 ms the report also shows
+the preceding submission's cleanup time. This includes the prior GPU wait
+and can overlap work on the next picture. Do not add it to the other stages.
 
 ## Path
 

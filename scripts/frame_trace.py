@@ -100,7 +100,34 @@ def pause_report(events, draws):
     report("event to submitted", [row[-1] - row[1] for row in samples])
 
 
-def summarize(lines, start, end, present=None):
+def seek_report(seeks, fresh, start, end):
+    """Match isolated paused seeks to observed marker changes on the same clock."""
+    samples = []
+    changes = []
+    last = -1
+    for line in seeks:
+        request, visible = (round(float(field) * 1e6) for field in line.split())
+        if request < last or visible <= request:
+            raise ValueError("Expected ordered, non-overlapping seek and marker timestamps")
+        last = visible
+        if not start <= request < visible < end:
+            continue
+        changes.append(visible - request)
+        # A stale redraw or OSD refresh can precede the target picture. Only
+        # split the time when exactly one new submission is a candidate.
+        candidates = [f for f in fresh if request <= f[7] <= visible]
+        if len(candidates) == 1 and request <= candidates[0][0]:
+            update, render, ready, _, _, _, _, submitted, _ = candidates[0]
+            samples.append((update - request, render - update, ready - render,
+                            submitted - ready, visible - submitted))
+    print(f"Paused seeks: {len(samples)}/{len(changes)} unambiguous frame matches")
+    report("seek to marker", changes)
+    for i, label in enumerate(("seek to update", "update to render", "render to ready",
+                               "ready to submit", "submit to marker")):
+        report(label, [row[i] for row in samples])
+
+
+def summarize(lines, start, end, present=None, seeks=None):
     # One player per log. Repeated UI draws may carry the same texture sequence.
     pause = []
     ticks = []
@@ -148,7 +175,11 @@ def summarize(lines, start, end, present=None):
                 previous = draws[idx - 1][4]
                 if draws[idx][4] - previous > 25000:
                     ready, adopted = frames[seq][-2:]
-                    late.append((max(0, ready - previous), adopted - ready, draw - adopted))
+                    # Clip overlapping work to the gap. Cleanup includes the
+                    # previous GPU wait and can overlap production of this frame.
+                    cleanup = draws[idx - 1][5] - previous
+                    late.append((max(0, ready - previous), max(0, adopted - max(previous, ready)),
+                                 draw - max(previous, adopted), cleanup))
     print(f"{len(draws)} draws, {len(fresh)} matched first draws in interval")
     print("stage (ms)                  n      p50      p95      p99      max    >25")
     for i, label in enumerate(("update to render", "mpv render + flush", "ready to adoption",
@@ -160,8 +191,13 @@ def summarize(lines, start, end, present=None):
     report("all submission gaps", gaps([d[4] for d in draws]))
     if late:
         print(f"Before {len(late)} long gaps ending in a new frame:")
-        for i, label in enumerate(("wait for ready", "ready to adoption", "adoption to draw")):
+        for i, label in enumerate(("wait for ready", "ready to adoption", "adoption to draw",
+                                   "prior cleanup (overlap)")):
             report(label, [row[i] for row in late])
+        print("Prior cleanup >= half a 60 Hz period: "
+              f"{sum(row[3] >= 8334 for row in late)}/{len(late)}")
+    if seeks is not None:
+        seek_report(seeks, fresh, start, end)
     refresh_report(ticks, decisions, draws)
     pause_report(pause, draws)
     if present is not None:
@@ -182,9 +218,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
     parser.add_argument("--present", type=Path)
+    parser.add_argument("--seek-times", type=Path,
+                        help="Paused seek request and marker change in monotonic seconds per line")
     parser.add_argument("--start", type=float, default=0, help="CLOCK_MONOTONIC seconds")
     parser.add_argument("--end", type=float, default=math.inf, help="CLOCK_MONOTONIC seconds")
     args = parser.parse_args()
     with args.log.open(errors="replace") as log:
         summarize(log, args.start * 1e6, args.end * 1e6,
-                  args.present.read_text().splitlines() if args.present else None)
+                  args.present.read_text().splitlines() if args.present else None,
+                  args.seek_times.read_text().splitlines() if args.seek_times else None)

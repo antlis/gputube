@@ -53,6 +53,34 @@ video-pause toggle 41000
         self.assertRegex(output, r"wait for view +1 +3\.00")
         self.assertRegex(output, r"event to submitted +1 +33\.30")
 
+    def test_seek_marker_excludes_repeat_and_counts_ambiguous_intervals(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            summarize(TRACE.splitlines(), 0, 70000, seeks=["0.00055 0.051"])
+            summarize(TRACE.splitlines(), 0, 70000, seeks=["0 0.052"])
+        text = out.getvalue()
+        self.assertIn("1/1 unambiguous frame matches", text)
+        self.assertRegex(text, r"seek to update +1 +0\.05")
+        self.assertRegex(text, r"submit to marker +1 +14\.70")
+        self.assertIn("0/1 unambiguous frame matches", text)
+        self.assertRegex(text, r"seek to marker +1 +52\.00")
+
+    def test_seek_already_in_flight_or_outside_window(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            summarize(TRACE.splitlines(), 500, 70000,
+                      seeks=["0 0.0004", "0.001 0.042", "0.045 0.071"])
+        self.assertIn("0/1 unambiguous frame matches", out.getvalue())
+
+    def test_reject_overlapping_seek_probes(self):
+        with self.assertRaises(ValueError), redirect_stdout(io.StringIO()):
+            summarize(TRACE.splitlines(), 0, 70000, seeks=["0 0.03", "0.02 0.04"])
+
+    def test_long_gap_includes_previous_cleanup(self):
+        output = analyze(TRACE.replace("400 500 600", "400 500 9500"))
+        self.assertIn("Prior cleanup >= half a 60 Hz period: 1/1", output)
+        self.assertRegex(output, r"prior cleanup .* +1 +9\.00")
+
     def test_idle_tick_and_redraw(self):
         output = analyze()
         self.assertIn("3 draws, 2 matched first draws", output)

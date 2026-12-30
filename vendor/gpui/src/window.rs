@@ -3222,10 +3222,15 @@ impl Window {
         if self.invalidator.is_dirty()
             || !self.invalidator.not_drawing()
             || self.rendered_frame.scene.gpu_texture_sprites.len() != 1
-            || self.rendered_frame.video_progress.is_empty()
             || self.next_frame.scene.len() != 0
         {
             return false;
+        }
+        // With mpv hover controls and no visible changing thumbnail, a
+        // progress-only tick has nothing to paint. Leave presentation to
+        // the next video frame instead of invalidating the entire window.
+        if self.rendered_frame.video_progress.is_empty() {
+            return true;
         }
         let paints = mem::take(&mut self.rendered_frame.video_progress);
         let layout = self.text_system().layout_index();

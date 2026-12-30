@@ -6,6 +6,8 @@ may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
 ## Unreleased
 
+- **Linux GPU video** skips the once-per-second window redraw when mpv handles hover controls and there’s no visible progress indicator to update.
+
 - **Linux GPU video** keeps processing player commands and pause events while GPUI finishes drawing the previous frame.
 
 - **Linux GPU video startup** prepares the first picture behind the thumbnail and checks playback readiness earlier. GPU textures use a smaller dithering pattern to speed up the first draw. Set `--dither-size-fruit=6` in extra mpv arguments to restore the previous pattern.
