@@ -34,6 +34,30 @@ The CSV uses AB and BA for the two playback passes in opposite order.
 Latency rows have blank playback counters. The exit column records whether
 the process quit cleanly after the measurements.
 
+### Startup follow-up · 2026-12-31
+
+[Thirty additional pairs](gpu-video-startup.csv) on AC with the shutdown
+fix, alternating which backend ran first, showed a faster first picture
+with textures in 29 pairs. Native median / p95 was 329 / 371 ms. Texture
+median / p95 was 227 / 274 ms. The earlier p95 regression did not repeat,
+although the slowest texture launch still took 490 ms.
+
+| Texture startup interval | Median ms | p95 ms |
+|---|---:|---:|
+| Send Return to first recorded mpv frame request | 160.9 | 193.8 |
+| Request to render call | 0.5 | 0.6 |
+| Render call to texture ready signal | 46.1 | 61.9 |
+| Ready signal to GPUI adoption | 9.4 | 40.0 |
+| Adoption to visible marker | 11.1 | 16.5 |
+
+The intervals use Linux monotonic timestamps from `GPUTUBE_FRAME_TRACE=1`
+on the texture backend and the same external pixel check on both backends.
+Percentiles are independent. “Ready” means the producer queued a GPU signal,
+so work can still be in flight. On the slowest launch, 347 ms elapsed before
+the first request and 112 ms in the render interval. To narrow that first
+interval, time input dispatch, EGL initialization, mpv initialization and
+file loading separately before adding preload work.
+
 ## Playback results
 
 Each pair is **native / texture**. CPU, GPU engines, RSS and drops are
@@ -86,6 +110,58 @@ windows recorded zero decoder drops.
   audio, full-screen playback, and real VP9 and AV1 streams. Run ten-minute
   paused, minimized and audio-only checks. The initial battery playback
   test below leaves the 5% power gate, other GPU vendors and Windows open.
+
+## Where 4K60 frames went · 2026-12-31
+
+**Test bilinear chroma scaling first.** A video frame has a brightness
+plane and separate color planes. In this clip the color planes have fewer
+samples. Changing how mpv reconstructs those colors had a larger effect
+than changing the final picture downscaler. It may soften fine color
+boundaries. The synthetic pattern cannot establish visual quality.
+
+[All 22 scaling trials](gpu-video-scaling.csv) used the same AC-powered
+texture setup with first-frame tracing, direct VAAPI and eight seconds of
+1× playback per trial. Each trial covers about 480 source frames. The table
+lists every drop count for each option in test order. All decoder drop
+counters stayed at zero.
+
+| mpv arguments | Frame drops in each trial |
+|---|---|
+| Defaults | 92, 171, 84, 211 |
+| `--dscale=bilinear --correct-downscaling=no` | 112, 191 |
+| `--linear-downscaling=no` | 115, 222 |
+| `--dither=no` | 173, 195 |
+| `--profile=fast` | 0, 0 |
+| `--scale=bilinear` | 0, 5, 0, 0 |
+| `--scale=bilinear --dscale=bilinear --correct-downscaling=no --linear-downscaling=no` | 0, 0 |
+| `--scale=bilinear --cscale=lanczos` | 234, 164 |
+| `--cscale=bilinear` | 7, 0 |
+
+With just `--cscale=bilinear`, mpv still reported Lanczos for the main
+scaler, Hermite for the downscaler, linear downscaling enabled and fruit
+dithering. Median request-to-render time fell from 18.6–28.8 ms by default
+to 15.4–15.5 ms. At 60 fps the budget is 16.7 ms. The interval includes
+waiting for a free texture and other work. It does not measure isolated
+shader time. Restoring Lanczos specifically for chroma while keeping the
+main scaler bilinear brought back the drops.
+
+### Longer check with tracing disabled
+
+Run the default first, then repeat with just the chroma override. For
+each setting, seek to zero five times, allowing 600 ms of playback before
+measuring ten seconds each time. Both paths advanced at 1× and reported
+zero decoder drops over approximately 3,000 source frames each.
+
+| Setting | Drops by interval | Total | CPU % | Render % | Decode % |
+|---|---|---:|---:|---:|---:|
+| Default | 161, 172, 192, 225, 256 | 1,006 | 16.7 | 79.6 | 62.6 |
+| Bilinear chroma | 0, 1, 0, 0, 0 | 1 | 21.7 | 55.0 | 28.0 |
+
+The app used more CPU while presenting more frames. This single ordered
+pair does not establish a power saving. No application defaults changed.
+Before enabling an automatic override, compare saturated text, thin lines
+and moving edges at native size and in a small pane on real VP9 and AV1
+material. Preserve explicit mpv options and recheck other drivers.
 
 ## Battery playback follow-up · 2026-12-31
 

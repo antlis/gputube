@@ -1,0 +1,23 @@
+run,arguments,dscale,correct_downscaling,scale,cpu_pct,render_pct,decode_pct,drops,decoder_drops,request_render_p50_ms,request_render_p95_ms,render_ready_p50_ms,render_ready_p95_ms,ready_adopt_p50_ms,ready_adopt_p95_ms
+1,default,hermite,True,lanczos,17.36,89.04,65.04,92,0,19.35,22.59,0.77,1.63,0.09,0.17
+2,--dscale=bilinear --correct-downscaling=no,bilinear,False,lanczos,17.54,88.02,63.98,112,0,20.04,26.42,0.8,3.61,0.08,0.54
+3,--profile=fast,bilinear,False,bilinear,19.73,24.86,32.28,0,0,15.96,16.7,0.64,1.4,0.08,0.17
+4,--profile=fast,bilinear,False,bilinear,18.73,26.99,34.59,0,0,15.91,16.77,0.62,1.31,0.07,0.15
+5,--dscale=bilinear --correct-downscaling=no,bilinear,False,lanczos,16.72,62.97,58.82,191,0,26.11,33.78,0.75,1.7,0.09,0.17
+6,default,hermite,True,lanczos,18.58,76.29,61.31,171,0,20.26,36.77,1.1,1.72,0.11,0.16
+7,default,hermite,True,lanczos,19.71,89.95,66.71,84,0,18.63,22.21,0.95,1.71,0.1,0.18
+8,--linear-downscaling=no,hermite,True,lanczos,17.97,91.43,66.41,115,0,20.11,25.88,0.85,1.58,0.1,0.18
+9,--scale=bilinear,hermite,True,bilinear,19.72,56.29,28.12,0,0,15.79,16.55,0.83,1.67,0.08,0.33
+10,--scale=bilinear --dscale=bilinear --correct-downscaling=no --linear-downscaling=no,bilinear,False,bilinear,15.11,43.74,27.58,0,0,16.04,16.39,0.56,1.01,0.06,0.11
+11,--dither=no,hermite,True,lanczos,13.11,81.62,61.05,173,0,25.62,28.7,0.7,1.0,0.08,0.13
+12,--dither=no,hermite,True,lanczos,12.99,78.13,59.67,195,0,26.76,32.69,0.71,1.13,0.09,0.17
+13,--scale=bilinear --dscale=bilinear --correct-downscaling=no --linear-downscaling=no,bilinear,False,bilinear,15.11,45.75,29.29,0,0,16.05,16.45,0.56,1.01,0.05,0.11
+14,--scale=bilinear,hermite,True,bilinear,21.09,59.74,35.5,5,0,15.76,17.16,0.88,2.15,0.08,0.37
+15,--linear-downscaling=no,hermite,True,lanczos,15.6,76.06,58.28,222,0,27.83,35.33,1.0,8.45,0.1,2.53
+16,default,hermite,True,lanczos,14.22,76.0,60.02,211,0,28.79,35.05,0.85,1.44,0.08,0.33
+17,--cscale=bilinear,hermite,True,lanczos,24.17,57.9,34.8,7,0,15.53,17.59,1.09,2.86,0.09,0.53
+18,--scale=bilinear --cscale=lanczos,hermite,True,bilinear,14.47,71.58,60.1,234,0,30.43,37.14,0.95,3.48,0.09,0.6
+19,--scale=bilinear,hermite,True,bilinear,22.57,56.78,27.35,0,0,15.71,16.32,0.86,1.88,0.08,0.22
+20,--scale=bilinear,hermite,True,bilinear,25.33,53.66,25.36,0,0,15.49,16.28,1.24,2.0,0.09,0.19
+21,--scale=bilinear --cscale=lanczos,hermite,True,bilinear,16.85,80.27,61.2,164,0,23.75,29.39,0.86,1.92,0.09,0.2
+22,--cscale=bilinear,hermite,True,lanczos,25.34,54.86,26.13,0,0,15.44,16.28,1.14,1.95,0.08,0.21
