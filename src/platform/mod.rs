@@ -25,6 +25,13 @@ pub(crate) mod stubs;
 pub(crate) mod paths;
 pub(crate) mod process;
 
+/// HDR is a property of the current media. A renderer failure affects the session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum GpuFallback {
+    Hdr(String),
+    Failure(String),
+}
+
 /// Pause diagnostics share the frame trace's monotonic clock. No media identifiers.
 #[inline]
 pub(crate) fn trace_pause(_stage: &str) {

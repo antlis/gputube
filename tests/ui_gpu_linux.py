@@ -619,12 +619,13 @@ def run_inline_hover(rt, display, shot_env, icd, root, clip, out_dir):
 
 
 def run_hdr_replacement(rt, display, icd, root, clip, out_dir):
-    """SDR then HDR via mpv's IPC loadfile replace must fall back to native playback."""
+    """SDR → HDR → SDR should use textures, native playback, then textures again."""
+    backend = "x11" if display else "wayland"
     root.mkdir(parents=True, exist_ok=True)
     fixture = root / "fixture.mp4"
     make_fixture(root, fixture)
     shutil.copyfile(clip, fixture)
-    env = app_env(root, rt, icd, fixture, display=display)
+    env = app_env(root, rt, icd, fixture, display=display, wayland=None if display else SOCKET)
     proc, log = launch(root, env, "hdr")
     try:
         fields = wait_gpu_ready(env, proc, log)
@@ -647,11 +648,20 @@ def run_hdr_replacement(rt, display, icd, root, clip, out_dir):
         fields = wait(fell_back, timeout=15, interval=0.2)
         assert fields["video fallback"] == "HDR video (gamma pq) uses native playback", fields
         assert not fields["video backend"].startswith("gpu-texture"), fields
-        if "GPU video failed (HDR video (gamma pq) uses native playback)" not in log.read_text():
-            raise AssertionError(f"fallback log missing\n{log.read_text()}")
-        if "panicked" in log.read_text().lower():
-            raise AssertionError(f"app panicked\n{log.read_text()}")
-        print("PASS x11-hdr-ipc-replacement-fallback")
+        wait(lambda: status(env).get("state") in ("playing", "paused"), timeout=10)
+        # Keep the HDR file open until the native player has actually loaded it.
+        restored = root / "sdr.mp4"
+        shutil.copyfile(clip, restored)
+        os.replace(restored, fixture)
+        cli(env, "next")
+        fields = wait_gpu_ready(env, proc, log)
+        assert "video fallback" not in fields, fields
+        assert "slots 320x240" in fields["video backend"], fields
+        verify_decoder(rt, proc)
+        text = log.read_text()
+        assert text.count("HDR video (gamma pq) uses native playback") == 1, text
+        assert "GPU video failed" not in text and "panicked" not in text, text
+        print(f"PASS {backend}-sdr-hdr-sdr-backend-recovery")
     except BaseException:
         print(f"status={status(env)}\n{log.read_text()}", file=sys.stderr)
         raise
@@ -729,6 +739,7 @@ def main():
             run_texture_resize(rt, display, shot_env, icd, tmp / "resize", clip, OUT)
             run_inline_hover(rt, display, shot_env, icd, tmp / "inline", clip, OUT)
             run_hdr_replacement(rt, display, icd, tmp / "hdr", clip, OUT)
+            run_hdr_replacement(rt, None, icd, tmp / "hdr-wayland", clip, OUT)
             run_wayland(rt, shot_env, icd, tmp / "wayland", clip, OUT)
             print(f"PASS GPU texture playback on X11/Xwayland and Wayland; screenshots in {OUT}")
         finally:

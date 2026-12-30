@@ -562,6 +562,7 @@ pub(crate) struct GpuTube {
     /// Experimental GPU video opt-in (`GPUTUBE_GPU_VIDEO=1`) and the reason it fell back.
     pub(crate) gpu_opt_in: bool,
     pub(crate) gpu_fallback: Option<String>,
+    gpu_hdr_video: Option<String>,
     /// Vulkan adapter UUID, so the EGL producer picks the same GPU as the renderer.
     pub(crate) gpu_uuid: Option<[u8; 16]>,
     pub(crate) gpu_wake: async_channel::Sender<()>,
@@ -1141,6 +1142,7 @@ impl GpuTube {
             wake_poll,
             gpu_opt_in,
             gpu_fallback,
+            gpu_hdr_video: None,
             gpu_uuid,
             gpu_wake,
             gpu_cleanups: Vec::new(),
@@ -1250,8 +1252,9 @@ impl GpuTube {
                 }
             }
         }
-        if self.embed.as_ref().is_some_and(|e| e.borrow().gpu_error().is_some()) {
-            self.fallback_gpu(cx);
+        let fallback = self.embed.as_ref().and_then(|e| e.borrow().gpu_error());
+        if let Some(reason) = fallback {
+            self.fallback_gpu(reason, cx);
             return;
         }
         self.ticks += 1;

@@ -998,7 +998,7 @@ impl Embed {
     }
 
     /// Why the GPU video path failed (none for native playback).
-    pub fn gpu_error(&self) -> Option<String> {
+    pub fn gpu_error(&self) -> Option<super::GpuFallback> {
         #[cfg(target_os = "linux")]
         if let Self::Gpu(v) = self {
             return v.error();

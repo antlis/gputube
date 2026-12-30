@@ -480,6 +480,20 @@ impl GpuTube {
         if self.loading && yt::timing_on() {
             yt::timing(&format!("playback attempt={} result=replaced", self.load_attempt), self.load_requested);
         }
+        // An HDR restart stays native for this video. A different video gets
+        // a fresh texture host, including when both hosts run in-process.
+        if self
+            .gpu_hdr_video
+            .as_ref()
+            .is_some_and(|id| id != &video.id)
+        {
+            self.player.stop();
+            if let Some(old) = self.embed.take() {
+                old.borrow_mut().set_visible(false);
+            }
+            self.gpu_hdr_video = None;
+            self.gpu_fallback = None;
+        }
         self.playback_error = None;
         // A restart of the same video is a new playback, not the end already handled.
         self.ended = None;
@@ -557,13 +571,23 @@ impl GpuTube {
         }
     }
 
-    /// Switch from the experimental GPU path to native playback after a texture failure, keeping
-    /// the current video and position. Runs at most once because `gpu_opt_in` is cleared.
-    pub(crate) fn fallback_gpu(&mut self, cx: &mut Context<Self>) {
-        let Some(error) = self.embed.as_ref().and_then(|e| e.borrow().gpu_error()) else { return };
-        eprintln!("gputube: GPU video failed ({error}); switching to native playback");
-        self.gpu_fallback = Some(error);
-        self.gpu_opt_in = false;
+    /// Restart once on native playback, keeping the current position.
+    pub(crate) fn fallback_gpu(&mut self, reason: platform::GpuFallback, cx: &mut Context<Self>) {
+        self.gpu_fallback = Some(match reason {
+            platform::GpuFallback::Hdr(message) => {
+                self.gpu_hdr_video = self.current.as_ref().map(|video| video.id.clone());
+                eprintln!("gputube: {message}");
+                message
+            }
+            platform::GpuFallback::Failure(error) => {
+                self.gpu_opt_in = false;
+                eprintln!("gputube: GPU video failed ({error}); switching to native playback");
+                error
+            }
+        });
+        // Reset the in-process player before cleanup marks its host dead.
+        // Otherwise polling can keep checking that host instead of native mpv.
+        self.player.stop();
         if let Some(old) = self.embed.take() {
             if let Some(cleanup) = old.borrow_mut().cleanup() {
                 self.gpu_cleanups.push(cleanup);
@@ -590,7 +614,7 @@ impl GpuTube {
     fn init_embed(&mut self) {
         if self.embed.is_none() {
             let (embed, fallback) = Embed::new(
-                self.gpu_opt_in,
+                self.gpu_opt_in && self.gpu_hdr_video.is_none(),
                 self.gpu_wake.clone(),
                 self.wake_poll.clone(),
                 self.gpu_uuid,

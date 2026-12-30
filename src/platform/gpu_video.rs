@@ -5,6 +5,7 @@
 //! OpenGL memory objects, renders libmpv into the attached framebuffers, and hands slots to the
 //! UI thread through a small state machine. The native X11/Wayland windows remain the fallback.
 
+use super::GpuFallback;
 use crate::platform::VideoHost;
 use crate::platform::libmpv::{GL_RGBA8, LibMpv, RENDER_UPDATE_FRAME, VideoParams};
 use gpui::{
@@ -614,7 +615,7 @@ struct SharedState {
     pending_register: Option<PendingRegister>,
     visible: bool,
     generation: u64,
-    error: Option<String>,
+    error: Option<GpuFallback>,
     /// Set when the render thread has exited; lets the window's teardown join it.
     quit: bool,
     /// Set during shutdown so a producer waiting for a free slot can stop.
@@ -838,15 +839,15 @@ fn hdr_fallback_error(gamma: &str) -> Option<String> {
         .then(|| format!("HDR video (gamma {gamma}) uses native playback"))
 }
 
-fn video_dimensions(params: &VideoParams) -> Result<Option<(u32, u32)>, String> {
+fn video_dimensions(params: &VideoParams) -> Result<Option<(u32, u32)>, GpuFallback> {
     let Some(gamma) = params.gamma.as_deref() else {
         return Ok(None);
     };
     if let Some(error) = hdr_fallback_error(gamma) {
-        return Err(error);
+        return Err(GpuFallback::Hdr(error));
     }
     match (params.width, params.height) {
-        (Some(w), Some(h)) if w > 0 && h > 0 => validate_dimensions(w, h).map(Some),
+        (Some(w), Some(h)) if w > 0 && h > 0 => validate_dimensions(w, h).map(Some).map_err(GpuFallback::Failure),
         _ => Ok(None),
     }
 }
@@ -919,7 +920,7 @@ fn try_render(
         false,
     ) {
         gl_slot.free.set_free();
-        shared.lock().unwrap().error = Some(e);
+        shared.lock().unwrap().error = Some(GpuFallback::Failure(e));
         let _ = wake.try_send(());
         *pending = false;
         return;
@@ -971,7 +972,7 @@ fn create_slots(
     let first = match factory.create_texture(width, height) {
         Ok(t) => t,
         Err(e) => {
-            shared.lock().unwrap().error = Some(format!("create GPU texture: {e}"));
+            shared.lock().unwrap().error = Some(GpuFallback::Failure(format!("create GPU texture: {e}")));
             let _ = wake.try_send(());
             return;
         }
@@ -980,7 +981,7 @@ fn create_slots(
         Ok(t) => t,
         Err(e) => {
             factory.destroy_texture(first.texture);
-            shared.lock().unwrap().error = Some(format!("create GPU texture: {e}"));
+            shared.lock().unwrap().error = Some(GpuFallback::Failure(format!("create GPU texture: {e}")));
             let _ = wake.try_send(());
             return;
         }
@@ -1024,7 +1025,7 @@ fn create_slots(
             factory.destroy_texture(texture);
         }
         *slots_size = None;
-        shared.lock().unwrap().error = Some(format!("import GPU texture: {e}"));
+        shared.lock().unwrap().error = Some(GpuFallback::Failure(format!("import GPU texture: {e}")));
         let _ = wake.try_send(());
         return;
     }
@@ -1177,7 +1178,7 @@ fn run_render_loop(
                     Ok(p) => playing = Some(p),
                     Err(e) => {
                         alive.store(false, Ordering::SeqCst);
-                        shared.lock().unwrap().error = Some(format!("start mpv: {e}"));
+                        shared.lock().unwrap().error = Some(GpuFallback::Failure(format!("start mpv: {e}")));
                         let _ = wake.try_send(());
                     }
                 }
@@ -1217,7 +1218,7 @@ fn run_render_loop(
                 match l.drain_video_events(p.handle, &mut p.params, &wake_poll) {
                     Ok(count) => seeks = seeks.saturating_add(count),
                     Err(error) => {
-                        shared.lock().unwrap().error = Some(error);
+                        shared.lock().unwrap().error = Some(GpuFallback::Failure(error));
                         let _ = wake.try_send(());
                         continue;
                     }
@@ -1474,7 +1475,7 @@ impl GpuVideo {
                             Err(e) => {
                                 let mut state = thread_shared.lock().unwrap();
                                 if state.renderer.is_none() && state.error.is_none() {
-                                    state.error = Some(e);
+                                    state.error = Some(GpuFallback::Failure(e));
                                 }
                                 // No render loop runs, so this is the only place `quit` is
                                 // set; `register` checks it to skip an already-exited thread.
@@ -1486,7 +1487,7 @@ impl GpuVideo {
                         let mut state =
                             panic_shared.lock().unwrap_or_else(|e| e.into_inner());
                         if state.error.is_none() {
-                            state.error = Some("GPU video render thread panicked".into());
+                            state.error = Some(GpuFallback::Failure("GPU video render thread panicked".into()));
                         }
                         state.quit = true;
                         drop(state);
@@ -1565,7 +1566,7 @@ impl GpuVideo {
         )
     }
 
-    pub fn error(&self) -> Option<String> {
+    pub fn error(&self) -> Option<GpuFallback> {
         // The existing player tick checks this even when a paused clip sends no
         // more frames. Never leave it black forever or assume an unknown source is SDR.
         let mut state = self.shared.lock().unwrap();
@@ -1574,7 +1575,7 @@ impl GpuVideo {
                 .gamma_deadline
                 .is_some_and(|deadline| std::time::Instant::now() >= deadline)
         {
-            state.error = Some("video gamma unavailable; using native playback".into());
+            state.error = Some(GpuFallback::Failure("video gamma unavailable; using native playback".into()));
         }
         state.error.clone()
     }
@@ -1610,7 +1611,7 @@ impl GpuVideo {
                 self.destroy_unregistered(window, texture);
                 self.destroy_unregistered(window, second);
                 self.shared.lock().unwrap().error =
-                    Some("GPU textures are not supported by this window".into());
+                    Some(GpuFallback::Failure("GPU textures are not supported by this window".into()));
                 return;
             }
         };
@@ -1620,7 +1621,7 @@ impl GpuVideo {
                 self.destroy_unregistered(window, texture);
                 window.destroy_gpu_texture(id0);
                 self.shared.lock().unwrap().error =
-                    Some("GPU textures are not supported by this window".into());
+                    Some(GpuFallback::Failure("GPU textures are not supported by this window".into()));
                 return;
             }
         };
@@ -1670,7 +1671,7 @@ impl GpuVideo {
             }
             None => {
                 self.shared.lock().unwrap().error =
-                    Some("GPU textures are not supported by this window".into());
+                    Some(GpuFallback::Failure("GPU textures are not supported by this window".into()));
             }
         }
     }
@@ -2012,7 +2013,10 @@ mod tests {
         assert_eq!(video_dimensions(&params), Ok(None));
         params.height = Some(1080);
         params.gamma = Some("pq".into());
-        assert!(video_dimensions(&params).is_err());
+        assert!(matches!(video_dimensions(&params), Err(GpuFallback::Hdr(_))));
+        params.gamma = Some("bt.1886".into());
+        params.width = Some(99999);
+        assert!(matches!(video_dimensions(&params), Err(GpuFallback::Failure(_))));
     }
 
     #[test]

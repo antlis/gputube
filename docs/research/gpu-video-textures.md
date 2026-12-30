@@ -598,7 +598,10 @@ seconds while waiting for the first decoded pixel format. Once available,
 limit any remaining wait for gamma to one second. Repeated updates cannot
 extend the deadline. The delayed H.264 fixture now stays on shared textures
 and reports VA-API and bt.1886. The Linux GPU suite exercises the delay
-and verifies that a PQ replacement still triggers native playback.
+and verifies the SDR → HDR → SDR transition. A PQ or HLG video uses
+native playback for that video ID, including any reload of the same
+video. A different video gets a fresh texture host and a cleared fallback
+reason. A genuine renderer error still disables textures for the session.
 
 #### Inline video and hover controls (#208)
 
