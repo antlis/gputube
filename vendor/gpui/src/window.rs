@@ -665,6 +665,15 @@ pub(crate) struct DeferredDraw {
     paint_range: Range<PaintIndex>,
 }
 
+// Only a progress repaint leaves the already presented video texture in
+// place. A pending scene may own a fresh texture and its one-shot semaphore.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingPresentation {
+    Idle,
+    Progress,
+    Scene,
+}
+
 // These callbacks paint only fixed-geometry primitives. They never install
 // listeners or change layout. The recorded ranges belong to this frame alone.
 struct VideoProgressPaint {
@@ -874,7 +883,7 @@ pub struct Window {
     pub(crate) appearance_observers: SubscriberSet<(), AnyObserver>,
     active: Rc<Cell<bool>>,
     hovered: Rc<Cell<bool>>,
-    pub(crate) needs_present: Rc<Cell<bool>>,
+    pending_presentation: Rc<Cell<PendingPresentation>>,
     pub(crate) last_input_timestamp: Rc<Cell<Instant>>,
     pub(crate) refreshing: bool,
     pub(crate) activation_observers: SubscriberSet<(), AnyObserver>,
@@ -1002,7 +1011,7 @@ impl Window {
         let invalidator = WindowInvalidator::new();
         let active = Rc::new(Cell::new(platform_window.is_active()));
         let hovered = Rc::new(Cell::new(platform_window.is_hovered()));
-        let needs_present = Rc::new(Cell::new(false));
+        let pending_presentation = Rc::new(Cell::new(PendingPresentation::Idle));
         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
         let last_input_timestamp = Rc::new(Cell::new(Instant::now()));
 
@@ -1032,7 +1041,7 @@ impl Window {
             let mut cx = cx.to_async();
             let invalidator = invalidator.clone();
             let active = active.clone();
-            let needs_present = needs_present.clone();
+            let pending_presentation = pending_presentation.clone();
             let next_frame_callbacks = next_frame_callbacks.clone();
             let last_input_timestamp = last_input_timestamp.clone();
             move |request_frame_options| {
@@ -1047,8 +1056,8 @@ impl Window {
                         .log_err();
                 }
 
-                let needs_present =
-                    request_frame_options.require_presentation || needs_present.get();
+                let needs_present = request_frame_options.require_presentation
+                    || pending_presentation.get() != PendingPresentation::Idle;
                 // Keep ordinary windows refreshing briefly after input to avoid
                 // display downclocking. Video frames already request presentation.
                 let keep_alive = active.get()
@@ -1279,7 +1288,7 @@ impl Window {
             appearance_observers: SubscriberSet::new(),
             active,
             hovered,
-            needs_present,
+            pending_presentation,
             last_input_timestamp,
             refreshing: false,
             activation_observers: SubscriberSet::new(),
@@ -2010,7 +2019,7 @@ impl Window {
         self.reset_cursor_style(cx);
         self.refreshing = false;
         self.invalidator.set_phase(DrawPhase::None);
-        self.needs_present.set(true);
+        self.pending_presentation.set(PendingPresentation::Scene);
 
         ArenaClearNeeded
     }
@@ -2041,7 +2050,7 @@ impl Window {
     #[profiling::function]
     fn present(&self) {
         self.platform_window.draw(&self.rendered_frame.scene);
-        self.needs_present.set(false);
+        self.pending_presentation.set(PendingPresentation::Idle);
         profiling::finish_frame!();
     }
 
@@ -3255,7 +3264,10 @@ impl Window {
             self.next_frame.scene.replay(cursor..scene.len(), scene);
             self.next_frame.scene.finish();
             mem::swap(scene, &mut self.next_frame.scene);
-            self.needs_present.set(true);
+            // Never downgrade an unpresented scene when the clock ticks.
+            if self.pending_presentation.get() == PendingPresentation::Idle {
+                self.pending_presentation.set(PendingPresentation::Progress);
+            }
         }
         self.next_frame.scene.clear();
         valid
@@ -3263,7 +3275,8 @@ impl Window {
 
     /// Reuse a clean scene for a new frame of its sole video surface. The two
     /// textures must have identical geometry. A layout or UI change, a clipped
-    /// surface or a pending presentation must go through the normal paint path.
+    /// surface or an unpresented frame must go through the normal paint path.
+    /// A progress-only repaint can share this frame's presentation.
     #[cfg(target_os = "linux")]
     pub fn replace_gpu_texture_frame(
         &mut self,
@@ -3273,7 +3286,11 @@ impl Window {
     ) -> bool {
         use crate::scene::{PaintOperation, Primitive};
 
-        if self.invalidator.is_dirty() || self.needs_present.get() || !self.invalidator.not_drawing() {
+        let pending = self.pending_presentation.get();
+        if self.invalidator.is_dirty()
+            || pending == PendingPresentation::Scene
+            || !self.invalidator.not_drawing()
+        {
             return false;
         }
         let scene = &mut self.rendered_frame.scene;
@@ -3294,7 +3311,14 @@ impl Window {
             q.texture_id = next.0;
             q.pad_b = sequence;
         }
-        self.needs_present.set(true);
+        if pending == PendingPresentation::Progress {
+            let at = crate::video_trace_us();
+            if at != 0 {
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr(), "video-progress-merged {sequence} {at}");
+            }
+        }
+        self.pending_presentation.set(PendingPresentation::Scene);
         true
     }
 

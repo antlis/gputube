@@ -81,6 +81,15 @@ video-pause toggle 41000
         self.assertIn("Prior cleanup >= half a 60 Hz period: 1/1", output)
         self.assertRegex(output, r"prior cleanup .* +1 +9\.00")
 
+    def test_progress_merge_counts_only_the_first_submission(self):
+        trace = TRACE.replace("video-frame 2", "video-progress-merged 2 850\nvideo-frame 2")
+        trace = trace.replace("33500 true true", "33500 false true")
+        output = analyze(trace)
+        self.assertIn("Progress merges submitted: 1 (full redraws: 0)", output)
+        self.assertRegex(output, r"merge to submission +1 +35\.45")
+        self.assertNotIn("Progress merges", analyze(trace, start=40000))
+        self.assertNotIn("Progress merges", analyze(trace.replace("2 850", "2 500")))
+
     def test_idle_tick_and_redraw(self):
         output = analyze()
         self.assertIn("3 draws, 2 matched first draws", output)

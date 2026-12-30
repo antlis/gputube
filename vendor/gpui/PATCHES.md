@@ -16,3 +16,6 @@ Patched from crates.io gpui 0.2.2 (see git diff against the crate):
   frame. For a clock-only update, replay the scene around those ranges, restore
   clipping and opacity, and swap only after validating the paint counts. No
   changes to element layout, hit testing or texture ownership on this path.
+  Keep a pending progress-only repaint distinct from an unpresented scene.
+  A matching video frame can join the former. A pending scene keeps its
+  original texture until normal presentation or a full paint.

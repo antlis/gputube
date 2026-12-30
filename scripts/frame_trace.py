@@ -134,6 +134,7 @@ def summarize(lines, start, end, present=None, seeks=None):
     decisions = {}
     decision = None
     frames = {}
+    progress_merges = {}
     draws = []
     seen = set()
     for line in lines:
@@ -150,6 +151,9 @@ def summarize(lines, start, end, present=None, seeks=None):
             path = ("redraw" if redraw == "true" else
                     "present" if present_requested == "true" else "keep-alive")
             decision = (int(at), path) if "true" in (redraw, present_requested, keep_alive) else None
+        elif line.startswith("video-progress-merged "):
+            _, seq, at = line.split()
+            progress_merges[int(seq)] = int(at)
         elif line.startswith("video-frame "):
             _, seq, requested, render, ready, adopted = line.split()
             frames[int(seq)] = tuple(map(int, (requested, render, ready, adopted)))
@@ -165,11 +169,15 @@ def summarize(lines, start, end, present=None, seeks=None):
     if not draws:
         raise ValueError("No video draws in this interval. Check GPUTUBE_FRAME_TRACE=1.")
     fresh = []
+    merged = []
     late = []
     for idx, (seq, draw, *rest) in enumerate(draws):
         if seq in frames and seq not in seen and frames[seq][-1] <= draw:
             seen.add(seq)
             fresh.append((*frames[seq], draw, *rest))
+            at = progress_merges.get(seq)
+            if at is not None and frames[seq][2] <= at <= frames[seq][3]:
+                merged.append((draws[idx][4] - at, decisions.get(draw, (0, None))[1]))
             # Compare with the immediately preceding submission, including UI redraws.
             if idx:
                 previous = draws[idx - 1][4]
@@ -182,6 +190,10 @@ def summarize(lines, start, end, present=None, seeks=None):
                                  draw - max(previous, adopted), cleanup))
     print(f"{len(draws)} draws, {len(fresh)} matched first draws in interval")
     print("stage (ms)                  n      p50      p95      p99      max    >25")
+    if merged:
+        print(f"Progress merges submitted: {len(merged)} "
+              f"(full redraws: {sum(path == 'redraw' for _, path in merged)})")
+        report("merge to submission", [delay for delay, _ in merged])
     for i, label in enumerate(("update to render", "mpv render + flush", "ready to adoption",
                                "adoption to draw", "start + acquire", "encode", "submit + present",
                                "cleanup + prior wait")):

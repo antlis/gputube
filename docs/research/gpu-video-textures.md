@@ -952,6 +952,57 @@ One old inline run alone accounted for 77 drops. Inline controls still paint
 progress, so their numbers illustrate variability and cannot establish a
 speedup from this change. Submission timing does not measure physical scanout.
 
+### Combining progress and video in the same refresh
+
+At 60 Hz each refresh has about 16.7 ms. The progress painter sometimes
+finished just before a video frame arrived. GPUI used one flag for both a
+pending repaint and a new scene. A pending repaint could therefore block
+texture replacement and trigger a full layout. In one baseline trace the
+clock update and video work overlapped. The full redraw took 20.5 ms from
+the refresh decision to Blade, and the submission gap reached 37.3 ms.
+
+The window now records what it needs to present. A progress-only repaint
+keeps the existing video texture. If another frame is ready before the
+refresh, GPUI updates the texture in both the scene and its replay record.
+If no frame arrives, the progress update still goes to the display.
+
+```text
+Idle ── progress repaint ──► Progress ── matching frame ──► Scene
+  │                             │                             │
+  └── new frame or full draw ───┼────────────────────────────►│
+                                └── present ──► Idle ◄── present
+```
+
+A progress tick never changes Scene back to Progress. This protects the
+one-shot semaphore of an unpresented frame. Dirty windows and unmatched
+textures still take the normal paint path. The change leaves the X11 and
+Wayland refresh schedules, GPU completion checks and texture count intact.
+With tracing enabled, `video-progress-merged` identifies the frame sequence
+and timestamp. The analyzer counts its first submission once, even when
+the same scene is later presented again.
+
+**Release comparison with `47fff6f`.** Intel UHD 620 with Mesa, VA-API and
+nested Xwayland. The same 1080p60 H.264 testsrc2 clip (x264 ultrafast, GOP
+120, CRF 23, a 14 s clip repeated three times) played in each run. Each row
+totals two ten-second windows per build, alternating the order. The small
+player started measurement one second after playback began and the large
+player after 350 ms. Compare builds within each row. Tracing was enabled.
+
+| Texture and controls | Full redraws | Submission gaps >25 ms | mpv drops | 99th percentile interval (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 827×372 hover | 5 → 1 | 4 → 1 | 5 → 0 | 19.92 → 19.10 |
+| 960×540 inline | 2 → 1 | 1 → 0 | 1 → 1 | 19.09 → 18.73 |
+| 1422×728 hover | 5 → 5 | 2 → 4 | 2 → 2 | 18.79 → 19.56 |
+| 1920×1080 inline | 13 → 4 | 9 → 0 | 9 → 0 | 23.31 → 18.02 |
+
+All 17 combined updates reached submission without a full layout. The
+pooled median interval stayed at 16.68 ms. The 95th percentile moved from
+17.41 to 17.45 ms. The five remaining gaps over 25 ms all coincided with
+full redraws in the first 2.1 s of the measurement windows. The larger
+hover case had two additional gaps. These short runs support avoiding
+redundant redraws but cannot establish a universal drop rate or measure
+physical scanout. Profile early layout invalidations separately.
+
 ## Paused seeks and long submission intervals
 
 A seek can update mpv's reported position while the old picture is still visible.
