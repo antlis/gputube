@@ -808,6 +808,54 @@ on both paths. This checks geometry, not frame pacing or energy use.
 The Linux GPU test checks both wide and tall panes and seeks from the
 black margins of a paused video. The delayed-start test uses only loopback.
 
+### Adaptive texture sizes with hover controls off
+
+For a 1920×1080 stream in an 827×372 physical pane, the visible picture fits
+within 662×372. Two 960×540 textures cover that picture with room for text.
+The decoder still produces 1080p. A 2560×1440 source can now use the same
+size via the new three-eighths step. A 1280×720 source keeps its original size.
+
+```mermaid
+flowchart TD
+    A[Physical pane] --> B{Hover controls enabled?}
+    B -->|Yes| C[Keep the full pane including black bars]
+    B -->|No| D[Find exact aspect ratios covering the visible picture]
+    D --> E[Require at least 960 pixels on the long edge]
+    E --> F{Source at most 2,073,600 pixels?}
+    F -->|Yes| G[Only shrink if at least 75% of texture pixels are saved]
+    F -->|No| H[Allow intermediate steps]
+    G --> I[Grow immediately and shrink with headroom]
+    H --> I
+```
+
+With hover controls enabled, the example pane already uses two 827×372
+textures, about 2.35 MiB of RGBA8 pixels. The controls need that canvas for
+native-sized drawing and click targets. The table covers hover controls off.
+
+Compared release `31703ea` with the adaptive policy using a local H.264
+1080p60 fixture, Intel UHD 620, VA-API and a private Xwayland session with
+i3 and headless Weston. Four launches per build alternated order. Each run
+sampled three seconds of playback after one second of warmup, then 12 exact
+paused seeks. Figures are medians, with seeks pooled by build.
+
+| Metric | Previous | Adaptive |
+| --- | ---: | ---: |
+| Shared RGBA8 texture pair, logical size | 15.82 MiB | 3.96 MiB |
+| Sum of i915 resident memory across app DRM clients | 292.4 MiB | 281.0 MiB |
+| Process RSS | 182.0 MiB | 183.2 MiB |
+| GPU render-engine busy time | 48.6% | 43.8% |
+| CPU, one core | 25.1% | 24.5% |
+| GPUI video submissions in three seconds | 179.5 | 180 |
+| Paused seek to next video submission, median | 24.6 ms | 22.7 ms |
+| Paused seek to next video submission, p95 | 38.0 ms | 39.7 ms |
+
+The 75% reduction applies to texture pixel storage. Driver counters include
+intermediate buffers and can count shared allocations across clients. RSS
+also includes unrelated allocations. The test did not measure physical
+memory bandwidth or screen scanout. Earlier downscaling trials increased
+median seek latency by about 9 ms. This sample did not reproduce that
+median regression, though p95 was slightly higher.
+
 ### Memory after seeking
 
 On glibc the renderer counts mpv seek events, including jumps issued via IPC. After
@@ -852,9 +900,8 @@ build alone. Treat short timing samples as preliminary. These runs used the copy
    with its size and offset. With hover controls enabled the slots follow the player
    as described above. Without hover controls the producer uses mpv's display dimensions and the physical
    pane size to pick a fixed fraction of the source that covers the visible picture.
-   Sources at or below 1920 × 1080 pixels in total stay at source size. In short Intel
-   UHD 620 trials, downscaling 1080p60 added about 9 ms to median paused seek latency
-   without consistently reducing GPU render time.
+   At or below 1920 × 1080 pixels in total, resizing requires at least a 75% reduction
+   in pixel count to justify the extra downscale pass. See the adaptive sizing results above.
    It preserves the exact aspect ratio and keeps the long edge at least 960 pixels for
    subtitles, capped at source size. Larger panes grow immediately. Shrinking requires
    12.5% headroom to avoid repeated allocations near a boundary.
@@ -934,8 +981,9 @@ build alone. Treat short timing samples as preliminary. These runs used the copy
 - `tests/ui_gpu_linux.py`: hardware X11/Xwayland and Wayland playback check under private
   headless Weston: orientation/letterbox, Quick jump above video, 100 Quick jump cycles,
   pause/play/seek, window resize and OpenGL/EGL device handoff.
-  The paused resize test uses a 1920×1440 clip. It checks the 960×720 → 1280×960 →
-  960×720 texture sizes and verifies the visible picture in each mode.
+  The paused resize tests check 960×720 → 1280×960 → 960×720 for a 1920×1440 clip
+  and 960×540 → 1920×1080 → 960×540 for a 1080p clip. Both verify the visible
+  picture and unchanged playback position in each mode.
 
 ## Verified environment and results
 

@@ -241,7 +241,7 @@ def color_boxes(path, dimmed=False, region=None):
     return boxes
 
 
-def verify_test_pattern(path):
+def verify_test_pattern(path, expected_aspect=4/3):
     boxes = color_boxes(path)
     missing = [color for color in ("red", "green", "blue", "yellow") if color not in boxes]
     if missing:
@@ -254,8 +254,8 @@ def verify_test_pattern(path):
     top = min(r[1], g[1])
     bottom = max(b[3], y[3])
     aspect = (right - left) / max(1, bottom - top)
-    if abs(aspect - 4 / 3) > 0.25:
-        raise AssertionError(f"{path.name}: aspect {aspect:.2f} is not 4:3 ({boxes})")
+    if abs(aspect - expected_aspect) > 0.25:
+        raise AssertionError(f"{path.name}: aspect {aspect:.2f}, expected {expected_aspect:.2f} ({boxes})")
     return boxes
 
 
@@ -513,7 +513,8 @@ def verify_slow_video_start(rt, proc, env, root):
                     assert status(env)["video backend"].startswith("gpu-texture")
                     release.set()
                     wait(lambda: command("get_property", "video-params/gamma"), timeout=5)
-                    wait(lambda: "slots 1920x1080" in status(env)["video backend"], timeout=5)
+                    wait(lambda: "slots 960x540" in status(env)["video backend"], timeout=5)
+                    assert command("get_property", "video-params/h") == 1080
                     print("PASS x11-slow-first-picture")
         finally:
             release.set()
@@ -521,13 +522,15 @@ def verify_slow_video_start(rt, proc, env, root):
             worker.join()
 
 
-def run_texture_resize(rt, display, shot_env, icd, root, clip, out_dir):
+def run_texture_resize(rt, display, shot_env, icd, root, clip, out_dir, hd=False):
     """Changing texture sizes must redraw a paused frame without a seek."""
     root.mkdir(parents=True, exist_ok=True)
     large = root / "large.mp4"
+    source = "1920:1080" if hd else "1920:1440"
+    small, full = ("960x540", "1920x1080") if hd else ("960x720", "1280x960")
     sp.run([
         "ffmpeg", "-loglevel", "error", "-y", "-i", str(clip), "-t", "3",
-        "-vf", "scale=1920:1440", "-an", "-c:v", "libx264", "-preset", "ultrafast",
+        "-vf", f"scale={source},setsar=1", "-an", "-c:v", "libx264", "-preset", "ultrafast",
         "-threads", "2", str(large),
     ], check=True)
     make_fixture(root, large)
@@ -537,18 +540,25 @@ def run_texture_resize(rt, display, shot_env, icd, root, clip, out_dir):
         initial = wait_gpu_ready(env, proc, log)
         wid = sp.check_output(["xdotool", "search", "--onlyvisible", "--name", "GPUTube"],
                               env=env, text=True).split()[-1]
-        for label, size in (("split", "960x720"), ("full", "1280x960"), ("back", "960x720")):
+        for label, size in (("split", small), ("full", full), ("back", small)):
             if label != "split":
                 sp.run(["xdotool", "windowfocus", wid, "key", "f"], env=env, check=True)
             wait(lambda: f"slots {size}" in status(env).get("video backend", ""), timeout=6)
             time.sleep(0.5)
             fields = status(env)
             assert fields["state"] == "paused" and fields["position"] == initial["position"], fields
-            boxes = verify_test_pattern(shot(shot_env, out_dir, f"x11-paused-{label}"))
+            image = shot(shot_env, out_dir, f"x11-paused-{size}-{label}")
+            boxes = verify_test_pattern(image, 16/9 if hd else 4/3)
+            if hd:
+                assert mpv_property(rt, proc, "video-params/h") == 1080
+                left, top = boxes["red"][:2]
+                right, bottom = boxes["yellow"][2:]
+                assert abs((right - left) / (bottom - top) - 16/9) < 0.04, boxes
             width = max(box[2] for box in boxes.values()) - min(box[0] for box in boxes.values())
             assert (width > 960) == (label == "full"), boxes
-        print("PASS x11-paused-texture-resize")
-        verify_slow_video_start(rt, proc, env, root)
+        print(f"PASS x11-paused-texture-resize {small} → {full} → {small}")
+        if not hd:
+            verify_slow_video_start(rt, proc, env, root)
     finally:
         stop_proc(proc)
         log.unlink(missing_ok=True)
@@ -769,6 +779,7 @@ def main():
             shot_env = {"XDG_RUNTIME_DIR": str(rt), "WAYLAND_DISPLAY": SOCKET, "PATH": os.environ.get("PATH", "")}
             run_x11(rt, display, shot_env, icd, tmp / "x11", clip, OUT)
             run_texture_resize(rt, display, shot_env, icd, tmp / "resize", clip, OUT)
+            run_texture_resize(rt, display, shot_env, icd, tmp / "hd", clip, OUT, hd=True)
             run_inline_hover(rt, display, shot_env, icd, tmp / "inline", clip, OUT)
             run_software_decoder(rt, display, icd, tmp / "software", clip)
             run_hdr_replacement(rt, display, icd, tmp / "hdr", clip, OUT)

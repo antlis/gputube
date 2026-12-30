@@ -706,21 +706,23 @@ fn free_slot(current: Option<usize>, ready: Option<usize>) -> Option<usize> {
 /// fit constraint wins. Keep source aspect exact and leave headroom for OSD text.
 fn texture_size(source: (u32, u32), pane: (u32, u32), current: Option<(u32, u32)>) -> (u32, u32) {
     let (w, h) = source;
-    // At 1080p the extra mpv downscale pass cost seek latency without a
-    // consistent GPU win. Reserve resizing for larger texture pairs.
-    if u64::from(w) * u64::from(h) <= 1920 * 1080 {
-        return source;
-    }
+    // Downscaling adds a pass in mpv. For 1080p and below, only pay
+    // for it when the two textures can lose at least 75% of their pixels.
+    let small_source = u64::from(w) * u64::from(h) <= 1920 * 1080;
     for (num, den) in [
         (1, 8),
         (1, 6),
         (1, 5),
         (1, 4),
         (1, 3),
+        (3, 8),
         (1, 2),
         (2, 3),
         (3, 4),
     ] {
+        if small_source && num * 2 > den {
+            break;
+        }
         if w * num % den != 0 || h * num % den != 0 {
             continue;
         }
@@ -2135,8 +2137,23 @@ mod tests {
         assert_eq!(texture_size(uhd, (3840, 2160), None), uhd);
         assert_eq!(texture_size((2160, 3840), (720, 1920), None), (720, 1280));
         assert_eq!(texture_size((320, 240), uhd, None), (320, 240));
-        assert_eq!(texture_size((1920, 1080), (640, 360), None), (1920, 1080));
+        assert_eq!(texture_size((2560, 1440), (640, 360), None), (960, 540));
+        assert_eq!(texture_size((1280, 720), (640, 360), None), (1280, 720));
         assert_eq!(texture_size((3839, 2159), (640, 360), None), (3839, 2159));
+    }
+
+    #[test]
+    fn small_panes_can_quarter_hd_texture_memory_without_undersampling() {
+        let hd = (1920, 1080);
+        let half = (960, 540);
+        assert_eq!(texture_size(hd, (640, 360), None), half);
+        assert_eq!(texture_size(hd, (1300, 540), None), half);
+        assert_eq!(texture_size(hd, (960, 900), None), half);
+        assert_eq!(texture_size((1080, 1920), (540, 1200), None), (540, 960));
+        assert_eq!(texture_size(hd, (961, 541), Some(half)), hd);
+        assert_eq!(texture_size(hd, (950, 535), Some(hd)), hd);
+        assert_eq!(texture_size(hd, (900, 480), Some(hd)), half);
+        assert_eq!(texture_size(hd, hd, Some(half)), hd);
     }
 
     #[test]
