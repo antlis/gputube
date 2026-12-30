@@ -154,8 +154,12 @@ sequenceDiagram
     alt PQ or HLG
         R->>U: Request native playback
     else Valid SDR
+        R->>U: Wake the playback check
         R->>R: Render first texture behind thumbnail
         R->>U: Frame ready
+        opt Another render request blocks confirmation
+            R->>M: Acknowledge one hidden follow-up
+        end
         U->>U: Show only after confirming current load
     end
 ```
@@ -163,8 +167,8 @@ sequenceDiagram
 The first incomplete request uses libmpv's `MPV_RENDER_PARAM_SKIP_RENDERING`
 and reports the swap. It produces no displayable texture. The redraw remains
 pending so a paused clip can still show its picture when metadata arrives.
-The normal gamma deadline applies. With a texture pair already allocated,
-a hidden player still waits. This targets fresh render contexts. Replacing a
+The normal gamma deadline applies. A hidden player can service one follow-up
+request without writing to the prepared texture. This targets fresh render contexts. Replacing a
 clip in a running player uses the existing path.
 
 Release comparison against `04031b6` on Intel UHD 620 with VA-API, a private
@@ -191,6 +195,57 @@ The reliable change is the removal of the metadata wait. End-to-end results
 varied, and the first actual render still took a median 198–303 ms on this
 busy machine. Investigate initial GL rendering cost separately before drawing
 conclusions about sustained 60 FPS.
+
+### First OpenGL draw and handoff to GPUI
+
+Two different waits affect the first picture. In a warm-cache H.264 trace,
+mpv spent about 57 ms between starting dithering and preparing its final
+shader. Dithering spreads small rounding errors across nearby pixels to
+reduce banding. The GPU texture player now asks mpv to generate a 32×32
+fruit dither pattern on startup. The old pattern was 64×64. Output depth,
+scaling and decoder selection stay the same. Explicit mpv settings apply
+last. Set `--dither-size-fruit=6` to restore the previous pattern.
+
+Reducing that cost alone exposed a second wait. GPUI could have a finished
+frame behind the thumbnail and be waiting for confirmation that the requested
+file was playing. Meanwhile mpv could block that reply waiting for another
+render. In one trace the first texture took 37 ms to prepare, then waited
+240 ms for adoption.
+
+The first render request now wakes the existing playback poller. If the
+first follow-up frame arrives while the initial texture is still hidden and
+unadopted, the render thread acknowledges that request once without drawing.
+The prepared texture stays intact, and a redraw stays pending. The trade-off
+is that this intermediate frame can go unseen. mpv's drop counter need not
+include that acknowledgement. The normal visible render loop is unchanged.
+
+Compared the release at `e09aa7d` with both changes on Intel UHD 620 and
+mpv 0.41.0, using the same private Xwayland setup described above. All 30
+launches used VA-API and shared a warm XDG graphics cache. The previous
+experiment used fresh cache directories and a different background load,
+so compare results within each table. Each cell below shows the median of
+five fresh app launches per build, alternating order.
+
+| Local 1080p60 clip | First GL render (ms) | Return to first GPUI submission (ms) | mpv frame drops |
+| --- | ---: | ---: | ---: |
+| H.264 | 118.0 → 48.8 | 442.0 → 354.2 | 8 → 5 |
+| VP9 | 111.6 → 57.7 | 432.9 → 297.4 | 6 → 5 |
+| H.264 with silent AAC, null audio output | 132.2 → 67.5 | 388.0 → 311.5 | 5 → 2 |
+
+The GL interval runs from render start to texture ready in `video-frame 1`.
+It includes libmpv, semaphore signaling and the GL flush. The other columns
+use the timestamps and sampling procedure above. All decoder drop counts
+were zero. Three of the 15 baseline launches waited over 150 ms from texture
+ready to GPUI adoption, compared with zero of 15 after the change. Shorter
+waits still occurred. For H.264 without audio the median adoption wait went
+from 22.4 to 47.5 ms even as total startup time fell. The test measures
+local startup, with no network or physical display timing.
+
+Compared paused fullscreen RGB screenshots of a 1920×1080 test pattern
+and a smooth color gradient at time zero. With the new default, each channel
+differed by at most one 8-bit level. The previous setting reproduced both
+baseline screenshots exactly. These two samples cannot rule out visible
+pattern repetition on other content or displays.
 
 ### Frame pacing during keyboard input
 

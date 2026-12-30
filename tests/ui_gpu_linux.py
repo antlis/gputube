@@ -321,24 +321,30 @@ def wait_gpu_ready(env, proc, log):
     return fields
 
 
+def mpv_property(rt, proc, name):
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(3)
+        client.connect(str(rt / f"gputube-mpv-{proc.pid}.sock"))
+        request = {"command": ["get_property", name], "request_id": 42}
+        client.sendall((json.dumps(request) + "\n").encode())
+        with client.makefile("rb") as stream:
+            for line in stream:
+                reply = json.loads(line)
+                if reply.get("request_id") == 42:
+                    assert reply["error"] == "success", reply
+                    return reply["data"]
+    raise AssertionError(f"mpv closed the connection before reporting {name}")
+
+
 def verify_decoder(rt, proc, env):
     """A working picture alone could be a silent fallback to software decoding."""
     expected = os.getenv("E2E_GPU_HWDEC")
     if not expected:
         return
-    with socket.socket(socket.AF_UNIX) as client:
-        client.settimeout(3)
-        client.connect(str(rt / f"gputube-mpv-{proc.pid}.sock"))
-        client.sendall(b'{"command":["get_property","hwdec-current"],"request_id":42}\n')
-        with client.makefile("rb") as stream:
-            for line in stream:
-                reply = json.loads(line)
-                if reply.get("request_id") == 42:
-                    assert reply.get("data") == expected, reply
-                    wait(lambda: status(env).get("video decoder") == expected, timeout=5)
-                    print(f"PASS active hardware decoder {expected}")
-                    return
-    raise AssertionError("mpv closed the connection before reporting the decoder")
+    actual = mpv_property(rt, proc, "hwdec-current")
+    assert actual == expected, actual
+    wait(lambda: status(env).get("video decoder") == expected, timeout=5)
+    print(f"PASS active hardware decoder {expected}")
 
 
 def progress_pixels(path):
@@ -620,7 +626,10 @@ def run_inline_hover(rt, display, shot_env, icd, root, clip, out_dir):
 
 
 def run_software_decoder(rt, display, icd, root, clip):
-    for case, enabled, extra in (("disabled", False, ""), ("override", True, " --hwdec=no")):
+    for case, enabled, extra, tile in (
+        ("disabled", False, "", 5),
+        ("override", True, " --hwdec=no --dither-size-fruit=6", 6),
+    ):
         folder = root / case
         folder.mkdir(parents=True)
         make_fixture(folder, clip)
@@ -634,6 +643,7 @@ def run_software_decoder(rt, display, icd, root, clip):
         try:
             wait_gpu_ready(env, proc, log)
             wait(lambda: status(env).get("video decoder") == "software", timeout=5)
+            assert mpv_property(rt, proc, "options/dither-size-fruit") == tile
             print(f"PASS x11-software-decoder-{case}")
         finally:
             stop_proc(proc)

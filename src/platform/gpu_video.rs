@@ -658,6 +658,7 @@ struct Playing {
     render: *mut c_void,
     params: VideoParams,
     first_request: bool,
+    first_followup: bool,
     hover_controls: bool,
     wake: Box<UpdateWake>,
 }
@@ -774,7 +775,13 @@ fn start_playing(
         *lib = Some(LibMpv::load()?);
     }
     let l = lib.as_ref().unwrap();
+    // mpv generates the fruit dither matrix on the first GL draw. Keep
+    // dithering and the output depth, but use a 32x32 tile instead of 64x64.
+    // Apply this before the user's mpv options so they still win.
     let handle = l.create()?;
+    if let Err(e) = l.set_option(handle, "dither-size-fruit", "5") {
+        eprintln!("gputube: mpv option {e}");
+    }
     for (name, value) in &options {
         if let Err(e) = l.set_option(handle, name, value) {
             eprintln!("gputube: mpv option {e}");
@@ -817,6 +824,7 @@ fn start_playing(
         render,
         params: VideoParams::default(),
         first_request: true,
+        first_followup: true,
         // library_options joins mpv script paths with ':' on Linux.
         hover_controls: options.iter().any(|(key, value)| {
             key == "scripts" && value.split(':').any(|path| path.ends_with("/controls.lua"))
@@ -1218,7 +1226,8 @@ fn run_render_loop(
                 };
                 // Clear before draining so a callback racing the drain queues another turn.
                 p.wake.queued.store(false, Ordering::Release);
-                if l.render_update(p.render) & RENDER_UPDATE_FRAME != 0 {
+                let frame = l.render_update(p.render) & RENDER_UPDATE_FRAME != 0;
+                if frame {
                     if !pending {
                         requested = gpui::video_trace_us();
                     }
@@ -1233,16 +1242,27 @@ fn run_render_loop(
                     }
                 }
                 // mpv can wait for its first render before releasing the
-                // properties we need to choose SDR or HDR. Break that wait
-                // once, keeping the redraw pending even for paused playback.
-                if pending
-                    && std::mem::take(&mut p.first_request)
-                    && matches!(video_dimensions(&p.params), Ok(None))
-                    && let Err(error) = l.acknowledge_frame(p.render)
-                {
+                // properties we need to choose SDR or HDR. Check the load
+                // while GL prepares the first picture.
+                let first = frame && std::mem::take(&mut p.first_request);
+                let acknowledge = if first {
+                    matches!(video_dimensions(&p.params), Ok(None))
+                } else if frame && slots_size.is_some() && std::mem::take(&mut p.first_followup) {
+                    // A second request can block the IPC reply that reveals
+                    // the first texture. Service it once, without touching
+                    // that texture. Leave the redraw pending for visibility.
+                    let state = shared.lock().unwrap();
+                    !state.visible && !state.stop && state.current.is_none()
+                } else {
+                    false
+                };
+                if acknowledge && let Err(error) = l.acknowledge_frame(p.render) {
                     shared.lock().unwrap().error = Some(GpuFallback::Failure(error));
                     let _ = wake.try_send(());
                     continue;
+                }
+                if first {
+                    let _ = wake_poll.try_send(());
                 }
             }
             Msg::Retry if !pending => continue,
