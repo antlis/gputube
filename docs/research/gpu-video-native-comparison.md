@@ -84,9 +84,41 @@ windows recorded zero decoder drops.
   to settle an idle-power regression.
 - Repeat on a quiet machine with physical X11 and Wayland displays, audible
   audio, full-screen playback, and real VP9 and AV1 streams. Run ten-minute
-  playing, paused, minimized and audio-only checks with readable power
-  counters. The energy counters here were inaccessible. The 5% power
-  gate, other GPU vendors and Windows remain unverified.
+  paused, minimized and audio-only checks. The initial battery playback
+  test below leaves the 5% power gate, other GPU vendors and Windows open.
+
+## Battery playback follow-up · 2026-12-31
+
+**Process CPU fell consistently. Battery savings remain uncertain.**
+[Raw samples](gpu-video-battery.csv) cover the release build with the
+shutdown fix. The laptop discharged throughout. Each run used the same
+looping 1080p60 fixture at 1×, an 827×372 canvas and null audio. Ten seconds
+after checking the backend and decoder, sample every two seconds for five
+minutes. Both modes advanced at 1× across the loops. Each received ten
+minutes of playback in total.
+
+| Run | Backend | Backlight | App CPU (% of one core) | Render % | Decode % | Other CPU (cores) | Mean battery W | Energy used (Wh) |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| 1 | Native | On | 53.7 | 55.2 | 5.8 | 2.02 | 17.83 | 2.26 |
+| 2 | Texture | Off at 290 s | 26.1 | 47.6 | 6.9 | 1.77 | 18.14 | 1.98 |
+| 3 | Texture | On at 220 s | 25.7 | 51.1 | 7.4 | 1.82 | 13.73 | 1.55 |
+| 4 | Native | On | 64.7 | 52.6 | 6.3 | 2.82 | 24.79 | 2.71 |
+
+The first pair shared the same brightness for seconds 0–288. Mean
+`power_now` was 17.76 W native and 18.15 W texture (+2.2%). For seconds
+120–288, after allowing two minutes to settle, the direction reversed
+to 19.25 W and 17.79 W (−7.6%). Other work averaged 2.06 versus 1.68 CPU
+cores over that interval. The second pair had only 80 seconds of matching
+brightness and substantially different background activity.
+
+`energy_now` fell faster than the sampled wattage predicts. In the first
+run, 2.26 Wh in five minutes implies 27.12 W, while the mean reported
+power was 17.83 W. The cause is unknown. Avoid projecting runtime from these
+readings. Repeat with the screen held at fixed brightness and the system
+otherwise idle. Check that integrated power agrees with energy loss before
+using a 5% threshold. System busy ticks include the compositor and other
+apps. Subtract process CPU seconds to estimate other work (100 ticks/s).
+The mpv drop counter can reset when the clip loops.
 
 ## Shutdown investigation
 
