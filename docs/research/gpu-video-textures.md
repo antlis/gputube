@@ -608,17 +608,29 @@ bars beside the centered picture to preserve its aspect ratio. Reserving
 the full 16:9 height first pushed the actions out of view on a desktop
 with fractional scaling, so we reverted that experiment.
 
-The Lua controls draw inside the video texture. For example, scaling a
-1920-pixel-wide source down to 1100 pixels also shrinks an icon drawn in
-source pixels. GPUI now sends the visible video height in logical pixels
-when the texture generation or displayed height changes. The script aims
-for a 38-unit button row with limits for very small pictures. It uses
-the same geometry for drawing and hit testing. The pixel buffer remains
-on the GPU. Native playback keeps its existing sizing.
+With hover controls enabled, mpv draws into a texture the size of the
+whole player in physical pixels. It fits the picture and draws its own
+black bars, just as on a native surface. The original Lua layout now sees
+the same canvas for drawing and hit testing. The seek bar can span the
+side bars, and the buttons stay along the bottom even with a bar below
+the picture. The earlier picture-only approach made the buttons too
+large and dropped controls that would have fit the full pane.
 
-The Linux GPU test uses a long title, checks 16:9 bounds, clicks the
-middle of a paused 30-second clip’s seek track and verifies that playback
-remains paused at 15 seconds. The delayed-start test uses only loopback.
+The renderer keeps the previous texture pair during a drag and switches
+120 ms after the last pane change, even when paused. The source-sized
+policy remains available for oversize panes beyond the texture limits.
+A large window with a low-resolution video can now require more texture
+memory when hover controls are enabled. Decode resolution is unchanged.
+
+A local 1080p60 fixture at 1.675× X11 scaling produced matching mpv
+`osd-dimensions` on native and GPU playback. A 1099×493 pane had 111
+and 112 pixels of side padding. A 617×423 pane had 38 pixels above and
+below. The wide-pane button positions matched in both screenshots,
+including ten-second skips and PiP. The same click set volume to 59.21%
+on both paths. This checks geometry, not frame pacing or energy use.
+
+The Linux GPU test checks both wide and tall panes and seeks from the
+black margins of a paused video. The delayed-start test uses only loopback.
 
 ### Memory after seeking
 
@@ -661,7 +673,8 @@ build alone. Treat short timing samples as preliminary. These runs used the copy
 1. **Texture slots.** The first time mpv requests a frame, the app creates two RGBA8
    (`Rgba8Unorm`) Vulkan images through the window's GPUI/Blade renderer. Each allocation is
    dedicated to its image and exported as an opaque file descriptor (`VK_KHR_external_memory_fd`)
-   with its size and offset. The producer uses mpv's display dimensions and the physical
+   with its size and offset. With hover controls enabled the slots follow the player
+   as described above. Without hover controls the producer uses mpv's display dimensions and the physical
    pane size to pick a fixed fraction of the source that covers the visible picture.
    Sources at or below 1920 × 1080 pixels in total stay at source size. In short Intel
    UHD 620 trials, downscaling 1080p60 added about 9 ms to median paused seek latency

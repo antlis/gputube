@@ -571,26 +571,37 @@ def run_inline_hover(rt, display, shot_env, icd, root, clip, out_dir):
         wait_gpu_ready(env, proc, log)
         wid = sp.check_output(["xdotool", "search", "--onlyvisible", "--name", "GPUTube"],
                               env=env, text=True).split()[-1]
-        sp.run(["xdotool", "windowfocus", wid, "windowsize", wid, "1100", "680",
-                "windowmove", wid, "0", "0", "mousemove", "20", "20"], env=env, check=True)
-        time.sleep(1)
-        boxes = color_boxes(shot(shot_env, out_dir, "inline-wide"), region=(440, 0, 1100, 680))
-        left, top = boxes["red"][:2]
-        right, bottom = boxes["yellow"][2:]
-        # Wrapped metadata shares the pane with the picture. At this split
-        # the picture is height-limited and has side bars.
-        width, height = right - left, bottom - top
-        assert 0 < width < 600 and abs(width / height - 16/9) < 0.04, boxes
-        # Use the visible picture, including the small-pane cap in controls.lua.
-        x = (left + right) // 2
-        y = bottom - round(54 * min(38 / 46, height / 300))
-        sp.run(["xdotool", "mousemove", str(x), str(y)], env=env, check=True)
-        time.sleep(0.5)
-        shot(shot_env, out_dir, "inline-hover")
-        sp.run(["xdotool", "click", "1"], env=env, check=True)
-        wait(lambda: 14 <= position_seconds(status(env)["position"]) <= 16, timeout=5)
-        assert status(env)["state"] == "paused"
-        print(f"PASS inline GPU bounds and hover seek ({left}, {top}, {right}, {bottom})")
+        for label, w, h in (("wide", 1200, 620), ("tall", 920, 870)):
+            sp.run(["xdotool", "windowfocus", wid, "windowsize", wid, str(w), str(h),
+                    "windowmove", wid, "0", "0", "mousemove", "20", "20"], env=env, check=True)
+            time.sleep(1)
+            boxes = color_boxes(shot(shot_env, out_dir, f"inline-{label}"), region=(int(w * .4), 0, 1280, 900))
+            left, top = boxes["red"][:2]
+            right, bottom = boxes["yellow"][2:]
+            assert abs((right - left) / (bottom - top) - 16/9) < 0.04, boxes
+            backend = status(env)["video backend"]
+            match = re.search(r"slots (\d+)x(\d+)", backend)
+            assert match, backend
+            pane_w, pane_h = map(int, match.groups())
+            # The picture stays centered. Native mpv anchors its seek line
+            # to the whole player, even when the pointer is over black bars.
+            x = (left + right) // 2
+            y = (top + bottom + pane_h) // 2 - round(54 * max(1, pane_h / 540))
+            if label == "wide":
+                x -= pane_w // 2 - 64
+                assert x < left, (boxes, backend)
+                target = 30 * (64 - 12) / (pane_w - 24)
+            else:
+                assert y > bottom, (boxes, backend)
+                target = 15
+            sp.run(["xdotool", "mousemove", str(x), str(y)], env=env, check=True)
+            time.sleep(0.5)
+            shot(shot_env, out_dir, f"inline-hover-{label}")
+            sp.run(["xdotool", "click", "1"], env=env, check=True)
+            # CLI status truncates fractional seconds.
+            wait(lambda: abs(position_seconds(status(env)["position"]) - target) <= 1, timeout=5)
+            assert status(env)["state"] == "paused"
+            print(f"PASS inline GPU {label} hover seek ({left}, {top}, {right}, {bottom}) {backend}")
     finally:
         stop_proc(proc)
 

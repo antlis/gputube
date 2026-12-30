@@ -656,6 +656,7 @@ struct Playing {
     handle: *mut c_void,
     render: *mut c_void,
     params: VideoParams,
+    hover_controls: bool,
     wake: Box<UpdateWake>,
 }
 
@@ -813,6 +814,10 @@ fn start_playing(
         handle,
         render,
         params: VideoParams::default(),
+        // library_options joins mpv script paths with ':' on Linux.
+        hover_controls: options.iter().any(|(key, value)| {
+            key == "scripts" && value.split(':').any(|path| path.ends_with("/controls.lua"))
+        }),
         wake,
     })
 }
@@ -1083,7 +1088,20 @@ fn maybe_create_slots(
 // glibc can retain hundreds of MiB of freed decoder buffers after repeated
 // seeks. Wait for a quiet render queue, then trim once without holding locks.
 // Normal frame traffic and a pending picture both defer the cleanup.
-fn next_message(rx: &Receiver<Msg>, pending: bool, seeks: &mut u8) -> Option<Msg> {
+fn next_message(
+    rx: &Receiver<Msg>,
+    pending: bool,
+    seeks: &mut u8,
+    resize_at: Option<std::time::Instant>,
+) -> Option<Msg> {
+    // A paused player has no frame callback to finish a deferred resize.
+    if let Some(deadline) = resize_at {
+        return match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+            Ok(msg) => Some(msg),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => None,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Some(Msg::Resize),
+        };
+    }
     if cfg!(target_env = "gnu") && !pending && *seeks >= 4 {
         match rx.recv_timeout(std::time::Duration::from_millis(750)) {
             Ok(msg) => return Some(msg),
@@ -1122,7 +1140,9 @@ fn run_render_loop(
     let mut factory: Option<GpuTextureFactory> = None;
 
     let mut seeks = 0u8;
-    while let Some(msg) = next_message(&rx, pending, &mut seeks) {
+    let mut resize_at = None;
+    let mut last_pane = None;
+    while let Some(msg) = next_message(&rx, pending, &mut seeks, resize_at) {
         if !pending {
             requested = 0;
         }
@@ -1135,6 +1155,7 @@ fn run_render_loop(
                 break;
             }
             Msg::Start(options, url) => {
+                resize_at = None;
                 stop_and_retire(
                     gl,
                     &lib,
@@ -1162,6 +1183,7 @@ fn run_render_loop(
                 }
             }
             Msg::Stop => {
+                resize_at = None;
                 stop_and_retire(
                     gl,
                     &lib,
@@ -1207,6 +1229,10 @@ fn run_render_loop(
         }
 
         let Some(p) = playing.as_ref() else { continue };
+        // Commands and redundant retries above must not consume a resize wake.
+        if resize_at.is_some_and(|at| std::time::Instant::now() >= at) {
+            resize_at = None;
+        }
         // A paused first frame can arrive before metadata or the texture factory.
         // Keep it pending until all three are available, even without another frame.
         let dims = match video_dimensions(&p.params) {
@@ -1243,7 +1269,24 @@ fn run_render_loop(
                 let _ = wake.try_send(());
                 continue;
             };
-            let target = texture_size(dims, pane, slots_size);
+            // The native OSD covers the whole player, including the side bars.
+            // Let mpv fit the picture into that same physical canvas. During
+            // a drag keep drawing into the old pair until the split settles.
+            if p.hover_controls && last_pane != Some(pane) && slots_size.is_some() {
+                resize_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(120));
+            }
+            last_pane = Some(pane);
+            let target = if p.hover_controls {
+                if resize_at.is_some() {
+                    slots_size.unwrap_or(pane)
+                } else if let Ok(size) = validate_dimensions(pane.0.into(), pane.1.into()) {
+                    size
+                } else {
+                    texture_size(dims, pane, slots_size)
+                }
+            } else {
+                texture_size(dims, pane, slots_size)
+            };
             if state.wanted != Some(target) {
                 state.wanted = Some(target);
                 // Paused mpv has no next frame callback. Redraw its current
@@ -1386,7 +1429,6 @@ pub struct GpuVideo {
     scale: f32,
     factory: Option<GpuTextureFactory>,
     frame_seq: u32,
-    control_viewport: Option<(u64, u32)>,
 }
 
 impl GpuVideo {
@@ -1469,7 +1511,6 @@ impl GpuVideo {
             scale: 1.,
             factory: None,
             frame_seq: 0,
-            control_viewport: None,
         })
     }
 
@@ -1690,7 +1731,7 @@ impl GpuVideo {
             }
         }
         self.ensure_textures(window);
-        let (frame, adopted, timing, generation) = {
+        let (frame, adopted, timing) = {
             let mut state = self.shared.lock().unwrap();
             if !state.visible {
                 return;
@@ -1720,25 +1761,13 @@ impl GpuVideo {
                     .as_ref()
                     .map(|m| (m.id, (m.width, m.height)))
             });
-            (frame, changed, state.timing, state.generation)
+            (frame, changed, state.timing)
         };
         if adopted {
             self.frame_seq = self.frame_seq.wrapping_add(1).max(1);
         }
         window.paint_quad(fill(bounds, gpui::black()));
         if let Some((id, size)) = frame {
-            // The Lua overlay is painted into the source-sized texture. Tell it
-            // the actual on-screen height in GPUI units only when geometry changes.
-            let (_, _, _, height) = fit_rect(self.rect, size);
-            let viewport = (generation, (height / scale).round() as u32);
-            if self.control_viewport != Some(viewport) {
-                self.control_viewport = Some(viewport);
-                self.host.command(vec![
-                    "script-message".into(),
-                    "gputube-viewport".into(),
-                    viewport.1.to_string(),
-                ]);
-            }
             // A UI change may redraw between replace_frame and presentation.
             // Keep the sequence until Blade has consumed its semaphore.
             window.paint_gpu_texture(bounds, id, size, self.frame_seq);
@@ -2026,6 +2055,18 @@ mod tests {
         assert_eq!(free_slot(None, Some(0)), None);
         assert_eq!(free_slot(Some(0), Some(1)), None);
         assert_eq!(free_slot(Some(1), Some(0)), None);
+    }
+
+    #[test]
+    fn paused_resize_wakes_without_a_frame_and_preserves_queued_commands() {
+        let (tx, rx) = channel();
+        let mut seeks = 0;
+        tx.send(Msg::Retry).unwrap();
+        let deadline = Some(std::time::Instant::now());
+        assert!(matches!(next_message(&rx, false, &mut seeks, deadline), Some(Msg::Retry)));
+        assert!(matches!(next_message(&rx, false, &mut seeks, deadline), Some(Msg::Resize)));
+        drop(tx);
+        assert!(next_message(&rx, false, &mut seeks, deadline).is_none());
     }
 
     #[test]
