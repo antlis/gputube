@@ -321,7 +321,7 @@ def wait_gpu_ready(env, proc, log):
     return fields
 
 
-def verify_decoder(rt, proc):
+def verify_decoder(rt, proc, env):
     """A working picture alone could be a silent fallback to software decoding."""
     expected = os.getenv("E2E_GPU_HWDEC")
     if not expected:
@@ -335,6 +335,7 @@ def verify_decoder(rt, proc):
                 reply = json.loads(line)
                 if reply.get("request_id") == 42:
                     assert reply.get("data") == expected, reply
+                    wait(lambda: status(env).get("video decoder") == expected, timeout=5)
                     print(f"PASS active hardware decoder {expected}")
                     return
     raise AssertionError("mpv closed the connection before reporting the decoder")
@@ -368,7 +369,7 @@ def run_x11(rt, display, shot_env, icd, root, clip, out_dir):
     proc, log = launch(root, env, "x11")
     try:
         fields = wait_gpu_ready(env, proc, log)
-        verify_decoder(rt, proc)
+        verify_decoder(rt, proc, env)
         assert fields["state"] == "paused", fields
         assert "slots 320x240" in fields["video backend"], fields
         wid = wait(lambda: sp.run(["xdotool", "search", "--onlyvisible", "--name", "GPUTube"],
@@ -618,6 +619,26 @@ def run_inline_hover(rt, display, shot_env, icd, root, clip, out_dir):
         stop_proc(proc)
 
 
+def run_software_decoder(rt, display, icd, root, clip):
+    for case, enabled, extra in (("disabled", False, ""), ("override", True, " --hwdec=no")):
+        folder = root / case
+        folder.mkdir(parents=True)
+        make_fixture(folder, clip)
+        settings = folder / "XDG_CONFIG_HOME/gputube/settings.json"
+        data = json.loads(settings.read_text())
+        data["hwdec"] = enabled
+        data["mpv_args"] += extra
+        settings.write_text(json.dumps(data))
+        env = app_env(folder, rt, icd, clip, display=display)
+        proc, log = launch(folder, env, case)
+        try:
+            wait_gpu_ready(env, proc, log)
+            wait(lambda: status(env).get("video decoder") == "software", timeout=5)
+            print(f"PASS x11-software-decoder-{case}")
+        finally:
+            stop_proc(proc)
+
+
 def run_hdr_replacement(rt, display, icd, root, clip, out_dir):
     """SDR → HDR → SDR should use textures, native playback, then textures again."""
     backend = "x11" if display else "wayland"
@@ -648,7 +669,8 @@ def run_hdr_replacement(rt, display, icd, root, clip, out_dir):
         fields = wait(fell_back, timeout=15, interval=0.2)
         assert fields["video fallback"] == "HDR video (gamma pq) uses native playback", fields
         assert not fields["video backend"].startswith("gpu-texture"), fields
-        wait(lambda: status(env).get("state") in ("playing", "paused"), timeout=10)
+        decoder = wait(lambda: status(env).get("video decoder"), timeout=10)
+        print(f"{backend} HDR native decoder {decoder}")
         # Keep the HDR file open until the native player has actually loaded it.
         restored = root / "sdr.mp4"
         shutil.copyfile(clip, restored)
@@ -657,7 +679,7 @@ def run_hdr_replacement(rt, display, icd, root, clip, out_dir):
         fields = wait_gpu_ready(env, proc, log)
         assert "video fallback" not in fields, fields
         assert "slots 320x240" in fields["video backend"], fields
-        verify_decoder(rt, proc)
+        verify_decoder(rt, proc, env)
         text = log.read_text()
         assert text.count("HDR video (gamma pq) uses native playback") == 1, text
         assert "GPU video failed" not in text and "panicked" not in text, text
@@ -676,7 +698,7 @@ def run_wayland(rt, shot_env, icd, root, clip, out_dir):
     proc, log = launch(root, env, "wayland")
     try:
         fields = wait_gpu_ready(env, proc, log)
-        verify_decoder(rt, proc)
+        verify_decoder(rt, proc, env)
         assert fields["state"] == "paused", fields
         cli(env, "play")
         wait(lambda: status(env).get("state") == "playing", timeout=5)
@@ -738,6 +760,7 @@ def main():
             run_x11(rt, display, shot_env, icd, tmp / "x11", clip, OUT)
             run_texture_resize(rt, display, shot_env, icd, tmp / "resize", clip, OUT)
             run_inline_hover(rt, display, shot_env, icd, tmp / "inline", clip, OUT)
+            run_software_decoder(rt, display, icd, tmp / "software", clip)
             run_hdr_replacement(rt, display, icd, tmp / "hdr", clip, OUT)
             run_hdr_replacement(rt, None, icd, tmp / "hdr-wayland", clip, OUT)
             run_wayland(rt, shot_env, icd, tmp / "wayland", clip, OUT)

@@ -127,6 +127,17 @@ impl GpuTube {
             Some(embed) => lines.push(format!("video backend: {}", embed.borrow().diagnostic())),
             None => lines.push("video backend: not started".into()),
         }
+        if self.casting.is_none() && !self.loading {
+            if let Some(decoder) = self
+                .state
+                .as_ref()
+                .filter(|s| s.playing)
+                .and_then(|s| s.decoder.as_deref())
+            {
+                let name = if decoder == "no" { "software" } else { decoder };
+                lines.push(format!("video decoder: {name}"));
+            }
+        }
         if let Some(reason) = &self.gpu_fallback {
             lines.push(format!("video fallback: {reason}"));
         }

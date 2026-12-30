@@ -6,6 +6,8 @@ may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
 ## Unreleased
 
+- **Linux video decoding** prefers VA-API on single-GPU Intel and AMD systems. `gputube status` now shows the active decoder separately from the video backend.
+
 - **Linux GPU playback** now waits for slow video data before treating missing color information as a rendering failure. HDR playback uses the native player for that video only. The next video can use GPU textures again. Hover controls use the full player area, including black bars, with the same sizing and placement as native playback.
 
 - **Experimental GPU texture video (opt-in, Linux)**: setting `GPUTUBE_GPU_VIDEO=1` makes mpv render into two GPU-shared textures sampled directly by GPUI, so Quick jump, help, player menus and other GPUI overlays draw above the playing video without hiding or cutting holes in it. Software Vulkan and render failures fall back to the existing native X11/Wayland embedding; `gputube status` reports the active backend and any fallback reason. Paused seeks use asynchronous mpv updates, and video-only frames reuse the existing UI scene to reduce CPU work. On supported Linux GPUs, mpv can import VAAPI frames directly into OpenGL, avoiding a CPU copy and upload. Videos above 1080p can use smaller textures in small panes, including during paused playback. On glibc, the renderer returns unused heap pages when idle after repeated seeks. GPUI skips redundant presentations of unchanged video after keyboard or mouse input. Native embedding remains the default.

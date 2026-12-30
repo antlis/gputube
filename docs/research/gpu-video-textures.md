@@ -33,15 +33,75 @@ until after the mpv context is destroyed. No display control or hard-coded devic
 number is needed. See [mpv's DRM parameters](https://github.com/mpv-player/mpv/blob/v0.41.0/include/mpv/render_gl.h)
 and [VAAPI interop](https://github.com/mpv-player/mpv/blob/v0.41.0/video/out/hwdec/hwdec_vaapi.c).
 
-With hardware decoding enabled, mpv's `auto-safe` selects a compatible decoder. If the
-device query or open fails, playback proceeds without the DRM parameter. Actual decoder
-selection depends on the codec and driver. Native X11 child windows keep `auto-copy`
-to avoid black frames. Explicit mpv arguments still apply last. Set `--hwdec=auto-copy`
-to compare the two paths without changing the GPUI renderer.
+### Decoder selection (#210)
+
+`gputube status` separates two jobs. The **video decoder** decompresses the stream
+(`vaapi`, `vaapi-copy`, or `software`, for example). The **video backend** puts the
+picture on screen. Software decoding can still feed GPU textures. A missing CUDA
+library during startup can simply mean libmpv tried an unused interop driver.
+Check the active decoder after playback starts. During loading there may be none.
+
+```mermaid
+flowchart TD
+    A[Hardware decoding enabled] --> B{One DRM card and render node, supported driver, no overrides?}
+    B -->|No| C[Keep automatic selection and user options]
+    B -->|Yes| D{Output}
+    D -->|Render context| E[Prefer VA-API, initialize VA-API interop only]
+    D -->|Native X11 child| F[Prefer VA-API copy to avoid black frames]
+    D -->|PiP or separate window| C
+    E --> G[mpv checks codec and driver support]
+    F --> G
+    G -->|Unavailable| H[Automatic decoder fallback, then software]
+```
+
+Linux checks sysfs once per process for `i915`, `xe` or `amdgpu`. This is a hint.
+It never chooses a render node for mpv, runs a subprocess, or assumes codec support.
+The existing EGL query still identifies the actual device. Without a usable DRM
+descriptor mpv proceeds without that parameter. GPU routing variables, ambiguous
+topology, and custom hwdec, interop or VA-API device options bypass the preference.
+Explicit arguments apply last. Use `--hwdec=auto-copy` to compare copy decoding
+without changing the renderer. With hardware decoding disabled, render contexts
+skip hardware interop initialization unless a user option takes precedence.
 
 For the hardware suite, set `E2E_GPU_HWDEC=vaapi` on a VAAPI-capable machine. It checks
 mpv's active decoder while paused on Xwayland and Wayland. The screenshot tests also
 check for a visible, correctly oriented picture and updated pixels after seeking.
+
+#### Decoder selection measurements on Intel UHD 620
+
+Compared the release build at `0c98e05` with the #210 changes under a private
+1920×1080 Xwayland session with i3 and headless Weston. Local synthetic H.264
+and VP9 clips ran at 1080p60. Each cell shows the median of three fresh player
+launches per build, alternating order. These are warm filesystem tests on a
+shared machine. Startup runs from Return to the first positive mpv timestamp
+sampled over IPC, a proxy for playback progress that excludes application startup
+and cannot establish screen presentation time. CPU is process time over the next
+two seconds as a percentage of one core. Drops are mpv's cumulative
+`frame-drop-count` at that point. Each arrow goes from baseline to new build.
+
+| Output | Codec | Startup (ms) | CPU (%) | Frame drops |
+| --- | --- | ---: | ---: | ---: |
+| GPU textures | H.264 | 492 → 420 | 29.5 → 36 | 9 → 12 |
+| GPU textures | VP9 | 387 → 399 | 29.5 → 30 | 10 → 10 |
+| Native X11 | H.264 | 438 → 538 | 58.5 → 56 | 2 → 2 |
+| Native X11 | VP9 | 587 → 369 | 55 → 46.5 | 5 → 0 |
+
+All 24 runs reported zero decoder drops. The GPU path used `vaapi` throughout.
+The native X11 path used `vaapi-copy`. The six baseline GPU launches each logged
+one missing CUDA library. All six new GPU launches were clean. Neither native
+build produced a CUDA warning on these SDR clips. Eight additional Next transitions
+on distinct local paths retained their expected decoder. A separate VP9 Profile 2
+PQ clip triggered native X11 playback with `vaapi-copy` on both builds. The original
+Vulkan queue errors did not reproduce. Driver messages remain visible.
+
+A follow-up H.264 GPU check excluded the first 800 ms after the clock advanced
+and measured the next four seconds. Across four fresh launches per build, median
+CPU was 24.25% → 22.3% of one core. Neither build added any frame drops in those
+windows. The higher short-run CPU reading did not persist in this check.
+
+The sample shows less probing, with mixed startup and CPU results. It does not
+establish a general speedup. AMD, NVIDIA, hybrid systems, and live YouTube
+streams were not available for this offline comparison.
 
 ### Release comparison on Intel UHD 620
 

@@ -463,7 +463,92 @@ enum VideoOutput {
     Separate,
 }
 
+// This is a preference, not a codec capability test. mpv checks the actual
+// stream and driver. Never pick a device or override hybrid GPU routing.
+#[cfg(target_os = "linux")]
+fn prefer_vaapi() -> bool {
+    static PREFER: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        if [
+            "DRI_PRIME",
+            "MESA_VK_DEVICE_SELECT",
+            "__NV_PRIME_RENDER_OFFLOAD",
+            "VDPAU_DRIVER",
+        ]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some())
+        {
+            return false;
+        }
+        let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+            return false;
+        };
+        let mut node = None;
+        let mut cards = 0;
+        for entry in entries {
+            let Ok(entry) = entry else { return false };
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("renderD") && node.replace(entry.path()).is_some() {
+                return false;
+            }
+            if name
+                .strip_prefix("card")
+                .is_some_and(|id| id.parse::<u32>().is_ok())
+            {
+                cards += 1;
+            }
+        }
+        let (Some(node), 1) = (node, cards) else {
+            return false;
+        };
+        let Ok(driver) = node.join("device/driver").read_link() else {
+            return false;
+        };
+        matches!(
+            driver.file_name().and_then(|s| s.to_str()),
+            Some("i915" | "xe" | "amdgpu")
+        )
+    });
+    *PREFER
+}
+
 impl VideoOutput {
+    fn decoder_options(
+        self,
+        out: &mut Vec<String>,
+        x11: bool,
+        vaapi: bool,
+        enabled: bool,
+        args: &str,
+    ) {
+        let custom = args.split_whitespace().any(|arg| {
+            arg.starts_with("--hwdec")
+                || arg.starts_with("--no-hwdec")
+                || arg.starts_with("--gpu-hwdec-interop")
+                || arg.starts_with("--vaapi-device")
+        });
+        if !custom && self == Self::RenderContext && (!enabled || vaapi) {
+            // libmpv eagerly initializes *all* interop drivers by default, even
+            // when no decoder needs them. Avoid probing CUDA on Mesa.
+            out.push(
+                if enabled {
+                    "--gpu-hwdec-interop=vaapi"
+                } else {
+                    "--gpu-hwdec-interop=no"
+                }
+                .into(),
+            );
+        }
+        if enabled {
+            let option = match self {
+                Self::ChildWindow if x11 && vaapi && !custom => "--hwdec=vaapi-copy,auto-copy",
+                Self::RenderContext if vaapi && !custom => "--hwdec=vaapi,auto-safe",
+                _ => self.hwdec_option(x11),
+            };
+            out.push(option.into());
+        }
+    }
+
     fn hwdec_option(self, x11: bool) -> &'static str {
         // Direct VAAPI can show black frames in X11 child windows. The texture
         // renderer owns its EGL context and can import the decoder surfaces.
@@ -518,11 +603,13 @@ fn window_options(_cfg: &Config, s: &Settings, output: VideoOutput) -> Vec<Strin
     if !raw.is_empty() {
         out.push(format!("--ytdl-raw-options={}", raw.join(",")));
     }
-    if s.hwdec {
-        let x11 = cfg!(target_os = "linux")
-            && std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty());
-        out.push(output.hwdec_option(x11).into());
-    }
+    let x11 = cfg!(target_os = "linux")
+        && std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty());
+    #[cfg(target_os = "linux")]
+    let vaapi = s.hwdec && prefer_vaapi();
+    #[cfg(not(target_os = "linux"))]
+    let vaapi = false;
+    output.decoder_options(&mut out, x11, vaapi, s.hwdec, &s.mpv_args);
     // Embedded in the app, mpv's own controls and keys are off: the app has its own (the PiP
     // window has nothing else, so it keeps them). `mpv_args` below can still override these.
     if !pip && !s.native_controls {
@@ -613,7 +700,7 @@ pub fn sponsorblock_script() -> Option<String> {
 
 // mpv accepts newline-delimited IPC commands. Serialize the fixed batch once
 // and send it as a single write rather than formatting every property per poll.
-const PROPERTIES: [&str; 17] = ["time-pos", "duration", "pause", "fullscreen", "path", "idle-active", "eof-reached", "chapter-list", "user-data/gputube/help", "mute", "volume", "user-data/gputube/action", "track-list", "sub-visibility", "error", "seeking", "paused-for-cache"];
+const PROPERTIES: [&str; 18] = ["time-pos", "duration", "pause", "fullscreen", "path", "idle-active", "eof-reached", "chapter-list", "user-data/gputube/help", "mute", "volume", "user-data/gputube/action", "track-list", "sub-visibility", "error", "seeking", "paused-for-cache", "hwdec-current"];
 static STATE_REQUEST: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
     let mut batch = Vec::new();
     for (i, prop) in PROPERTIES.iter().enumerate() {
@@ -698,6 +785,7 @@ pub fn query(socket: &Path) -> Option<State> {
         error: vals[14].as_str().map(String::from).filter(|s| !s.is_empty()),
         seeking: vals[15].as_bool().unwrap_or(false),
         paused_for_cache: vals[16].as_bool().unwrap_or(false),
+        decoder: vals[17].as_str().map(String::from),
     })
 }
 
@@ -719,6 +807,49 @@ fn mpv_log() -> Stdio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decoder_preferences_preserve_fallbacks_and_user_options() {
+        let options = |output: VideoOutput, vaapi, enabled, args| {
+            let mut out = Vec::new();
+            output.decoder_options(&mut out, true, vaapi, enabled, args);
+            out
+        };
+        use VideoOutput::*;
+        assert_eq!(
+            options(RenderContext, true, true, ""),
+            ["--gpu-hwdec-interop=vaapi", "--hwdec=vaapi,auto-safe"]
+        );
+        assert_eq!(
+            options(ChildWindow, true, true, ""),
+            ["--hwdec=vaapi-copy,auto-copy"]
+        );
+        assert_eq!(
+            options(RenderContext, false, true, ""),
+            ["--hwdec=auto-safe"]
+        );
+        assert_eq!(options(ChildWindow, false, true, ""), ["--hwdec=auto-copy"]);
+        assert_eq!(
+            options(RenderContext, true, false, ""),
+            ["--gpu-hwdec-interop=no"]
+        );
+        assert!(options(ChildWindow, true, false, "").is_empty());
+        for arg in [
+            "--hwdec=no",
+            "--hwdec=nvdec",
+            "--gpu-hwdec-interop=all",
+            "--vaapi-device=/dev/dri/renderD129",
+        ] {
+            assert_eq!(
+                options(RenderContext, true, true, arg),
+                ["--hwdec=auto-safe"]
+            );
+            assert!(options(RenderContext, true, false, arg).is_empty());
+        }
+        for output in [Pip, Separate] {
+            assert_eq!(options(output, true, true, ""), ["--hwdec=auto-safe"]);
+        }
+    }
 
     #[test]
     fn copy_workaround_only_applies_to_native_x11_children() {

@@ -50,6 +50,8 @@ pub struct State {
     pub seeking: bool,
     /// Playback is waiting for the network (the cache ran dry).
     pub paused_for_cache: bool,
+    /// mpv's active decoder ("no" means software), absent before initialization.
+    pub decoder: Option<String>,
 }
 
 /// A per-video quality pick (height, or 0 for audio only) resolved with the settings defaults:
