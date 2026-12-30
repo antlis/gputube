@@ -1453,13 +1453,18 @@ pub fn quit_live() {
 /// Wait up to `timeout_ms` for the render threads signalled by `quit_live` to finish releasing
 /// their GL slots and pending textures. Returns false if any is still running.
 pub fn join_live(timeout_ms: u32) -> bool {
-    let entries: Vec<_> = {
-        let mut live = LIVE.lock().unwrap();
-        std::mem::take(&mut *live)
-    };
+    // Window teardown and process exit can wait concurrently. Taking the registry
+    // would let the second waiter miss a thread still inside mpv_render_context_free.
+    // The worker removes itself after releasing its GL resources.
+    let threads: Vec<_> = LIVE
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, thread, _, _)| Arc::clone(thread))
+        .collect();
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64);
-    for (_, thread, _, _) in entries {
+    for thread in threads {
         while !thread.is_finished() {
             if std::time::Instant::now() >= deadline {
                 eprintln!("gputube: GPU video render thread still running after {timeout_ms} ms");
@@ -1469,6 +1474,17 @@ pub fn join_live(timeout_ms: u32) -> bool {
         }
     }
     true
+}
+
+/// Keep driver finalizers from racing libmpv teardown after the UI has closed.
+pub fn finish_before_exit() {
+    quit_live();
+    if !join_live(5_000) {
+        // The application has already finished its quit handlers. If a driver is
+        // stuck, normal libc exit could unload GL under the active render thread.
+        // SAFETY: Linux _exit terminates the process without running finalizers.
+        unsafe { libc::_exit(1) }
+    }
 }
 
 struct Host {
@@ -2284,6 +2300,23 @@ mod tests {
         assert!(validate_dimensions(8193, 1080).is_err());
         assert!(validate_dimensions(8192, 8192).is_err());
         assert!(validate_dimensions(1 << 40, 1).is_err());
+    }
+
+    #[test]
+    fn timed_out_window_wait_keeps_worker_visible_to_process_exit() {
+        let shared = Arc::new(Mutex::new(SharedState::default()));
+        let (tx, rx) = channel();
+        let id = NEXT_LIVE_ID.fetch_add(1, Ordering::Relaxed);
+        let thread = Arc::new(std::thread::spawn(move || {
+            let _ = rx.recv_timeout(std::time::Duration::from_secs(5));
+            forget_live(id);
+        }));
+        register(id, Arc::clone(&thread), shared, tx.clone());
+        assert!(!join_live(0));
+        assert!(!join_live(0));
+        tx.send(Msg::Quit).unwrap();
+        assert!(join_live(1_000));
+        assert!(!LIVE.lock().unwrap().iter().any(|entry| entry.0 == id));
     }
 
     #[test]
