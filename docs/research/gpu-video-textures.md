@@ -134,6 +134,64 @@ after restart warrant a longer frame-pacing test on a physical display. These sh
 samples include compositor scheduling and background load. They do not measure YouTube
 startup, total GPU memory or power use.
 
+### First-frame scheduling on a fresh texture player
+
+A new player starts behind the thumbnail. On the Intel test laptop the first
+render request arrived before mpv published usable video parameters. Waiting
+for those parameters before servicing mpv took about 200 ms. Allowing a hidden
+texture allocation alone left that delay in place.
+
+```mermaid
+sequenceDiagram
+    participant M as mpv
+    participant R as Render thread
+    participant U as GPUI
+    M->>R: First render request
+    opt Metadata is incomplete
+        R->>M: Acknowledge once without an output surface
+        M->>R: Video dimensions and transfer function
+    end
+    alt PQ or HLG
+        R->>U: Request native playback
+    else Valid SDR
+        R->>R: Render first texture behind thumbnail
+        R->>U: Frame ready
+        U->>U: Show only after confirming current load
+    end
+```
+
+The first incomplete request uses libmpv's `MPV_RENDER_PARAM_SKIP_RENDERING`
+and reports the swap. It produces no displayable texture. The redraw remains
+pending so a paused clip can still show its picture when metadata arrives.
+The normal gamma deadline applies. With a texture pair already allocated,
+a hidden player still waits. This targets fresh render contexts. Replacing a
+clip in a running player uses the existing path.
+
+Release comparison against `04031b6` on Intel UHD 620 with VA-API, a private
+1920×1080 Xwayland session, i3, and headless Weston. Each row uses four fresh
+launches per build with alternating order and local 1080p60 clips. The machine
+was under variable background load. Values are medians, baseline → new.
+
+| Clip | Request to render start (ms) | Return to first GPUI draw submission (ms) | mpv frame drops |
+| --- | ---: | ---: | ---: |
+| H.264 | 206.6 → 1.4 | 707.5 → 613.8 | 16.5 → 15.5 |
+| VP9 | 208.9 → 1.0 | 794.1 → 682.5 | 17.5 → 12 |
+| H.264 with silent AAC and null audio output | 205.7 → 1.4 | 900.7 → 528.6 | 28 → 12 |
+
+With `GPUTUBE_FRAME_TRACE=1`, subtract the first request timestamp from the
+render start in `video-frame 1`. Compare the first `video-draw` completion
+timestamp with the monotonic time immediately before injecting Return. This
+measures app submission. Panel scanout and network startup were outside the
+test. Read mpv's cumulative frame and decoder drop counts 1.3 seconds after
+observing a positive playback timestamp. Decoder drops were zero in all 24
+launches. The initial no-output acknowledgement is excluded from screen
+submissions and need not register as an mpv drop.
+
+The reliable change is the removal of the metadata wait. End-to-end results
+varied, and the first actual render still took a median 198–303 ms on this
+busy machine. Investigate initial GL rendering cost separately before drawing
+conclusions about sustained 60 FPS.
+
 ### Frame pacing during keyboard input
 
 GPUI normally keeps presenting the last scene for one second after input so a

@@ -6,6 +6,8 @@ may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
 ## Unreleased
 
+- **Linux GPU video startup** prepares the first picture behind the thumbnail and avoids a wait for color metadata on fresh players.
+
 - **Linux video decoding** prefers VA-API on single-GPU Intel and AMD systems. `gputube status` now shows the active decoder separately from the video backend.
 
 - **Linux GPU playback** now waits for slow video data before treating missing color information as a rendering failure. HDR playback uses the native player for that video only. The next video can use GPU textures again. Hover controls use the full player area, including black bars, with the same sizing and placement as native playback.

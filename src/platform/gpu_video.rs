@@ -657,6 +657,7 @@ struct Playing {
     handle: *mut c_void,
     render: *mut c_void,
     params: VideoParams,
+    first_request: bool,
     hover_controls: bool,
     wake: Box<UpdateWake>,
 }
@@ -815,6 +816,7 @@ fn start_playing(
         handle,
         render,
         params: VideoParams::default(),
+        first_request: true,
         // library_options joins mpv script paths with ':' on Linux.
         hover_controls: options.iter().any(|(key, value)| {
             key == "scripts" && value.split(':').any(|path| path.ends_with("/controls.lua"))
@@ -1044,6 +1046,13 @@ fn create_slots(
     // try_render wakes GPUI after the first frame is available.
 }
 
+// mpv can hold its first state reply until the render callback is serviced.
+// Prepare one frame behind the thumbnail. GPUI still waits for the current
+// load to be confirmed before painting it or accepting frame replacements.
+fn can_prepare_frame(state: &SharedState, has_pair: bool) -> bool {
+    !state.stop && (state.visible || !has_pair)
+}
+
 fn slot_request(
     shared: &Arc<Mutex<SharedState>>,
     slots_size: Option<(u32, u32)>,
@@ -1223,6 +1232,18 @@ fn run_render_loop(
                         continue;
                     }
                 }
+                // mpv can wait for its first render before releasing the
+                // properties we need to choose SDR or HDR. Break that wait
+                // once, keeping the redraw pending even for paused playback.
+                if pending
+                    && std::mem::take(&mut p.first_request)
+                    && matches!(video_dimensions(&p.params), Ok(None))
+                    && let Err(error) = l.acknowledge_frame(p.render)
+                {
+                    shared.lock().unwrap().error = Some(GpuFallback::Failure(error));
+                    let _ = wake.try_send(());
+                    continue;
+                }
             }
             Msg::Retry if !pending => continue,
             Msg::Retry | Msg::Resize => {}
@@ -1294,7 +1315,7 @@ fn run_render_loop(
                 // picture at the new size without seeking or resuming.
                 pending |= slots_size.is_some();
             }
-            if !pending || !state.visible || state.stop {
+            if !pending || !can_prepare_frame(&state, slots_size.is_some()) {
                 continue;
             }
         }
@@ -1913,6 +1934,18 @@ mod tests {
             signal_semaphore: fake_signal_semaphore,
             flush: fake_flush,
         }
+    }
+
+    #[test]
+    fn hidden_player_can_prime_only_the_first_pair() {
+        let mut state = SharedState::default();
+        assert!(can_prepare_frame(&state, false));
+        assert!(!can_prepare_frame(&state, true));
+        state.visible = true;
+        assert!(can_prepare_frame(&state, true));
+        state.stop = true;
+        assert!(!can_prepare_frame(&state, false));
+        assert!(!can_prepare_frame(&state, true));
     }
 
     #[test]

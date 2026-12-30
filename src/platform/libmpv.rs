@@ -406,6 +406,31 @@ impl LibMpv {
         if code < 0 { Err(format!("mpv_render_context_render: {}", self.error(code))) } else { Ok(()) }
     }
 
+    /// Service the first render request without a target while mpv is
+    /// waiting for the renderer before publishing the frame's color metadata.
+    pub fn acknowledge_frame(&self, ctx: *mut c_void) -> Result<(), String> {
+        const RENDER_PARAM_SKIP_RENDERING: c_int = 13;
+        let mut skip: c_int = 1;
+        let mut params = [
+            RenderParam {
+                kind: RENDER_PARAM_SKIP_RENDERING,
+                data: (&mut skip as *mut c_int).cast(),
+            },
+            RenderParam {
+                kind: 0,
+                data: std::ptr::null_mut(),
+            },
+        ];
+        // SAFETY: the render thread owns the current GL context and live ctx.
+        // SKIP_RENDERING needs no FBO. Both parameters live through this call.
+        let code = unsafe { (self.render)(ctx, params.as_mut_ptr()) };
+        if code < 0 {
+            return Err(format!("mpv_render_context_render: {}", self.error(code)));
+        }
+        self.render_report_swap(ctx);
+        Ok(())
+    }
+
     pub fn render_report_swap(&self, ctx: *mut c_void) {
         // SAFETY: `ctx` is live.
         unsafe { (self.render_report_swap)(ctx) }
