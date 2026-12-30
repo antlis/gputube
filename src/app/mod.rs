@@ -51,6 +51,7 @@ mod subscriptions;
 mod tabs;
 mod subtitles;
 mod video_info;
+mod video_rendering;
 mod view;
 
 pub(crate) use state::*;
@@ -560,7 +561,8 @@ pub(crate) struct GpuTube {
     pub(crate) volume_set: Instant,
     /// X11 child window mpv renders into; None until created, or on Wayland.
     pub(crate) embed: Option<Rc<RefCell<Embed>>>,
-    /// Experimental GPU video opt-in (`GPUTUBE_GPU_VIDEO=1`) and the reason it fell back.
+    renderer_support: video_rendering::RendererSupport,
+    /// Effective session choice, including the environment override and failure recovery.
     pub(crate) gpu_opt_in: bool,
     pub(crate) gpu_fallback: Option<String>,
     gpu_hdr_video: Option<String>,
@@ -693,27 +695,12 @@ impl GpuTube {
         LIGHT.store(settings.light_theme, std::sync::atomic::Ordering::Relaxed);
         set_accent(settings.accent_color);
         crate::platform::embed::set_window(window);
-        let gpu_requested = std::env::var("GPUTUBE_GPU_VIDEO")
-            .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"));
+        let renderer_support = video_rendering::RendererSupport::detect(window);
+        let (gpu_opt_in, gpu_fallback) = renderer_support.resolve(settings.video_rendering);
         #[cfg(target_os = "linux")]
         let gpu_uuid = window.gpu_texture_factory().map(|f| f.device_uuid());
         #[cfg(not(target_os = "linux"))]
         let gpu_uuid = None;
-        let (gpu_opt_in, gpu_fallback) = if gpu_requested {
-            match window.gpu_specs() {
-                Some(specs) if specs.is_software_emulated => (
-                    false,
-                    Some(format!(
-                        "software Vulkan device ({}); GPU textures need a hardware GPU",
-                        specs.device_name
-                    )),
-                ),
-                Some(_) => (true, None),
-                None => (false, Some("the window has no GPU renderer".into())),
-            }
-        } else {
-            (false, None)
-        };
         if let Some(reason) = &gpu_fallback {
             eprintln!("gputube: GPU video unavailable ({reason}); using native playback");
         }
@@ -1143,6 +1130,7 @@ impl GpuTube {
             ticks: 0,
             _poll: poll,
             wake_poll,
+            renderer_support,
             gpu_opt_in,
             gpu_fallback,
             gpu_hdr_video: None,

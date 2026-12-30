@@ -199,11 +199,16 @@ impl GpuTube {
                         let editing_topics = label == "Source" && this.topics_changed;
                         let recs = (this.settings.recommendations, this.settings.custom_recs);
                         let previous = this.settings.native_sabr;
+                        let rendering = this.settings.video_rendering;
                         let scrollbars = this.settings.scrollbars;
                         let tab_position = this.settings.tab_position;
                         let tabs = (this.settings.tab_position, this.settings.vertical_tabs);
                         set(&mut this.settings, i);
                         this.settings.save();
+                        if rendering != this.settings.video_rendering {
+                            this.change_renderer(cx);
+                            return;
+                        }
                         if editing_topics || recs != (this.settings.recommendations, this.settings.custom_recs) {
                             this.reset_recs(cx);
                             if editing_topics {
@@ -1441,8 +1446,35 @@ impl GpuTube {
             source_rows.push(plain_setting_row(div().px_4().pb_3().text_xs().text_color(themed(MUTED))
                 .child(self.selectable("settings-mpv-source-hint", hint, cx))));
         }
-        sections[2].1.splice(0..0, source_rows);
-        let player = &mut sections[2].1;
+        if show("Video rendering", video_rendering::SEARCH, Playback) {
+            use store::VideoRendering;
+            let selected = self.settings.video_rendering;
+            source_rows.push(keyed_setting_row(
+                choice_setting_key("Video rendering"),
+                self.choice_row(
+                    "Video rendering",
+                    VideoRendering::MODES.iter()
+                        .map(|&mode| (mode.label().to_owned(), mode == selected))
+                        .collect(),
+                    |s, i| s.video_rendering = VideoRendering::MODES[i],
+                    cx,
+                ),
+            ));
+            source_rows.push(plain_setting_row(
+                div()
+                    .px_4()
+                    .pb_3()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(themed(MUTED))
+                    .child(selected.description())
+                    .child(self.selectable("settings-video-status", self.renderer_status(), cx)),
+            ));
+        }
+        sections[3].1.splice(0..0, source_rows);
+        let player = &mut sections[3].1;
         if self.settings.sponsorblock && show("SponsorBlock segments", "sponsor ads skip", Playback) {
             player.push(keyed_setting_row(
                 segment_setting_key("SponsorBlock segments"),
@@ -1490,7 +1522,7 @@ impl GpuTube {
                 ),
             ));
         }
-        sections[3].1.extend(sub_rows);
+        sections[4].1.extend(sub_rows);
         if self.settings.notifications && show("Check every", "notifications minutes interval", Notifications) {
             let row = self.choice_row(
                 "Check every",
@@ -1498,7 +1530,7 @@ impl GpuTube {
                 |s, i| s.notify_minutes = NOTIFY_MINUTES[i],
                 cx,
             );
-            sections[4].1.push(keyed_setting_row(choice_setting_key("Check every"), row));
+            sections[5].1.push(keyed_setting_row(choice_setting_key("Check every"), row));
         }
         sections.insert(1, ("RECOMMENDATIONS", rec_rows));
         let net = if searching || section == Advanced { self.network_rows(&query, window, cx) } else { Vec::new() };

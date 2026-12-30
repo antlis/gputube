@@ -620,6 +620,7 @@ impl GpuTube {
                 self.gpu_uuid,
             );
             if let Some(reason) = fallback {
+                self.gpu_opt_in = false;
                 self.gpu_fallback = Some(reason);
             }
             self.embed = embed.map(|e| Rc::new(RefCell::new(e)));
