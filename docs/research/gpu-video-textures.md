@@ -892,6 +892,37 @@ and 12 paused seeks per build. The seek timer stopped when the displayed pixel c
 The reliable gain is smaller render targets. CPU varied from 64% to 90% on the previous
 build alone. Treat short timing samples as preliminary. These runs used the copy path throughout.
 
+## Keeping controls responsive during texture reuse
+
+At 60 fps a new frame arrives about every 16.7 ms. The previous producer spent
+about 15 ms of that interval waiting for a texture and checked it every 10 ms.
+That left pause events queued behind the picture. The new producer handles those
+events during the wait. The next frame still needs the same GPU completion check.
+
+Release build comparison against `0400302` on Intel UHD 620 with Mesa and VA-API,
+local 1080p60 H.264, nested Xwayland, frame tracing enabled. Three alternating
+pairs per setting, five seconds of playback per run after warmup, then 12 paused
+seeks and 12 pause cycles per run. Each cell shows previous → new.
+
+| Measurement | Hover on (827×372) | Hover off (960×540) |
+| --- | ---: | ---: |
+| Median pause event (ms) | 7.05 → 1.11 | 6.56 → 0.71 |
+| 95th percentile pause event (ms) | 15.96 → 9.40 | 17.02 → 6.66 |
+| Median voluntary context switches/s on GL thread | 246 → 187 | 242 → 190 |
+| Median frame submission interval (ms) | 16.68 → 16.68 | 16.68 → 16.68 |
+| 95th percentile submission interval (ms) | 17.50 → 17.85 | 18.28 → 17.64 |
+| mpv drops across three playback windows | 3 → 9 | 12 → 2 |
+| Median paused seek to next draw (ms) | 22.41 → 22.74 | 23.59 → 27.30 |
+| Median CPU (% of one core) | 19.8 → 20.6 | 22.7 → 22.4 |
+| Median GPU render engine busy (%) | 44.4 → 44.5 | 48.7 → 44.7 |
+
+Pause timing starts just before sending mpv the IPC pause request and ends at
+`video-pause event` on the GL thread. It excludes keyboard handling and display
+latency. Submission intervals use consecutive `video-draw` submission timestamps.
+The first draw after a seek can still show the old picture. These short runs
+support faster event handling. Drops varied from zero to seven per run, and the
+results do not establish smoother playback, faster seeks or lower CPU use.
+
 ## Path
 
 1. **Texture slots.** The first time mpv requests a frame, the app creates two RGBA8
@@ -923,9 +954,13 @@ build alone. Treat short timing samples as preliminary. These runs used the copy
    signals the slot's Vulkan exportable `ready` semaphore (`glSignalSemaphoreEXT`) and calls
    `mpv_render_context_report_swap`; an external semaphore carries the release to Vulkan (no
    per-frame `glFinish`/readback). The slot is marked ready and the UI is woken over an
-   `async_channel`. Before overwriting a used slot the GL thread waits until Blade marks the
-   slot free after finishing its previous sample; shutdown sets a stop flag so that wait is
-   interruptible.
+   `async_channel`. If Blade is still using the next slot, the GL thread leaves the picture
+   pending and returns to its message queue. Claiming a free slot and asking for a one-time
+   release notification use the same lock, so the producer cannot miss a release. Blade
+   finishes the last sample before the callback queues a retry. The callback carries no
+   texture handle. The producer checks visibility, generation and ownership again, even if a
+   resize or stop arrived in between. A 50 ms deadline requests a redraw if GPUI skipped one.
+   It never grants permission to overwrite a texture.
 4. **Consumption.** `GpuVideo::paint` (called from the player's canvas paint) adopts the ready
    slot as `current` and calls `Window::paint_gpu_texture`, which fits the frame into the pane
    and paints a black backdrop behind it. For subsequent frames with unchanged geometry,

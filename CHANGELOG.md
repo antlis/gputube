@@ -6,6 +6,8 @@ may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
 ## Unreleased
 
+- **Linux GPU video** keeps processing player commands and pause events while GPUI finishes drawing the previous frame.
+
 - **Linux GPU video startup** prepares the first picture behind the thumbnail and checks playback readiness earlier. GPU textures use a smaller dithering pattern to speed up the first draw. Set `--dither-size-fruit=6` in extra mpv arguments to restore the previous pattern.
 
 - **Linux video decoding** prefers VA-API on single-GPU Intel and AMD systems. `gputube status` now shows the active decoder separately from the video backend.

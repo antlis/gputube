@@ -79,11 +79,17 @@ enum GpuTextureFreeState {
     Sampled(u32),
 }
 
+#[cfg(target_os = "linux")]
+struct Slot {
+    state: GpuTextureFreeState,
+    retry: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+}
+
 /// Shared handshake between a video producer and the renderer for reusing an external texture.
 #[cfg(target_os = "linux")]
 #[derive(Clone)]
 pub struct GpuTextureFree {
-    inner: std::sync::Arc<(std::sync::Mutex<GpuTextureFreeState>, std::sync::Condvar)>,
+    inner: std::sync::Arc<(std::sync::Mutex<Slot>, std::sync::Condvar)>,
 }
 
 #[cfg(target_os = "linux")]
@@ -92,7 +98,10 @@ impl GpuTextureFree {
     pub fn new() -> Self {
         Self {
             inner: std::sync::Arc::new((
-                std::sync::Mutex::new(GpuTextureFreeState::Free),
+                std::sync::Mutex::new(Slot {
+                    state: GpuTextureFreeState::Free,
+                    retry: None,
+                }),
                 std::sync::Condvar::new(),
             )),
         }
@@ -100,39 +109,61 @@ impl GpuTextureFree {
 
     /// Claim the texture for the producer if it is free.
     pub fn take_if_free(&self) -> bool {
-        let mut state = self.inner.0.lock().unwrap();
-        if *state == GpuTextureFreeState::Free {
-            *state = GpuTextureFreeState::Producing;
+        self.claim(None)
+    }
+
+    /// Claim the texture or arm a one-shot release notification for its single
+    /// producer. Repeated attempts coalesce. The callback must not block.
+    pub fn take_or_notify(&self, retry: &std::sync::Arc<dyn Fn() + Send + Sync>) -> bool {
+        self.claim(Some(retry))
+    }
+
+    fn claim(&self, retry: Option<&std::sync::Arc<dyn Fn() + Send + Sync>>) -> bool {
+        let mut slot = self.inner.0.lock().unwrap();
+        if slot.state == GpuTextureFreeState::Free {
+            slot.state = GpuTextureFreeState::Producing;
             true
         } else {
+            // Arm under the same lock as release so a fast GPU cannot race us.
+            if let Some(retry) = retry {
+                slot.retry = Some(retry.clone());
+            }
             false
         }
     }
 
     /// Mark the texture ready for the renderer to sample.
     pub fn set_ready(&self) {
-        *self.inner.0.lock().unwrap() = GpuTextureFreeState::Ready;
+        self.inner.0.lock().unwrap().state = GpuTextureFreeState::Ready;
+    }
+
+    fn release(&self, mut slot: std::sync::MutexGuard<'_, Slot>) {
+        slot.state = GpuTextureFreeState::Free;
+        let retry = slot.retry.take();
+        drop(slot);
+        self.inner.1.notify_all();
+        if let Some(retry) = retry {
+            retry();
+        }
     }
 
     /// Release the texture unconditionally, for example after a producer error.
     pub fn set_free(&self) {
-        *self.inner.0.lock().unwrap() = GpuTextureFreeState::Free;
-        self.inner.1.notify_all();
+        self.release(self.inner.0.lock().unwrap());
     }
 
     /// Release a ready texture the renderer never sampled.
     pub fn release_if_ready(&self) {
-        let mut state = self.inner.0.lock().unwrap();
-        if *state == GpuTextureFreeState::Ready {
-            *state = GpuTextureFreeState::Free;
-            self.inner.1.notify_all();
+        let slot = self.inner.0.lock().unwrap();
+        if slot.state == GpuTextureFreeState::Ready {
+            self.release(slot);
         }
     }
 
     /// Record that the current submitted frame samples the texture.
     pub fn mark_sampled(&self) {
-        let mut state = self.inner.0.lock().unwrap();
-        *state = match *state {
+        let mut slot = self.inner.0.lock().unwrap();
+        slot.state = match slot.state {
             GpuTextureFreeState::Sampled(frames) => GpuTextureFreeState::Sampled(frames + 1),
             _ => GpuTextureFreeState::Sampled(1),
         };
@@ -140,13 +171,12 @@ impl GpuTextureFree {
 
     /// Release one submitted frame's use of the texture once the GPU finished it.
     pub fn release_sampled(&self) {
-        let mut state = self.inner.0.lock().unwrap();
-        if let GpuTextureFreeState::Sampled(frames) = *state {
+        let mut slot = self.inner.0.lock().unwrap();
+        if let GpuTextureFreeState::Sampled(frames) = slot.state {
             if frames <= 1 {
-                *state = GpuTextureFreeState::Free;
-                self.inner.1.notify_all();
+                self.release(slot);
             } else {
-                *state = GpuTextureFreeState::Sampled(frames - 1);
+                slot.state = GpuTextureFreeState::Sampled(frames - 1);
             }
         }
     }
@@ -154,9 +184,9 @@ impl GpuTextureFree {
     /// Wait up to `timeout` for the producer to be allowed to take the texture.
     pub fn wait_free_timeout(&self, timeout: std::time::Duration) {
         let (lock, condvar) = &*self.inner;
-        let state = lock.lock().unwrap();
-        if *state != GpuTextureFreeState::Free {
-            let _ = condvar.wait_timeout(state, timeout);
+        let slot = lock.lock().unwrap();
+        if slot.state != GpuTextureFreeState::Free {
+            let _ = condvar.wait_timeout(slot, timeout);
         }
     }
 }

@@ -864,6 +864,37 @@ fn video_dimensions(params: &VideoParams) -> Result<Option<(u32, u32)>, GpuFallb
     }
 }
 
+// Keep processing commands while Blade owns the texture. A release only
+// schedules another attempt, so even late callbacks recheck the current pair.
+struct SlotRetry {
+    notify: Arc<dyn Fn() + Send + Sync>,
+    deadline: Option<std::time::Instant>,
+}
+
+impl SlotRetry {
+    fn new(tx: Sender<Msg>) -> Self {
+        Self {
+            notify: Arc::new(move || {
+                let _ = tx.send(Msg::Retry);
+            }),
+            deadline: None,
+        }
+    }
+
+    fn claim(&mut self, free: &GpuTextureFree) -> bool {
+        if free.take_or_notify(&self.notify) {
+            self.deadline = None;
+            return true;
+        }
+        // A skipped draw can leave the sampled slot held. Don't postpone
+        // recovery when another mpv update arrives during the same wait.
+        self.deadline.get_or_insert_with(|| {
+            std::time::Instant::now() + std::time::Duration::from_millis(50)
+        });
+        false
+    }
+}
+
 fn try_render(
     gl: &Gl,
     lib: &Option<LibMpv>,
@@ -874,6 +905,7 @@ fn try_render(
     pending: &mut bool,
     slots_generation: u64,
     requested: u64,
+    retry: &mut SlotRetry,
     wake: &async_channel::Sender<()>,
 ) {
     if !*pending {
@@ -910,17 +942,8 @@ fn try_render(
     let Some(gl_slot) = slots[slot].as_mut() else {
         return;
     };
-    let mut waited = 0;
-    while !gl_slot.free.take_if_free() {
-        if shared.lock().unwrap().stop {
-            return;
-        }
-        gl_slot.free.wait_free_timeout(std::time::Duration::from_millis(10));
-        waited += 1;
-        if waited % 5 == 0 {
-            // A skipped draw leaves the sampled slot held; nudge the UI to draw and release it.
-            let _ = wake.try_send(());
-        }
+    if !retry.claim(&gl_slot.free) {
+        return;
     }
     let render = gpui::video_trace_us();
     if let Err(e) = lib.render_to(
@@ -1112,10 +1135,10 @@ fn next_message(
     rx: &Receiver<Msg>,
     pending: bool,
     seeks: &mut u8,
-    resize_at: Option<std::time::Instant>,
+    deadline: Option<std::time::Instant>,
 ) -> Option<Msg> {
-    // A paused player has no frame callback to finish a deferred resize.
-    if let Some(deadline) = resize_at {
+    // Revisit a deferred resize or a skipped draw even when paused.
+    if let Some(deadline) = deadline {
         return match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
             Ok(msg) => Some(msg),
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => None,
@@ -1162,7 +1185,13 @@ fn run_render_loop(
     let mut seeks = 0u8;
     let mut resize_at = None;
     let mut last_pane = None;
-    while let Some(msg) = next_message(&rx, pending, &mut seeks, resize_at) {
+    let mut retry = SlotRetry::new(tx.clone());
+    while let Some(msg) = next_message(
+        &rx,
+        pending,
+        &mut seeks,
+        resize_at.into_iter().chain(retry.deadline).min(),
+    ) {
         if !pending {
             requested = 0;
         }
@@ -1176,6 +1205,7 @@ fn run_render_loop(
             }
             Msg::Start(options, url) => {
                 resize_at = None;
+                retry.deadline = None;
                 stop_and_retire(
                     gl,
                     &lib,
@@ -1204,6 +1234,7 @@ fn run_render_loop(
             }
             Msg::Stop => {
                 resize_at = None;
+                retry.deadline = None;
                 stop_and_retire(
                     gl,
                     &lib,
@@ -1273,6 +1304,10 @@ fn run_render_loop(
         }
 
         let Some(p) = playing.as_ref() else { continue };
+        if retry.deadline.is_some_and(|at| std::time::Instant::now() >= at) {
+            retry.deadline = None;
+            let _ = wake.try_send(());
+        }
         // Commands and redundant retries above must not consume a resize wake.
         if resize_at.is_some_and(|at| std::time::Instant::now() >= at) {
             resize_at = None;
@@ -1360,6 +1395,7 @@ fn run_render_loop(
             &mut pending,
             slots_generation,
             requested,
+            &mut retry,
             &wake,
         );
     }
@@ -2104,6 +2140,54 @@ mod tests {
             hdr_fallback_error("hlg"),
             Some("HDR video (gamma hlg) uses native playback".into())
         );
+    }
+
+    #[test]
+    fn busy_texture_allows_commands_and_retries_once_after_last_sample() {
+        let (tx, rx) = channel();
+        let mut retry = SlotRetry::new(tx.clone());
+        let free = GpuTextureFree::new();
+        assert!(retry.claim(&free));
+        free.set_ready();
+        free.mark_sampled();
+        free.mark_sampled();
+        assert!(!retry.claim(&free));
+        let deadline = retry.deadline.unwrap();
+        assert!(!retry.claim(&free));
+        assert_eq!(retry.deadline, Some(deadline));
+        tx.send(Msg::Command(vec!["pause".into()])).unwrap();
+        let mut seeks = 0;
+        assert!(matches!(
+            next_message(&rx, true, &mut seeks, retry.deadline),
+            Some(Msg::Command(_))
+        ));
+        free.release_sampled();
+        assert!(rx.try_recv().is_err());
+        free.release_sampled();
+        assert!(matches!(rx.try_recv(), Ok(Msg::Retry)));
+        assert!(retry.claim(&free));
+        assert!(retry.deadline.is_none());
+        free.set_free();
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn unsampled_and_aborted_frames_wake_a_waiting_producer() {
+        let (tx, rx) = channel();
+        let mut retry = SlotRetry::new(tx);
+        let free = GpuTextureFree::new();
+        assert!(retry.claim(&free));
+        free.set_ready();
+        assert!(!retry.claim(&free));
+        free.release_if_ready();
+        assert!(matches!(rx.try_recv(), Ok(Msg::Retry)));
+        assert!(retry.claim(&free));
+        assert!(!retry.claim(&free));
+        free.release_if_ready();
+        assert!(rx.try_recv().is_err());
+        free.set_free();
+        assert!(matches!(rx.try_recv(), Ok(Msg::Retry)));
+        assert!(retry.claim(&free));
     }
 
     #[test]
