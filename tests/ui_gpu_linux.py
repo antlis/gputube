@@ -7,6 +7,7 @@ Vulkan/EGL device. Covers orientation/letterbox, live frame updates, Quick jump 
 weston-screenshooter, Xwayland, xdotool, ffmpeg/ffprobe and a hardware Vulkan ICD.
 
 Run:  TEST_APP=target/debug/gputube GPUTUBE_GPU_ICD=/path/to/icd.json python3 tests/ui_gpu_linux.py
+Set E2E_GPU_STRESS_SECONDS=300 for the isolated release-compatible Xwayland stress run instead.
 Set E2E_GPU_HWDEC=vaapi to require direct VAAPI for the H.264 playback checks.
 Set WESTON=/path/to/weston if it is not on PATH. Screenshots go to E2E_GPU_OUT
 (default: e2e-artifacts/gpu) and the private test data is removed on exit.
@@ -747,6 +748,153 @@ def run_wayland(rt, shot_env, icd, root, clip, out_dir):
         log.unlink(missing_ok=True)
 
 
+def resource_sample(pid):
+    """Report driver allocations by DRM client, counting duplicated handles once."""
+    rss, fds, threads = proc_stats(pid)
+    sample = dict(rss_kib=rss, fds=fds, threads=threads)
+    clients = {}
+    for path in Path(f"/proc/{pid}/fdinfo").iterdir():
+        try:
+            info = dict(line.split(":", 1) for line in path.read_text().splitlines()
+                        if line.startswith("drm-") and ":" in line)
+        except FileNotFoundError:
+            continue  # The player closed this descriptor while we sampled.
+        if "drm-client-id" in info:
+            clients[info.get("drm-pdev"), info["drm-client-id"]] = info
+    sample["drm_clients"] = len(clients)
+    for info in clients.values():
+        for key, value in info.items():
+            if key.startswith(("drm-resident-", "drm-total-")) and value.endswith(" KiB"):
+                sample[key] = sample.get(key, 0) + int(value.split()[0])
+    return sample
+
+
+def run_stress(rt, display, icd, root, seconds):
+    """Exercise local downloads in a disposable profile, including release builds."""
+    clip = root / "stress.mp4"
+    make_fixture(root, clip)
+    sp.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=60:d=14",
+            "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-g", "120",
+            "-crf", "23", str(clip)], check=True)
+    data = root / "XDG_DATA_HOME/gputube"
+    first = json.loads((data / "history.json").read_text())["items"][0]["video"]
+    queue = [dict(first, id=f"s{i:010d}", title=f"Stress {i}") for i in range(120)]
+    (data / "up_next.json").write_text(json.dumps(queue))
+    downloads = []
+    for video in [first, *queue]:
+        path = root / (video["id"] + ".mp4")
+        os.link(clip, path)
+        downloads.append(dict(video=video, path=str(path)))
+    (data / "downloads.json").write_text(json.dumps(downloads))
+    env = app_env(root, rt, icd, clip, display=display)
+    del env["GPUTUBE_VIDEO_FIXTURE"]
+    env["DBUS_SESSION_BUS_ADDRESS"] = "disabled:"
+    proc, log = launch(root, env, "stress")
+    started = time.monotonic()
+
+    def sample(stage):
+        row = resource_sample(proc.pid)
+        print(json.dumps(dict(stage=stage, elapsed=round(time.monotonic() - started, 2),
+                              **row)), flush=True)
+        return row
+
+    def prop(name):
+        return mpv_property(rt, proc, name)
+
+    def ready(index):
+        fields = status(env)
+        return (fields.get("state") == "playing"
+                and fields.get("video backend", "").startswith("gpu-texture")
+                and fields.get("title") == downloads[index]["video"]["title"]
+                and prop("path") == downloads[index]["path"]
+                and prop("time-pos") > 0)
+
+    try:
+        wait(lambda: status(env).get("state") == "idle", timeout=15)
+        wid = wait(lambda: sp.run(["xdotool", "search", "--onlyvisible", "--name", "GPUTube"],
+                                  env=env, capture_output=True, text=True).stdout.split()[-1:])[0]
+        time.sleep(1)
+        sp.run(["xdotool", "windowfocus", wid, "key", "--delay", "100", "g", "g", "Return"],
+               env=env, check=True)
+        wait(lambda: ready(0), timeout=15, interval=.2)
+        verify_decoder(rt, proc, env)
+        end = time.monotonic() + seconds
+        last = prop("time-pos")
+        sample("start")
+        while time.monotonic() < end:
+            time.sleep(min(5, max(0, end - time.monotonic())))
+            position = prop("time-pos")
+            wait(lambda: ready(0), timeout=3)
+            assert position != last, status(env)
+            last = position
+            sample("playback")
+        cli(env, "pause")
+        wait(lambda: status(env).get("state") == "paused")
+        for i in range(120):
+            target = 1 + (i * 7) % 12
+            cli(env, "seek", str(target))
+            time.sleep(.08)
+            if i % 20 == 19:
+                sample(f"seek-{i+1}")
+        wait(lambda: abs(prop("time-pos") - target) < .06)
+        time.sleep(2)
+        sample("seek-settled")
+        for i in range(20):
+            old = status(env)["video backend"]
+            sp.run(["xdotool", "key", "f"], env=env, check=True)
+            def resized():
+                backend = status(env).get("video backend", "")
+                return backend.startswith("gpu-texture") and "slots " in backend and backend != old
+
+            wait(resized, timeout=6)
+        assert prop("pause") and abs(prop("time-pos") - target) < .06
+        sample("resize")
+        cli(env, "play")
+        wait(lambda: ready(0))
+        for index in range(1, len(downloads)):
+            cli(env, "next")
+            wait(lambda: ready(index), timeout=12, interval=.2)
+            if index % 10 == 0:
+                time.sleep(2)
+                current = sample(f"switch-{index}")
+                if index == 10:
+                    warm = current
+            if index % 40 == 0:
+                verify_decoder(rt, proc, env)
+                cli(env, "pause")
+                wait(lambda: status(env).get("state") == "paused")
+                time.sleep(3)
+                sample(f"settled-{index}")
+                if index < len(queue):
+                    cli(env, "play")
+                    wait(lambda: ready(index))
+        # A fresh seek burst exercises the glibc idle cleanup after decoder changes.
+        for target in (4, 9, 2, 8, 3):
+            cli(env, "seek", str(target))
+            wait(lambda: abs(prop("time-pos") - target) < .06)
+        time.sleep(2)
+        sample("post-switch-seek-settled")
+        text = log.read_text()
+        assert "panicked" not in text and "GPU video failed" not in text
+        cli(env, "play")
+        wait(lambda: ready(len(queue)))
+        cli(env, "quit")
+        code = proc.wait(timeout=10)
+        assert code == 0, code
+        for name in ("gputube.sock", f"gputube-mpv-{proc.pid}.sock", f"gputube-ytdl-{proc.pid}.sock"):
+            assert not (rt / name).exists(), name
+        # Allow small fluctuations in worker pool size and transient IPC connections.
+        assert current["fds"] <= warm["fds"] + 4, (warm, current)
+        assert current["threads"] <= warm["threads"] + 4, (warm, current)
+        assert current["drm_clients"] <= warm["drm_clients"] + 1, (warm, current)
+        print("PASS GPU playback, seek, resize, replacement and clean exit")
+    except Exception:
+        print(status(env), log.read_text()[-2000:], file=sys.stderr)
+        raise
+    finally:
+        stop_proc(proc)
+
+
 def main():
     if not APP.exists():
         raise SystemExit(f"app binary not found: {APP} (build first)")
@@ -758,9 +906,12 @@ def main():
     for tool in ("xdotool", "ffmpeg", "ffprobe"):
         if not shutil.which(tool):
             raise SystemExit(f"SKIP: {tool} not found")
+    seconds = int(os.getenv("E2E_GPU_STRESS_SECONDS", "0"))
+    if seconds < 0:
+        raise SystemExit("E2E_GPU_STRESS_SECONDS must be non-negative")
     global SHOT
     SHOT = weston.parent / "weston-screenshooter"
-    if not SHOT.exists():
+    if not seconds and not SHOT.exists():
         raise SystemExit(f"SKIP: weston-screenshooter not found next to {weston}")
 
     OUT.mkdir(parents=True, exist_ok=True)
@@ -768,7 +919,6 @@ def main():
         tmp = Path(tmp)
         rt = tmp / "run"
         rt.mkdir(mode=0o700)
-        clip = make_clip(tmp)
         weston_env = os.environ.copy()
         weston_env.update(XDG_RUNTIME_DIR=str(rt), LIBGL_ALWAYS_SOFTWARE="0")
         weston_log = tmp / "weston.log"
@@ -786,6 +936,10 @@ def main():
             wait(lambda: Path(f"/tmp/.X11-unix/X{display.lstrip(':')}").exists(), timeout=5)
             time.sleep(2.5)
             shot_env = {"XDG_RUNTIME_DIR": str(rt), "WAYLAND_DISPLAY": SOCKET, "PATH": os.environ.get("PATH", "")}
+            if seconds:
+                run_stress(rt, display, icd, tmp / "stress", seconds)
+                return
+            clip = make_clip(tmp)
             run_x11(rt, display, shot_env, icd, tmp / "x11", clip, OUT)
             run_texture_resize(rt, display, shot_env, icd, tmp / "resize", clip, OUT)
             run_texture_resize(rt, display, shot_env, icd, tmp / "hd", clip, OUT, hd=True)
@@ -800,4 +954,9 @@ def main():
 
 
 if __name__ == "__main__":
+    # Let the existing finally blocks reap the private compositor on cancellation.
+    def terminate(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, terminate)
     main()

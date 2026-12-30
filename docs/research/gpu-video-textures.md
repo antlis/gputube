@@ -873,6 +873,68 @@ pages cost up to 20 ms in that probe, so doing it after each frame or seek would
 hurt responsiveness. With cleanup enabled in the release build, 60 rapid 4K seeks
 reached 549 MiB RSS, then fell to 218 MiB within one second of idling.
 
+### Playback and resource stress test
+
+Run this from the repository root in the development shell after a release build.
+A positive duration selects the stress run instead of the usual screenshot tests.
+Use the hardware ICD and decoder for the machine under test.
+
+```sh
+TEST_APP=target/release/gputube E2E_GPU_HWDEC=vaapi E2E_GPU_STRESS_SECONDS=300 \
+  python3 -u tests/ui_gpu_linux.py
+```
+
+The test creates a private Weston/Xwayland session, profile and local downloads.
+Each item points to a different hard link to one 14-second H.264 1080p60
+pattern. This exercises the real player replacement path without network
+variability or storing 121 copies of the video. The test verifies both the
+title and mpv path on every switch. It samples the app process, excluding the
+compositor and test driver.
+
+```text
+Loop playback → pause → 120 seeks → idle → 20 fullscreen transitions
+   → resume → 3 × (40 video changes → pause → measure)
+   → 5 seeks → idle → resume → quit → check IPC cleanup
+```
+
+Each JSON sample reports Linux resident memory (RSS) in KiB, open file
+descriptors, threads, and unique DRM clients. Driver memory counters appear
+when available. Shared buffers can appear in more than one DRM client, so
+do not add those counters to RSS or interpret them as physical VRAM.
+The guard compares switches 10 and 120, allowing four extra descriptors,
+four threads and one DRM client for transient work. Memory is reported
+separately because allocator and driver behavior vary across machines.
+
+**Release measurements on Intel UHD 620 with direct VA-API, commit
+`0c5e63e`.** The initial five-minute run sampled the player 59 times after
+startup. All samples had 57 open descriptors, 50 threads and four DRM
+clients. The first and last playback RSS samples were 195 and 249 MiB.
+After 120 paused seeks RSS went from 263 to 199 MiB in two seconds.
+After 40 switches RSS fell from 323 to 271 MiB on pause and stayed there
+after another five seeks. This first run used a 40-item queue. The regular
+UI regression suite ran concurrently for part of the playback window.
+
+**Extended replacement run.** With a 15-second initial playback window,
+the extended test performed 120 paused seeks, 20 fullscreen transitions
+and 120 verified Next operations in one process. It paused for three seconds
+at each checkpoint. The last column is i915 resident memory summed over DRM
+clients, rounded to MiB.
+
+| Replacements | Playing RSS (MiB) | Paused RSS (MiB) | Paused FDs | Threads | DRM clients | Driver MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 40 | 308 | 268 | 53 | 54 | 4 | 211 |
+| 80 | 312 | 265 | 53 | 54 | 4 | 217 |
+| 120 | 318 | 266 | 53 | 54 | 4 | 212 |
+
+The paused baseline stayed about 75 MiB above the 191 MiB measured after
+the initial seek test. It did not grow consistently between checkpoints.
+Five more seeks and a pause left RSS at 266 MiB. The player resumed,
+exited successfully and removed the CLI, mpv and helper sockets. A separate
+SIGTERM test also verified cleanup of the player and private compositor.
+These results cover a single local codec, driver and display path. They
+cannot rule out slow leaks or explain which buffers account for the higher
+baseline. No allocator or rendering policy was changed.
+
 ## Adaptive texture sizing results (before direct VAAPI)
 
 Compared with the previous GPU texture build in a 1280×900 Xwayland session on Intel
