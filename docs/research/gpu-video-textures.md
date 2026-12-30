@@ -4,6 +4,9 @@ Status: opt-in experiment on Linux. Native X11/Wayland embedding stays the defau
 fallback. Opt in with `GPUTUBE_GPU_VIDEO=1 gputube`; `gputube status` prints the active video
 backend (and a `video fallback:` reason when the opt-in was refused or fell back).
 
+See the [release comparison and shutdown investigation](gpu-video-native-comparison.md)
+for the latest Linux measurements and remaining rollout gates for #190.
+
 ## Why
 
 Native mpv windows/subsurfaces are separate presentation layers from GPUI. GPUI cannot draw
