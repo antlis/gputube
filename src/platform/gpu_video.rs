@@ -653,10 +653,49 @@ enum Msg {
     Quit,
 }
 
+// On the direct VAAPI path, reconstructing full-resolution chroma with Lanczos
+// can cost more than a frame at 4K60. Keep the main scaler and dithering intact.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChromaScaling {
+    Unmanaged,
+    Inherited,
+    Bilinear,
+}
+
+impl ChromaScaling {
+    fn new(options: &[(String, String)]) -> Self {
+        let vaapi = options.iter().any(|(k, v)| k == "gpu-hwdec-interop" && v == "vaapi");
+        let custom = options.iter().any(|(k, _)| {
+            matches!(
+                k.as_str(),
+                "scale" | "cscale" | "dscale" | "profile" | "include" | "config" | "config-dir"
+            ) || k.starts_with("cscale-")
+        });
+        if vaapi && !custom { Self::Inherited } else { Self::Unmanaged }
+    }
+
+    fn change(&mut self, (w, h): (u32, u32), (tw, th): (u32, u32)) -> Option<&'static str> {
+        if *self == Self::Unmanaged {
+            return None;
+        }
+        // Aspect fit uses the smaller scale factor, including panes with bars.
+        let uhd = w.max(h) >= 3840 && w.min(h) >= 2160;
+        let reduce = uhd && (tw <= w / 2 || th <= h / 2);
+        let next = if reduce { Self::Bilinear } else { Self::Inherited };
+        if *self == next {
+            return None;
+        }
+        *self = next;
+        // An empty cscale restores inheritance from scale. "0" is read-only output.
+        Some(if reduce { "bilinear" } else { "" })
+    }
+}
+
 struct Playing {
     handle: *mut c_void,
     render: *mut c_void,
     params: VideoParams,
+    chroma: ChromaScaling,
     first_request: bool,
     first_followup: bool,
     hover_controls: bool,
@@ -825,6 +864,7 @@ fn start_playing(
         handle,
         render,
         params: VideoParams::default(),
+        chroma: ChromaScaling::new(&options),
         first_request: true,
         first_followup: true,
         // library_options joins mpv script paths with ':' on Linux.
@@ -1303,7 +1343,7 @@ fn run_render_loop(
             Msg::Factory(f) => factory = Some(f),
         }
 
-        let Some(p) = playing.as_ref() else { continue };
+        let Some(p) = playing.as_mut() else { continue };
         if retry.deadline.is_some_and(|at| std::time::Instant::now() >= at) {
             retry.deadline = None;
             let _ = wake.try_send(());
@@ -1341,7 +1381,7 @@ fn run_render_loop(
                 continue;
             }
         };
-        {
+        let target = {
             let mut state = shared.lock().unwrap();
             state.gamma_deadline = None;
             let Some(pane) = state.pane else {
@@ -1375,6 +1415,15 @@ fn run_render_loop(
             if !pending || !can_prepare_frame(&state, slots_size.is_some()) {
                 continue;
             }
+            target
+        };
+        // Never block the render loop on mpv or queue a command per frame.
+        if let Some(l) = &lib
+            && let Some(value) = p.chroma.change(dims, target)
+            && let Err(e) = l.command_async(p.handle, &["set", "cscale", value])
+        {
+            p.chroma = ChromaScaling::Unmanaged;
+            eprintln!("gputube: cannot queue chroma scaling change: {e}");
         }
         maybe_create_slots(
             gl,
@@ -2288,6 +2337,36 @@ mod tests {
         assert_eq!((x, y, w, h), (10.0, 195.0, 800.0, 450.0));
         let (x, y, w, h) = fit_rect((0, 0, 400, 800), (16, 9));
         assert_eq!((x, y, w, h), (0.0, 287.5, 400.0, 225.0));
+    }
+
+    #[test]
+    fn chroma_tracks_downscaled_uhd_without_per_frame_commands() {
+        let mut policy = ChromaScaling::new(&[("gpu-hwdec-interop".into(), "vaapi".into())]);
+        let hd = (1920, 1080);
+        let uhd = (3840, 2160);
+        assert_eq!(policy.change(hd, (827, 372)), None);
+        assert_eq!(policy.change(uhd, (2560, 1440)), None);
+        assert_eq!(policy.change(uhd, hd), Some("bilinear"));
+        assert_eq!(policy.change(uhd, (827, 372)), None);
+        assert_eq!(policy.change(uhd, uhd), Some(""));
+        assert_eq!(policy.change(uhd, uhd), None);
+        assert_eq!(policy.change((2160, 3840), (1920, 1080)), Some("bilinear"));
+        assert_eq!(policy.change(hd, (827, 372)), Some(""));
+    }
+
+    #[test]
+    fn chroma_leaves_other_decoders_and_user_options_alone() {
+        let mut other = ChromaScaling::new(&[]);
+        assert_eq!(other.change((3840, 2160), (827, 372)), None);
+        for key in [
+            "cscale", "scale", "dscale", "cscale-radius", "profile", "include", "config", "config-dir",
+        ] {
+            let mut policy = ChromaScaling::new(&[
+                ("gpu-hwdec-interop".into(), "vaapi".into()),
+                (key.into(), "custom".into()),
+            ]);
+            assert_eq!(policy.change((3840, 2160), (827, 372)), None, "{key}");
+        }
     }
 
     #[test]

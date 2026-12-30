@@ -8,7 +8,8 @@
 **Keep GPU video opt-in.** For windowed 1080p60 at normal speed the
 texture path used about 53% less process CPU, averaged 27 MiB less RSS,
 and recorded zero mpv drops across two eight-second samples. Native
-recorded eleven. Both kept pace. At 4K60, textures kept the clock moving
+recorded eleven. Both kept pace. Before the [chroma change](#image-quality-and-automatic-selection),
+4K60 textures kept the clock moving
 but dropped 228 and 202 frames in eight seconds, roughly 45% of the source
 frames. That rules out a general smooth-playback claim.
 
@@ -158,10 +159,68 @@ zero decoder drops over approximately 3,000 source frames each.
 | Bilinear chroma | 0, 1, 0, 0, 0 | 1 | 21.7 | 55.0 | 28.0 |
 
 The app used more CPU while presenting more frames. This single ordered
-pair does not establish a power saving. No application defaults changed.
-Before enabling an automatic override, compare saturated text, thin lines
-and moving edges at native size and in a small pane on real VP9 and AV1
-material. Preserve explicit mpv options and recheck other drivers.
+pair does not establish a power saving.
+
+### Image quality and automatic selection
+
+The Linux texture player now switches only for a UHD or larger source
+when the fitted image is at most half the original size in each dimension.
+It checks the validated display dimensions and the actual render target,
+including black bars. The test is orientation independent. It requires
+`gpu-hwdec-interop=vaapi` in the launch options. That selects an interop
+path but cannot guarantee that every codec will be hardware decoded.
+The switch is asynchronous and only runs on transitions. A larger target
+restores the inherited scaler using an empty `cscale` value.
+
+For the comparison, render the same synthetic 4:2:0 clip twice with
+inherited and bilinear chroma. The moving test pattern contains cyan,
+red, magenta and white text at several sizes, a fine grid and thin yellow
+edges. Compare paused frames at 0.50 and 1.25 seconds with FFmpeg RGB
+SSIM. A score of 1 means the captures match. The reference is the old
+renderer output, so this measures similarity rather than fidelity to
+the original scene.
+
+| Input | Decode | Small pane SSIM | 1920×1080 SSIM |
+|---|---|---:|---:|
+| 3840×2160 H.264 | VAAPI | 0.9981 | 0.9970 |
+| 1920×1080 VP9 | VAAPI | 0.9901 | 0.9770 |
+| 1920×1080 AV1 | Software | 0.9902 | 0.9775 |
+
+Each cell averages two frame comparisons. The small-pane crop was
+656×366 inside the 827×372 canvas, excluding the side bars. Early captures
+550 ms after a seek sometimes showed the preceding frame even with the
+correct IPC position. Repeated pane captures after 1.6 s showed the
+expected moving markers. The cause of the earlier delay remains open.
+
+The UHD samples retained readable text and thin edges. Bilinear chroma
+softened saturated edges more at native 1080p, so HD and smaller sources
+keep their existing settings. These fixtures do not establish quality on
+real-world 4K VP9 or AV1 streams, HDR, or other GPUs.
+
+### Release verification of automatic switching
+
+On the UHD 620 with AC power, compare the previous release binary and the
+rebuilt app in old, new, new, old order. Each launch contributed two ten-second
+samples after exact seeks to zero with 600 ms of playback warmup. Both used
+the same local 4K60 H.264 pattern, direct VAAPI and an 827×372 canvas.
+This rerun encoded the fixture with one thread. Neither app had a manual
+scaling override. IPC confirmed that only the chroma scaler changed among
+the checked scaling and dithering options.
+
+| Build | Frame drops by interval | CPU % of one core | Render % | Decode % | RSS MiB |
+|---|---|---:|---:|---:|---:|
+| Previous | 213, 323, 172, 238 | 13.9 | 74.2 | 62.4 | 248 |
+| Automatic | 0, 0, 0, 0 | 25.8 | 53.9 | 26.8 | 246 |
+
+Both kept pace with zero decoder drops. The automatic path used more CPU
+while delivering more frames. This test cannot establish battery savings.
+First-picture timings varied from 439–538 ms before and 352–774 ms after.
+Two launches each are insufficient to estimate a startup regression.
+
+With playback paused, two round trips between a 1115-pixel-wide pane and
+2560×1440 fullscreen switched chroma to bilinear and back to inherited as
+expected. Explicit `--cscale=lanczos` and `--scale=bilinear` won in separate
+UHD launches. The 1080p VP9 and AV1 fixtures retained inherited chroma.
 
 ## Battery playback follow-up · 2026-12-31
 

@@ -7,6 +7,21 @@ backend (and a `video fallback:` reason when the opt-in was refused or fell back
 See the [release comparison and shutdown investigation](gpu-video-native-comparison.md)
 for the latest Linux measurements and remaining rollout gates for #190.
 
+## Chroma scaling for downscaled UHD video
+
+When the GPU player is configured for VAAPI interop and fits a 3840×2160
+or larger picture into half its size or less, it uses bilinear chroma
+scaling. This includes portrait UHD. Only the color planes change. The
+main scaler, picture downscaler and dithering retain their settings.
+Moving to a larger target or lower-resolution source restores mpv's
+inherited chroma scaler. A 1920×1080 source never triggers the switch.
+
+To choose a scaler yourself, set an explicit mpv argument such as
+`--cscale=lanczos`. The app also leaves chroma alone for explicit
+`scale`, `dscale`, `cscale-*`, `profile`, `config`, `config-dir` or
+`include` options. Native playback uses its existing settings.
+See the [quality checks and limits](gpu-video-native-comparison.md#image-quality-and-automatic-selection).
+
 ## Why
 
 Native mpv windows/subsurfaces are separate presentation layers from GPUI. GPUI cannot draw
