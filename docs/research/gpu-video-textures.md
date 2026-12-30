@@ -1,11 +1,52 @@
-# Experimental GPU video textures (`GPUTUBE_GPU_VIDEO=1`)
+# Experimental GPU video textures
 
-Status: opt-in experiment on Linux. Native X11/Wayland embedding stays the default and the
-fallback. Opt in with `GPUTUBE_GPU_VIDEO=1 gputube`; `gputube status` prints the active video
-backend (and a `video fallback:` reason when the opt-in was refused or fell back).
+Open **Settings → Playback → Video rendering** or search for **Video rendering**
+in Quick Jump. The selected mode is saved in `settings.json` as `video_rendering`.
+A switch between active renderers reloads local playback in place and preserves
+the reported position and pause state. Casting and picture-in-picture keep
+their own presentation paths.
+
+| Mode | Saved value | Behavior |
+|---|---|---|
+| Native mpv | `native` | Default for existing and new profiles. Uses a separate surface. Some overlays can hide the picture. |
+| Automatic | `automatic` | Tries textures on Linux with Intel UHD Graphics 620. Other adapters and platforms use native playback. |
+| GPU textures | `gpu_textures` | Tries to draw inside GPUI on Linux, so overlays can appear over moving video. Falls back when unavailable. |
+
+Hardware decoding is a separate choice. HDR falls back for the affected
+video. A GPU failure disables further automatic retries in that session.
+Choose Native and then GPU textures to retry manually. Native playback remains
+supported. Windows GPU work is tracked in #214 and macOS support in #76.
+
+For troubleshooting, launch with `GPUTUBE_GPU_VIDEO=1` to request textures
+or `GPUTUBE_GPU_VIDEO=0` to force native. These overrides win for the process
+without changing the stored preference. Launch without the variable to try
+the saved choice. Settings shows the session override, renderer, GPU device,
+decoder when known and any fallback reason. The CLI exposes the active
+backend and fallback reason via `gputube status`.
 
 See the [release comparison and shutdown investigation](gpu-video-native-comparison.md)
 for the latest Linux measurements and remaining rollout gates for #190.
+
+## Loading and switching videos
+
+The incoming thumbnail and spinner stay underneath the GPU canvas. If the
+thumbnail is missing, the player uses a themed background. The canvas draws
+the black bars and the first video frame together. A file-loaded event alone
+doesn't guarantee that a picture is ready.
+
+When switching clips, the player hides the outgoing picture immediately.
+Before showing the reused surface, the render thread discards the previous
+picture and replaces any texture pair with an outstanding signal. This keeps
+old frames out of the new clip without reallocating every pair on every switch.
+
+To check the transition, queue two local clips with distinct solid colors
+and contrasting thumbnails. Sample a pixel inside the picture away from the
+spinner and controls. Once the incoming thumbnail appears, the next color
+should be the incoming clip. In a release build on Intel UHD 620 under
+Xwayland, the old path showed a 56 ms black gap on first selection and a
+return to the outgoing picture on five of eight switches. After the change,
+the same check caught neither artifact on first selection or eight switches.
+This checks local presentation only. Network startup time can vary.
 
 ## Chroma scaling for downscaled UHD video
 

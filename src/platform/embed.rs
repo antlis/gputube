@@ -987,6 +987,15 @@ impl Embed {
         }
     }
 
+    /// mpv can confirm the load before the first texture is ready to paint.
+    pub fn waiting_for_picture(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Self::Gpu(v) = self {
+            return v.waiting_for_picture();
+        }
+        false
+    }
+
     /// Paint the GPU-backed video into the current GPUI scene.
     pub fn paint_gpu_video(&mut self, window: &mut gpui::Window, bounds: gpui::Bounds<gpui::Pixels>) {
         #[cfg(target_os = "linux")]

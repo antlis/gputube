@@ -614,12 +614,27 @@ struct SharedState {
     /// thread to register them with the window's renderer.
     pending_register: Option<PendingRegister>,
     visible: bool,
+    /// A reused player has confirmed the new file, but its slots may still
+    /// contain the previous clip. Only the producer can safely retire them.
+    refreshing: bool,
     generation: u64,
     error: Option<GpuFallback>,
     /// Set when the render thread has exited; lets the window's teardown join it.
     quit: bool,
     /// Set during shutdown so a producer waiting for a free slot can stop.
     stop: bool,
+}
+
+impl SharedState {
+    fn waiting_for_picture(&self) -> bool {
+        self.visible
+            && !self.stop
+            && self.error.is_none()
+            && (self.refreshing
+                || (self.current.is_none()
+                    && self.ready.is_none()
+                    && !self.pending_register.as_ref().is_some_and(|pair| pair.filled)))
+    }
 }
 
 struct SlotImport {
@@ -647,6 +662,7 @@ enum Msg {
     Stop,
     Command(Vec<String>),
     Update,
+    Refresh,
     Retry,
     Resize,
     Factory(GpuTextureFactory),
@@ -1338,6 +1354,24 @@ fn run_render_loop(
                     let _ = wake_poll.try_send(());
                 }
             }
+            Msg::Refresh => {
+                // A hidden player can still have an unsampled semaphore signal.
+                // Never overwrite that slot. Reuse an already sampled pair.
+                let retire = {
+                    let state = shared.lock().unwrap();
+                    if !state.visible || !state.refreshing {
+                        continue;
+                    }
+                    state.ready.is_some() || state.pending_register.is_some()
+                };
+                if retire {
+                    retire_slots(gl, &factory, &mut slots, &mut slots_size, &shared);
+                }
+                let mut state = shared.lock().unwrap();
+                state.current = None;
+                state.refreshing = false;
+                pending = true;
+            }
             Msg::Retry if !pending => continue,
             Msg::Retry | Msg::Resize => {}
             Msg::Factory(f) => factory = Some(f),
@@ -1672,8 +1706,12 @@ impl GpuVideo {
         let mut state = self.shared.lock().unwrap();
         if state.visible != visible {
             state.visible = visible;
+            // Do not expose a frame from before the load, even for one paint.
+            // A newly created host can already have its first frame prepared.
+            state.refreshing = visible && state.current.is_some();
+            let message = if state.refreshing { Msg::Refresh } else { Msg::Retry };
             drop(state);
-            let _ = self.tx.send(Msg::Retry);
+            let _ = self.tx.send(message);
         }
     }
 
@@ -1824,7 +1862,11 @@ impl GpuVideo {
     /// The normal paint path handles initial registration and all geometry changes.
     pub fn replace_frame(&mut self, window: &mut Window) -> bool {
         let mut state = self.shared.lock().unwrap();
-        if !state.visible || state.stop || state.error.is_some() || state.pending_register.is_some()
+        if !state.visible
+            || state.refreshing
+            || state.stop
+            || state.error.is_some()
+            || state.pending_register.is_some()
         {
             return false;
         }
@@ -1846,6 +1888,10 @@ impl GpuVideo {
         let _ = self.tx.send(Msg::Retry);
         timing.adopted(seq);
         true
+    }
+
+    pub fn waiting_for_picture(&self) -> bool {
+        self.shared.lock().unwrap().waiting_for_picture()
     }
 
     pub fn paint(&mut self, window: &mut Window, bounds: Bounds<Pixels>) {
@@ -1878,7 +1924,7 @@ impl GpuVideo {
         self.ensure_textures(window);
         let (frame, adopted, timing) = {
             let mut state = self.shared.lock().unwrap();
-            if !state.visible {
+            if !state.visible || state.refreshing {
                 return;
             }
             let mut changed = false;
@@ -1911,8 +1957,9 @@ impl GpuVideo {
         if adopted {
             self.frame_seq = self.frame_seq.wrapping_add(1).max(1);
         }
-        window.paint_quad(fill(bounds, gpui::black()));
         if let Some((id, size)) = frame {
+            // Cover the poster in the bars only once we can paint the picture too.
+            window.paint_quad(fill(bounds, gpui::black()));
             // A UI change may redraw between replace_frame and presentation.
             // Keep the sequence until Blade has consumed its semaphore.
             window.paint_gpu_texture(bounds, id, size, self.frame_seq);
@@ -2253,6 +2300,24 @@ mod tests {
         free.set_free();
         assert!(matches!(rx.try_recv(), Ok(Msg::Retry)));
         assert!(retry.claim(&free));
+    }
+
+    #[test]
+    fn poster_stays_until_the_first_or_replacement_picture() {
+        let mut state = SharedState { visible: true, ..Default::default() };
+        assert!(state.waiting_for_picture());
+        state.ready = Some(0);
+        assert!(!state.waiting_for_picture());
+        state.current = state.ready.take();
+        assert!(!state.waiting_for_picture());
+        state.refreshing = true;
+        state.ready = Some(1);
+        assert!(state.waiting_for_picture());
+        state.visible = false;
+        assert!(!state.waiting_for_picture());
+        state.visible = true;
+        state.stop = true;
+        assert!(!state.waiting_for_picture());
     }
 
     #[test]

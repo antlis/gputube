@@ -510,6 +510,12 @@ impl GpuTube {
         }
         // Fetch the captions ahead of the first view of the transcript or subtitles.
         self.subs_wanted = (self.settings.subtitles || self.settings.transcript).then(|| video.id.clone());
+        // Hide the outgoing picture before even a deferred SABR handoff.
+        if self.current.as_ref().is_some_and(|old| old.id != video.id)
+            && let Some(embed) = &self.embed
+        {
+            embed.borrow_mut().set_visible(false);
+        }
         self.player.native = None;
         if self.try_native(&video, paused) {
             self.current = Some(video);
@@ -639,7 +645,9 @@ impl GpuTube {
         let host = self.embed.as_ref().filter(|_| !self.pip).and_then(|e| e.borrow().host());
         let wid = self.embed.as_ref().filter(|_| !self.pip).and_then(|e| {
             // mpv keeps its window unmapped if ours is hidden when it starts.
-            e.borrow_mut().set_visible(true);
+            if !e.borrow().draws_in_gpui() {
+                e.borrow_mut().set_visible(true);
+            }
             e.borrow().id()
         });
         self.casting = None;

@@ -867,7 +867,34 @@ impl GpuTube {
         match self.thumb(&video.id, Some(video.thumb_url()), cx) {
             Thumb::Ready(path) => screen = screen.child(img(path).size_full().object_fit(ObjectFit::Contain)),
             Thumb::Pending => screen = screen.child(pulse("screen-skeleton", div().size_full().bg(themed(HOVER)))),
-            Thumb::Missing => {}
+            Thumb::Missing => screen = screen.child(div().size_full().bg(themed(HOVER))),
+        }
+        // Keep the spinner with the poster, underneath the canvas. A first
+        // frame arriving between layout and paint covers both in the same draw.
+        let waiting = self.loading
+            || self.embed.as_ref().is_some_and(|e| e.borrow().waiting_for_picture());
+        if waiting && !self.pip && self.casting.is_none() && self.playback_error.is_none() {
+            screen = screen.child(
+                div()
+                    .id("screen-loading")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(gpui::black().opacity(0.28))
+                    .child(
+                        svg()
+                            .path(icons::path("loader"))
+                            .size(px(34.))
+                            .text_color(gpui::white())
+                            .with_animation("screen-spin", Animation::new(Duration::from_millis(900)).repeat(), |s, t| {
+                                s.with_transformation(Transformation::rotate(radians(t * std::f32::consts::TAU)))
+                            }),
+                    ),
+            );
         }
         if let Some(embed) = self.embed.clone() {
             let clip_to_previous = self.embed_clip;
@@ -901,29 +928,6 @@ impl GpuTube {
                 .top_0()
                 .left_0()
                 .size_full(),
-            );
-        }
-        if self.loading && !self.pip && self.casting.is_none() && self.playback_error.is_none() {
-            screen = screen.child(
-                div()
-                    .id("screen-loading")
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(gpui::black().opacity(0.28))
-                    .child(
-                        svg()
-                            .path(icons::path("loader"))
-                            .size(px(34.))
-                            .text_color(gpui::white())
-                            .with_animation("screen-spin", Animation::new(Duration::from_millis(900)).repeat(), |s, t| {
-                                s.with_transformation(Transformation::rotate(radians(t * std::f32::consts::TAU)))
-                            }),
-                    ),
             );
         }
         if self.pip {
