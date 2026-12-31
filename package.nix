@@ -51,13 +51,13 @@ let
     inherit buildInputs;
   };
 
-  # What the dependency build sees: the two manifests with the app's own version replaced, and an
-  # empty main.rs for crane to put a dummy program in. Releases only change that version, so this
-  # (and with it the compiled dependencies) stays the same derivation until Cargo.lock changes
-  # something else.
+  # Stub only the workspace binaries and normalize the release version for cache reuse.
+  # Crane's automatic stubbing also empties the patched blade-graphics library,
+  # which blade-util needs to compile. Keep both vendored libraries intact.
   depsSrc = runCommand "gputube-deps-src" { } ''
     mkdir -p $out/src $out/tools/sabr-probe/src
-    touch $out/src/main.rs $out/tools/sabr-probe/src/main.rs
+    echo 'fn main() {}' > $out/src/main.rs
+    cp $out/src/main.rs $out/tools/sabr-probe/src/main.rs
     cp ${./tools/sabr-probe/Cargo.toml} $out/tools/sabr-probe/Cargo.toml
     cp -r ${./vendor} $out/vendor
     sed '0,/^version = ".*"/s//version = "0.0.0"/' ${./Cargo.toml} > $out/Cargo.toml
@@ -106,8 +106,8 @@ if craneLib == null then
 else
   craneLib.buildPackage (common // rest // {
     # Compiled from depsSrc (see above), so it is reused from release to release.
-    cargoArtifacts = craneLib.buildDepsOnly (common // {
-      src = depsSrc;
+    cargoArtifacts = craneLib.buildDepsOnly ((builtins.removeAttrs common [ "src" ]) // {
+      dummySrc = depsSrc;
       version = "0.0.0";
     });
   })
