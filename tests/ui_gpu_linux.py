@@ -7,6 +7,7 @@ Vulkan/EGL device. Covers orientation/letterbox, live frame updates, Quick jump 
 weston-screenshooter, Xwayland, xdotool, ffmpeg/ffprobe and a hardware Vulkan ICD.
 
 Run:  TEST_APP=target/debug/gputube GPUTUBE_GPU_ICD=/path/to/icd.json python3 tests/ui_gpu_linux.py
+Set E2E_GPU_POSTERS=1 for delayed playback, broken thumbnails and rapid switching.
 Set E2E_GPU_STRESS_SECONDS=300 for the isolated release-compatible Xwayland stress run instead.
 Set E2E_GPU_HWDEC=vaapi to require direct VAAPI for the H.264 playback checks.
 Set WESTON=/path/to/weston if it is not on PATH. Screenshots go to E2E_GPU_OUT
@@ -769,6 +770,66 @@ def resource_sample(pid):
     return sample
 
 
+def run_posters(rt, display, shot_env, icd, root, clip, out_dir):
+    """Hold each local load long enough to inspect the poster before its first frame."""
+    make_fixture(root, clip)
+    hook = root / "delay.lua"
+    hook.write_text("""mp.add_hook("on_load", 10, function(h)
+        h:defer()
+        mp.add_timeout(1.5, function() h:cont() end)
+    end)
+""")
+    settings = root / "XDG_CONFIG_HOME/gputube/settings.json"
+    prefs = json.loads(settings.read_text())
+    prefs["mpv_args"] += f" --script={hook}"
+    settings.write_text(json.dumps(prefs))
+    data = root / "XDG_DATA_HOME/gputube"
+    first = json.loads((data / "history.json").read_text())["items"][0]["video"]
+    queue = [dict(first, id=f"p{i:010d}", title=f"Poster {i}") for i in range(5)]
+    (data / "up_next.json").write_text(json.dumps(queue))
+    thumbs = root / "XDG_CACHE_HOME/gputube/thumbs"
+    thumbs.mkdir(parents=True, exist_ok=True)
+    (thumbs / ".hq720").touch()
+    downloads = []
+    for video in [first, *queue]:
+        path = root / (video["id"] + ".mp4")
+        os.link(clip, path)
+        downloads.append(dict(video=video, path=str(path)))
+        (thumbs / (video["id"] + ".jpg")).write_bytes(b"invalid jpeg")
+    (data / "downloads.json").write_text(json.dumps(downloads))
+    env = app_env(root, rt, icd, clip, display=display)
+    del env["GPUTUBE_VIDEO_FIXTURE"]
+    env["DBUS_SESSION_BUS_ADDRESS"] = "disabled:"
+    proc, log = launch(root, env, "posters")
+    try:
+        wait(lambda: status(env).get("state") == "idle")
+        wid = wait(lambda: sp.run(["xdotool", "search", "--onlyvisible", "--name", "GPUTube"],
+                                  env=env, capture_output=True, text=True).stdout.split()[-1:])[0]
+        time.sleep(1)
+        sp.run(["xdotool", "windowfocus", wid, "key", "--delay", "100", "g", "g", "Return"],
+               env=env, check=True)
+        wait_gpu_ready(env, proc, log)
+        boxes = verify_test_pattern(shot(shot_env, out_dir, "poster-first"))
+        # Sample inside the old picture, away from the loading label and letterbox.
+        x0, y0, x1, y1 = boxes["green"]
+        sp.run(["xdotool", "key", "--delay", "120", *(["n"] * len(queue))], env=env, check=True)
+        time.sleep(.35)
+        poster = shot(shot_env, out_dir, "poster-loading")
+        pixel = sp.check_output([
+            "ffmpeg", "-v", "error", "-i", str(poster), "-vf",
+            f"crop=1:1:{(x0+x1)//2}:{(y0+y1)//2}", "-pix_fmt", "rgb24", "-f", "rawvideo", "-",
+        ])
+        assert min(pixel) > 8 and max(pixel) < 60, f"black gap or stale picture: {tuple(pixel)}"
+        fields = wait_gpu_ready(env, proc, log)
+        assert fields.get("title") == queue[-1]["title"], fields
+        verify_test_pattern(shot(shot_env, out_dir, "poster-final"))
+        cli(env, "quit")
+        proc.wait(timeout=6)
+        print("PASS delayed GPU playback, invalid thumbnails and rapid switching")
+    finally:
+        stop_proc(proc)
+
+
 def run_stress(rt, display, icd, root, seconds):
     """Exercise local downloads in a disposable profile, including release builds."""
     clip = root / "stress.mp4"
@@ -940,6 +1001,9 @@ def main():
                 run_stress(rt, display, icd, tmp / "stress", seconds)
                 return
             clip = make_clip(tmp)
+            if os.getenv("E2E_GPU_POSTERS") == "1":
+                run_posters(rt, display, shot_env, icd, tmp / "posters", clip, OUT)
+                return
             run_x11(rt, display, shot_env, icd, tmp / "x11", clip, OUT)
             run_texture_resize(rt, display, shot_env, icd, tmp / "resize", clip, OUT)
             run_texture_resize(rt, display, shot_env, icd, tmp / "hd", clip, OUT, hd=True)

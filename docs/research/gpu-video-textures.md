@@ -29,8 +29,10 @@ for the latest Linux measurements and remaining rollout gates for #190.
 
 ## Loading and switching videos
 
-The incoming thumbnail and spinner stay underneath the GPU canvas. If the
-thumbnail is missing, the player uses a themed background. The canvas draws
+The incoming thumbnail and spinner stay underneath the GPU canvas. With
+reduced motion, a static “Loading…” label replaces the spinner. A themed
+background stays visible while GPUI decodes the image and if the thumbnail
+is missing or damaged. The canvas draws
 the black bars and the first video frame together. A file-loaded event alone
 doesn't guarantee that a picture is ready.
 
@@ -47,6 +49,12 @@ Xwayland, the old path showed a 56 ms black gap on first selection and a
 return to the outgoing picture on five of eight switches. After the change,
 the same check caught neither artifact on first selection or eight switches.
 This checks local presentation only. Network startup time can vary.
+
+To test delayed starts in a disposable profile, run
+`E2E_GPU_POSTERS=1 TEST_APP=target/release/gputube python3 tests/ui_gpu_linux.py`
+with the Linux GPU test prerequisites. The test delays local loads, supplies
+invalid thumbnails, switches five times and checks the loading background
+and final video.
 
 ## Chroma scaling for downscaled UHD video
 

@@ -850,7 +850,9 @@ impl GpuTube {
     pub(crate) fn screen(&mut self, video: &Video, full: bool, cx: &mut Context<Self>) -> gpui::Div {
         let mut screen = div()
             .relative()
-            .bg(gpui::black())
+            // A cache hit means a file exists. GPUI may still be decoding it,
+            // or the file may be unreadable. Keep one backdrop throughout.
+            .bg(themed(HOVER))
             .overflow_hidden()
             .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
                 if this.current.is_some() {
@@ -864,16 +866,36 @@ impl GpuTube {
             // Fills the player section; mpv letterboxes the video inside.
             screen = screen.w_full().flex_1().min_h_0();
         }
-        match self.thumb(&video.id, Some(video.thumb_url()), cx) {
-            Thumb::Ready(path) => screen = screen.child(img(path).size_full().object_fit(ObjectFit::Contain)),
-            Thumb::Pending => screen = screen.child(pulse("screen-skeleton", div().size_full().bg(themed(HOVER)))),
-            Thumb::Missing => screen = screen.child(div().size_full().bg(themed(HOVER))),
+        if let Thumb::Ready(path) = self.thumb(&video.id, Some(video.thumb_url()), cx) {
+            screen = screen.child(img(path).size_full().object_fit(ObjectFit::Contain));
         }
-        // Keep the spinner with the poster, underneath the canvas. A first
-        // frame arriving between layout and paint covers both in the same draw.
+        // Keep the indicator underneath the canvas so the first frame covers
+        // both it and the poster in the same paint. No second pulse behind it.
         let waiting = self.loading
             || self.embed.as_ref().is_some_and(|e| e.borrow().waiting_for_picture());
         if waiting && !self.pip && self.casting.is_none() && self.playback_error.is_none() {
+            let indicator = if self.settings.reduce_motion {
+                div()
+                    .rounded_full()
+                    .bg(gpui::black().opacity(0.65))
+                    .px(px(14.))
+                    .py(px(7.))
+                    .text_sm()
+                    .text_color(gpui::white())
+                    .child("Loading…")
+                    .into_any_element()
+            } else {
+                svg()
+                    .path(icons::path("loader"))
+                    .size(px(34.))
+                    .text_color(gpui::white())
+                    .with_animation(
+                        "screen-spin",
+                        Animation::new(Duration::from_millis(900)).repeat(),
+                        |s, t| s.with_transformation(Transformation::rotate(radians(t * std::f32::consts::TAU))),
+                    )
+                    .into_any_element()
+            };
             screen = screen.child(
                 div()
                     .id("screen-loading")
@@ -885,15 +907,7 @@ impl GpuTube {
                     .items_center()
                     .justify_center()
                     .bg(gpui::black().opacity(0.28))
-                    .child(
-                        svg()
-                            .path(icons::path("loader"))
-                            .size(px(34.))
-                            .text_color(gpui::white())
-                            .with_animation("screen-spin", Animation::new(Duration::from_millis(900)).repeat(), |s, t| {
-                                s.with_transformation(Transformation::rotate(radians(t * std::f32::consts::TAU)))
-                            }),
-                    ),
+                    .child(indicator),
             );
         }
         if let Some(embed) = self.embed.clone() {
