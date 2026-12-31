@@ -41,7 +41,7 @@ fn choice(format: &str) -> Option<Choice> {
         let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
         digits.parse::<u32>().ok().filter(|h| *h > 0)
     });
-    Some(Choice { audio_only: false, max_height, skip_av1: format.contains("vcodec!^=av01"), prefer_m4a: false })
+    Some(Choice { audio_only: false, max_height, skip_av1: format.contains("vcodec!^=av01"), prefer_m4a: format.contains("bestaudio[ext=m4a]") })
 }
 
 fn now_secs() -> u64 {
@@ -888,6 +888,9 @@ mod tests {
 
     #[test]
     fn format_choices_are_recognized() {
+        let retry = choice("bestvideo[height<=?720]+bestaudio[ext=m4a]/best").unwrap();
+        assert!(retry.prefer_m4a && !retry.audio_only);
+        assert_eq!(retry.max_height, Some(720));
         assert_eq!(choice("bestaudio/best"), Some(Choice { audio_only: true, max_height: None, skip_av1: false, prefer_m4a: false }));
         assert_eq!(
             choice("bestaudio[ext=m4a]/bestaudio"),

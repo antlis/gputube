@@ -636,6 +636,11 @@ fn window_options(_cfg: &Config, s: &Settings, output: VideoOutput) -> Vec<Strin
         // above (mpv would run yt-dlp itself and never use the answers looked up ahead).
         out.push(format!("--script-opts-append=sponsorblock_minimal-categories={}", s.skip_segments.join(";")));
     }
+    if output != VideoOutput::Separate
+        && let Some(script) = cached_script("stream_error.lua", include_str!("../stream_error.lua"))
+    {
+        out.push(format!("--script={script}"));
+    }
     // The app's hover bar, independent of mpv's own controls above.
     if let (false, true, Some(script)) = (pip, s.video_controls, controls_script()) {
         out.push(format!("--script={script}"));
@@ -683,9 +688,12 @@ pub fn play_separate(cfg: &Config, s: &Settings, url: &str, start: f64) -> Resul
 
 /// The hover-controls script (controls.lua), written to the cache dir so mpv can load it.
 fn controls_script() -> Option<String> {
-    let src = include_str!("../controls.lua");
+    cached_script("controls.lua", include_str!("../controls.lua"))
+}
+
+fn cached_script(name: &str, src: &str) -> Option<String> {
     let dir = crate::backend::store::cache_dir();
-    let path = dir.join("controls.lua");
+    let path = dir.join(name);
     if std::fs::read_to_string(&path).ok().as_deref() != Some(src) {
         std::fs::create_dir_all(&dir).ok()?;
         std::fs::write(&path, src).ok()?;
@@ -700,7 +708,7 @@ pub fn sponsorblock_script() -> Option<String> {
 
 // mpv accepts newline-delimited IPC commands. Serialize the fixed batch once
 // and send it as a single write rather than formatting every property per poll.
-const PROPERTIES: [&str; 18] = ["time-pos", "duration", "pause", "fullscreen", "path", "idle-active", "eof-reached", "chapter-list", "user-data/gputube/help", "mute", "volume", "user-data/gputube/action", "track-list", "sub-visibility", "error", "seeking", "paused-for-cache", "hwdec-current"];
+const PROPERTIES: [&str; 18] = ["time-pos", "duration", "pause", "fullscreen", "path", "idle-active", "eof-reached", "chapter-list", "user-data/gputube/help", "mute", "volume", "user-data/gputube/action", "track-list", "sub-visibility", "user-data/gputube/stream-error", "seeking", "paused-for-cache", "hwdec-current"];
 static STATE_REQUEST: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
     let mut batch = Vec::new();
     for (i, prop) in PROPERTIES.iter().enumerate() {

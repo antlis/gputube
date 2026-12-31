@@ -343,6 +343,14 @@ pub(crate) fn reject_media(id: &str, format: &str) {
     forget(id);
 }
 
+// Preserve the alternate audio preference if yt-dlp cannot verify a retry
+// and the built-in resolver needs to handle it instead.
+fn direct_format<'a>(format: &'a str, retry: Option<&'a [String]>) -> &'a str {
+    retry
+        .and_then(|args| args.windows(2).find(|pair| pair[0] == "--format"))
+        .map_or(format, |pair| pair[1].as_str())
+}
+
 fn checked_retry(path: &Path, args: &[String]) -> Option<Vec<String>> {
     if !args.iter().any(|a| a == "--mark-watched") {
         return None;
@@ -866,9 +874,10 @@ pub fn run_shim() -> ! {
     // Capture once, before the lookup. Never publish a late result in a new namespace.
     let answer_path = ask.as_ref().map(|(id,format)| file(id,format));
     let _turn = answer_path.as_ref().and_then(|path| wait_turn(path, JOIN_BUDGET));
+    let retry = answer_path.as_deref().and_then(|path| checked_retry(path, &fast));
     if let Some(path) = &answer_path
-        && let Some(checked) = checked_retry(path, &fast)
-        && let Some((0, data, _)) = captured(&checked, &stderr)
+        && let Some(checked) = retry.as_ref()
+        && let Some((0, data, _)) = captured(checked, &stderr)
         && !data.is_empty()
     {
         log("verified retry");
@@ -893,7 +902,7 @@ pub fn run_shim() -> ! {
         log("kept answer");
     } else if let Some((id, format)) = &ask {
         if std::env::var_os(RELAY_ENV).is_none() && std::env::var_os(DIRECT_TRIED).is_none() {
-            match crate::backend::stream::lookup(id, format) {
+            match crate::backend::stream::lookup(id, direct_format(format, retry.as_deref())) {
                 crate::backend::stream::Lookup::Answer(fast) => {
                     if let Some(path) = &answer_path { keep(path, &fast); }
                     log("fast lookup");
@@ -1019,8 +1028,9 @@ pub fn run_shim() -> ! {
     // Capture once, before the lookup. Never publish a late result in a new namespace.
     let answer_path = ask.as_ref().map(|(id,format)| file(id,format));
     let _turn = answer_path.as_ref().and_then(|path| wait_turn(path, JOIN_BUDGET));
+    let retry = answer_path.as_deref().and_then(|path| checked_retry(path, &args));
     if let Some(path) = &answer_path
-        && let Some(checked) = checked_retry(path, &args)
+        && let Some(checked) = retry.as_ref()
         && let Ok(out) = tools::ytdlp().args(checked).output()
         && out.status.success() && !out.stdout.is_empty()
     {
@@ -1035,7 +1045,7 @@ pub fn run_shim() -> ! {
     let mut json = answer_path.as_ref().filter(|p| fresh(p)).and_then(|p| std::fs::read(p).ok());
     if json.is_none() && std::env::var_os(RELAY_ENV).is_none() {
         if let Some((id, format)) = &ask {
-            if let Some(fast) = crate::backend::stream::resolve(id, format) {
+            if let Some(fast) = crate::backend::stream::resolve(id, direct_format(format, retry.as_deref())) {
                 if let Some(path) = &answer_path { keep(path, &fast); }
                 json = Some(fast);
             }
@@ -1261,6 +1271,8 @@ mod tests {
         assert!(checked.ends_with(&args(&["--", "url"])));
         assert!(checked.contains(&"bestvideo[height<=?720]+bestaudio[ext=m4a]/best/bestvideo[height<=?720]+bestaudio/best".to_string()));
         assert_eq!(checked[0], "--check-formats");
+        assert!(direct_format(&play[2], Some(&checked)).contains("bestaudio[ext=m4a]"));
+        assert_eq!(direct_format(&play[2], None), play[2]);
         assert!(checked_retry(&path, &play).is_none());
         let file = std::fs::File::create(marker).unwrap();
         file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
