@@ -136,6 +136,62 @@ establish whether each frame had new content or reached the panel after
 compositing. The headless test sampled pixel changes, so the two methods
 cannot isolate the effect of switching desktops.
 
+### Verified swapchain comparison on AC power
+
+**Keep MAILBOX as the default for now.** FIFO had fewer missed refreshes
+overall and showed no consistent seek penalty. In the first pair both
+modes missed one refresh. The second pair had substantially different
+redraw workloads. One MAILBOX run accounts for 39 of its 40 misses.
+
+| Run in order | CPU | Presentations/s | Missed refreshes | mpv drops | Full UI redraws | App gaps >25 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| MAILBOX 1 | 27.00% | 59.98 | 1 | 1 | 6 | 2 |
+| FIFO 1 | 24.31% | 59.98 | 1 | 0 | 7 | 3 |
+| FIFO 2 | 25.38% | 59.98 | 1 | 1 | 364 | 4 |
+| MAILBOX 2 | 26.29% | 59.36 | 39 | 16 | 106 | 23 |
+
+All 32 long app submission gaps matched full redraws. In the last run,
+95% of redraws reached Blade within 16.69 ms, roughly the entire budget
+at 60 Hz. FIFO 2 had more redraws but its corresponding time was 9.20 ms.
+The trace cannot identify what triggered them. No decoder dropped frames.
+Next, replay the same hover and menu actions at fixed times in both modes
+and trace which UI updates invalidate the whole window.
+
+#### Paused seek latency
+
+| Action | MAILBOX median / p95 (ms) | FIFO median / p95 (ms) |
+|---|---:|---:|
+| Right arrow, +5 s | 124.16 / 130.34 | 110.16 / 127.15 |
+| Left arrow, −5 s | 68.94 / 79.89 | 58.73 / 73.92 |
+| Direct mpv, +5 s | 109.08 / 120.43 | 93.28 / 108.24 |
+| Direct mpv, −5 s | 59.59 / 62.43 | 43.79 / 60.92 |
+
+Each cell includes 24 samples. All 192 seeks showed the expected color
+and landed within 60 ms of the target. Each direction used a different
+position relative to the preceding keyframe, so compare modes within a row.
+Keyboard timings include launching xdotool. These are client-window pixel
+changes, excluding compositor and physical panel latency.
+
+#### Reproduction
+
+Use the same laptop, X11 setup and video area as the battery test. Run the
+release build with [swapchain tracing](gpu-video-textures.md) and no Mesa
+present-mode override. Check the mode on every successful swapchain creation.
+Two attempts failed workspace/window checks and were discarded. The four
+completed launches used an 85-second local 1080p60 H.264 clip, direct VA-API,
+a two-second GOP and null audio. Measure about 60 seconds after settling.
+The X observer remains running during seeks, which are excluded from pacing.
+
+Pause at 10.25 s. Alternate between 15.25 and 10.25 s for 24 round trips per
+launch. Use a targeted arrow key with xdotool (1 ms delay) for one direction
+and an absolute exact mpv IPC seek for the other. Swap their order each round.
+Sample the red/cyan marker at window pixel (850, 225) with a 2 ms sleep
+between reads. After the change, wait 250 ms and verify pause and position.
+
+See [per-launch timing](gpu-video-swapchain-pacing.csv) and
+[per-seek latency](gpu-video-swapchain-latency.csv). These AC results
+are separate from the earlier short battery trials.
+
 ## Playback and seeking
 
 [Per-launch data](gpu-video-release-matrix.csv) cover 16 fresh launches.

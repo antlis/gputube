@@ -440,6 +440,23 @@ The analyzer excludes skipped completions from intervals and uses the X
 refresh counter to count missing refreshes and same-refresh repeats.
 These counts describe window presentations, not unique decoded frames.
 
+For a controlled Vulkan comparison, unset `MESA_VK_WSI_PRESENT_MODE` and
+launch a fresh process for each variant. Keep the same profile settings
+and window dimensions.
+
+```sh
+GPUTUBE_GPU_VIDEO=1 GPUTUBE_FRAME_TRACE=1 GPUTUBE_TRACE_FIFO=0 ./run 2>default.log
+GPUTUBE_GPU_VIDEO=1 GPUTUBE_FRAME_TRACE=1 GPUTUBE_TRACE_FIFO=1 ./run 2>fifo.log
+grep '^blade-swapchain ' default.log fifo.log
+```
+
+The second command asks Blade to use FIFO on surfaces that normally use
+`DisplaySync::Recent` when FIFO is available. The switch only works with
+frame tracing enabled. It affects all such surfaces in the test process.
+Check every `blade-swapchain` line, including after resizing. Each line
+records the mode passed to a successful Vulkan swapchain creation.
+It cannot detect a hidden driver override or a compositor's queue.
+
 Use the same interval for both logs. START and END are monotonic seconds
 (`python3 -c 'import time; print(time.monotonic())'`). Exclude startup and
 resize transitions for steady-state tests. Analyze one player session at a

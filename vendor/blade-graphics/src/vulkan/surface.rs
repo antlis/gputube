@@ -225,6 +225,18 @@ impl super::Context {
                 .get_physical_device_surface_present_modes(self.physical_device, surface.raw)
                 .unwrap()
         };
+        // Trace-only A/B test. Select FIFO at swapchain creation so the trace
+        // records the requested mode without a driver environment override.
+        let trace = std::env::var("GPUTUBE_FRAME_TRACE").as_deref() == Ok("1");
+        let mode_preferences = if trace
+            && matches!(config.display_sync, crate::DisplaySync::Recent)
+            && std::env::var("GPUTUBE_TRACE_FIFO").as_deref() == Ok("1")
+            && present_modes.contains(&vk::PresentModeKHR::FIFO)
+        {
+            [vk::PresentModeKHR::FIFO].as_slice()
+        } else {
+            mode_preferences
+        };
         let present_mode = *mode_preferences
             .iter()
             .find(|mode| present_modes.contains(mode))
@@ -342,6 +354,9 @@ impl super::Context {
             );
         }
         let raw_swapchain = unsafe { surface.device.create_swapchain(&create_info, None).unwrap() };
+        if trace {
+            eprintln!("blade-swapchain mode={present_mode:?}");
+        }
 
         unsafe {
             surface.deinit_swapchain(&self.device.core);
