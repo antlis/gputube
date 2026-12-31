@@ -146,6 +146,7 @@ def summarize(lines, start, end, present=None, seeks=None):
     requests = Counter()
     frames = {}
     progress_merges = {}
+    painted_wakes = []
     draws = []
     seen = set()
     for line in lines:
@@ -172,6 +173,10 @@ def summarize(lines, start, end, present=None, seeks=None):
             dirty = None
             decision = ((int(at), path, source)
                         if "true" in (redraw, present_requested, keep_alive) else None)
+        elif line.startswith("video-wake-painted "):
+            _, seq, at = line.split()
+            if start <= int(at) < end:
+                painted_wakes.append((int(seq), int(at)))
         elif line.startswith("video-progress-merged "):
             _, seq, at = line.split()
             progress_merges[int(seq)] = int(at)
@@ -211,6 +216,11 @@ def summarize(lines, start, end, present=None, seeks=None):
                                  draw - max(previous, adopted), cleanup))
     print(f"{len(draws)} draws, {len(fresh)} matched first draws in interval")
     print("stage (ms)                  n      p50      p95      p99      max    >25")
+    if painted_wakes:
+        delays = [at - frames[seq][-1] for seq, at in painted_wakes
+                  if seq in frames and frames[seq][-1] <= at]
+        print(f"Already painted wakes: {len(painted_wakes)} ({len(delays)} matched to adoption)")
+        report("adoption to stale wake", delays)
     if merged:
         print(f"Progress merges submitted: {len(merged)} "
               f"(full redraws: {sum(path == 'redraw' for _, path in merged)})")

@@ -32,6 +32,16 @@ def analyze(trace=TRACE, start=0):
 
 
 class FrameTraceTest(unittest.TestCase):
+    def test_painted_wakes_match_sequence_and_interval(self):
+        trace = TRACE + """video-wake-painted 1 800
+video-wake-painted 2 1900
+video-wake-painted 3 2000
+video-wake-painted 2 70000
+"""
+        output = analyze(trace, start=1000)
+        self.assertIn("Already painted wakes: 2 (1 matched to adoption)", output)
+        self.assertRegex(output, r"adoption to stale wake +1 +1\.00")
+
     def test_redraw_trigger_matches_only_the_next_callback(self):
         trace = "video-dirty 80 notify src/app.rs:1\n" + TRACE.replace(
             "video-decision 33500", "video-dirty 33000 refresh path with spaces:3\nvideo-decision 33500")

@@ -532,6 +532,7 @@ fn retire_slots(
     let pending = {
         let mut state = shared.lock().unwrap();
         state.ready = None;
+        state.frame_wake = false;
         state.current = None;
         state.slot_size = None;
         state.wanted = None;
@@ -610,6 +611,9 @@ struct SharedState {
     current: Option<usize>,
     /// Slot the render thread finished and GPUI has not adopted yet.
     ready: Option<usize>,
+    /// An ordinary frame notification still awaits the UI receiver. A synchronous
+    /// key dispatch can paint that frame before the receiver runs.
+    frame_wake: bool,
     /// Textures the render thread allocated and imported into OpenGL, waiting for the UI
     /// thread to register them with the window's renderer.
     pending_register: Option<PendingRegister>,
@@ -626,6 +630,18 @@ struct SharedState {
 }
 
 impl SharedState {
+    fn take_painted_wake(&mut self) -> bool {
+        std::mem::take(&mut self.frame_wake)
+            && self.ready.is_none()
+            && self.current.is_some()
+            && self.visible
+            && !self.refreshing
+            && !self.stop
+            && !self.quit
+            && self.error.is_none()
+            && self.pending_register.is_none()
+    }
+
     fn waiting_for_picture(&self) -> bool {
         self.visible
             && !self.stop
@@ -1039,6 +1055,7 @@ fn try_render(
                 pair.filled = true;
             } else {
                 state.ready = Some(slot);
+                state.frame_wake = true;
             }
         }
     }
@@ -1126,6 +1143,7 @@ fn create_slots(
     state.generation = state.generation.wrapping_add(1);
     *slots_generation = state.generation;
     state.ready = None;
+    state.frame_wake = false;
     state.pending_register = Some(PendingRegister {
         filled: false,
         textures,
@@ -1380,6 +1398,8 @@ fn run_render_loop(
         let Some(p) = playing.as_mut() else { continue };
         if retry.deadline.is_some_and(|at| std::time::Instant::now() >= at) {
             retry.deadline = None;
+            // Recovery may share the bounded wake channel with an adopted frame.
+            shared.lock().unwrap().frame_wake = false;
             let _ = wake.try_send(());
         }
         // Commands and redundant retries above must not consume a resize wake.
@@ -1858,10 +1878,20 @@ impl GpuVideo {
         }
     }
 
-    /// Only advance ownership if the window actually accepts the replacement.
+    /// True if this wake needs no further UI update. Only advance ownership
+    /// if the window actually accepts the replacement.
     /// The normal paint path handles initial registration and all geometry changes.
     pub fn replace_frame(&mut self, window: &mut Window) -> bool {
         let mut state = self.shared.lock().unwrap();
+        if state.take_painted_wake() {
+            drop(state);
+            let at = gpui::video_trace_us();
+            if at != 0 {
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr(), "video-wake-painted {} {at}", self.frame_seq);
+            }
+            return true;
+        }
         if !state.visible
             || state.refreshing
             || state.stop
@@ -2318,6 +2348,32 @@ mod tests {
         state.visible = true;
         state.stop = true;
         assert!(!state.waiting_for_picture());
+    }
+
+    #[test]
+    fn paint_before_wake_skips_only_the_consumed_frame() {
+        let mut state = SharedState {
+            visible: true,
+            current: Some(0),
+            frame_wake: true,
+            ..Default::default()
+        };
+        assert!(state.take_painted_wake());
+        assert!(!state.take_painted_wake());
+
+        state.frame_wake = true;
+        state.ready = Some(1);
+        assert!(!state.take_painted_wake());
+        state.ready = None;
+        assert!(!state.take_painted_wake());
+
+        state.frame_wake = true;
+        state.refreshing = true;
+        assert!(!state.take_painted_wake());
+        state.refreshing = false;
+        state.frame_wake = true;
+        state.error = Some(GpuFallback::Failure("test".into()));
+        assert!(!state.take_painted_wake());
     }
 
     #[test]

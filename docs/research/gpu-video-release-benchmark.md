@@ -243,6 +243,51 @@ worktree at measurement time. The key handler can redraw synchronously,
 so the counts can differ. The replay cannot identify the cause of an
 earlier physical display stall retroactively.
 
+### Quick Jump and late frame notifications
+
+**Keep MAILBOX and skip notifications for frames the UI already painted.**
+A key event can make GPUI rebuild the scene while the render thread is
+sending a frame notification. If that rebuild picks up the frame first,
+the receiver finds no ready slot. It previously requested a second redraw.
+The renderer now remembers an ordinary frame wake until the receiver
+checks it. The check consumes the flag once. A newer ready frame still
+takes the normal path. Errors, new texture registrations and the 50 ms
+slot recovery timer retain their redraw paths.
+
+[Six scripted launches](gpu-video-wake-replay.csv) used the same private
+desktop, window, local clip and AC power as the interaction test. Run
+order was baseline MAILBOX, patched MAILBOX, patched FIFO twice, patched
+MAILBOX and baseline MAILBOX. Each launch measured four seconds idle,
+four seconds moving over video at 30 Hz, 24 Ctrl+K/Escape cycles at 200 ms
+per key, four seconds moving across rows at 30 Hz and eight player menu
+cycles at 250 ms per action. Each column covers two launches (51.2 s).
+CPU is time-weighted process usage with 100% equal to one logical core.
+Other values are totals.
+
+| Metric | Baseline MAILBOX | Patched MAILBOX | Patched FIFO |
+|---|---:|---:|---:|
+| CPU | 29.84% | 25.37% | 29.80% |
+| Focus changes during Quick Jump | 96 | 96 | 96 |
+| GPU wake notifications that dirtied the window | 7 | 0 | 0 |
+| Already painted wakes handled | untracked | 9 | 26 |
+| Full redraws matched to refresh callbacks | 51 | 43 | 51 |
+| App submission intervals over 25 ms | 44 | 29 | 49 |
+| mpv drops | 13 | 12 | 28 |
+| Decoder drops | 0 | 0 | 0 |
+| X completion intervals over 25 ms | 122 | 100 | 32 |
+| Same-refresh X repeats | 118 | 94 | 0 |
+
+All 35 `video-wake-painted` records matched a prior adoption and a Blade
+submission for that sequence. Quick Jump accounted for 27 of them. The
+trace analyzer reports the adoption-to-wake delay. Counts of already
+painted wakes vary by timing and cannot be equated to saved redraws.
+
+FIFO spaced X completions more evenly but increased app submission gaps
+and mpv drops in this workload. Xwayland sometimes reported multiple
+completions on one refresh. These timestamps cannot establish panel
+scanout. Two launches per configuration are too few to predict a sustained
+CPU saving or explain the earlier laptop stalls.
+
 ## Playback and seeking
 
 [Per-launch data](gpu-video-release-matrix.csv) cover 16 fresh launches.
