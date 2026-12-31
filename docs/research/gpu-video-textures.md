@@ -1098,9 +1098,85 @@ seeks, resume, exit and socket cleanup.
 
 The final pause after five more seeks measured 261.7 MiB, compared with
 190.4 MiB after the first seek burst. No sustained descriptor, thread or
-DRM client growth appeared. The higher RSS after switching remains
-unexplained. To distinguish retained buffers from a slow leak, profile
-allocations at matched pauses and repeat with a fixed set of video IDs.
+DRM client growth appeared. The following experiment investigates the
+higher RSS at matched pauses.
+
+### Memory retained after video switches
+
+**Keep the current allocator settings for this PR.** The extra resident
+memory appears to come mostly from glibc retaining reusable heap space.
+The measurements do not show a large leak per video ID. They cannot rule
+out smaller leaks or identify which library made each allocation.
+
+#### Where the memory went
+
+[Allocation samples](gpu-video-allocator.csv) come from the Linux release
+build at `b1d739f` on Intel UHD 620 with direct VA-API and private
+Weston/Xwayland. Each run started on the same initial clip and used 40
+Next operations. The two-ID queue alternated between two hard links.
+The distinct queue used 40 links to the same 14-second H.264 1080p60 file.
+
+| Queue | Initial RSS | After 20 fullscreen transitions | Final RSS | Arena space in use, initial → final | Free arena space, initial → final |
+|---|---:|---:|---:|---:|---:|
+| Two IDs | 190.0 | 190.9 | 259.4 | 61.4 → 66.3 | 11.8 → 99.0 |
+| 40 IDs | 189.9 | 191.1 | 260.8 | 61.6 → 67.2 | 10.4 → 101.1 |
+
+All memory values are MiB. In the two-ID run, anonymous mappings outside
+the main heap grew from 54.1 to 125.4 MiB. File-backed code mappings were
+almost unchanged. Driver-reported resident memory ended below its initial
+value in both runs. Free heap capacity includes nonresident pages, so it
+cannot be added to RSS or subtracted from it to estimate live data.
+
+With fullscreen transitions omitted, the two-ID run still rose from 189.7
+to 254.1 MiB. A separate `malloc_trim(0)` after the existing quiet-period
+cleanup brought it to 254.0 MiB. More frequent trimming has little support
+from this result. Two diagnostic launches changed one glibc setting each.
+Two arenas ended at 203.6 MiB and a 128 KiB mapping threshold at 194.1 MiB
+before the extra trim.
+
+#### Switching speed without the allocation probe
+
+[Per-switch measurements](gpu-video-allocator-switches.csv) cover two
+launches of each configuration, 20 switches per launch using the two-ID
+queue and no fullscreen transitions. The order was default, two arenas,
+mapping threshold, then the reverse. Only the test app received the
+allocator setting. Each launch resumed for eight measured seconds with
+zero mpv drops.
+
+| Setting | Mean final RSS, MiB | Switch median / p95, ms | Mean CPU time per switch, ms | Mean playback CPU, one core = 100% |
+|---|---:|---:|---:|---:|
+| Default | 249.7 | 802 / 815 | 216 | 29.1% |
+| `MALLOC_ARENA_MAX=2` | 199.6 | 756 / 822 | 204 | 27.1% |
+| `MALLOC_MMAP_THRESHOLD_=131072` | 193.9 | 803 / 901 | 232 | 23.0% |
+
+The two-arena setting saved about 50 MiB with similar p95 timing. The
+mapping threshold saved another 6 MiB, but the slowest switches took
+longer. The switch timer includes CLI startup and polling every 80 ms
+until the title, path, active GPU backend and advancing mpv position
+matched. It cannot resolve small differences or measure first visible
+pixels. Playback CPU samples are short. Both settings affect the whole
+process, including GPUI and decoding. Test two arenas under concurrent
+browsing, live playback and repeated seeks before considering a default.
+
+#### Measurement details
+
+A temporary variant of `run_stress` in `tests/ui_gpu_linux.py` took a
+paused baseline after two seconds of playback. At switches 2, 10, 20
+and 40 it sampled playback after 650 ms, paused for two seconds, then
+repeated exact seeks to 4, 9, 2, 8 and 3 seconds. Each target had to match
+within 60 ms. The initial, post-resize and settled checkpoints all used
+this seek burst followed by two seconds idle. The final measurement
+repeated the burst once more. In runs without fullscreen changes the
+`after-resize` row represents a second baseline.
+
+The allocation probe sampled glibc `mallinfo2` every 200 ms in a diagnostic
+thread. The nearest sample supplied arena bytes in use, free arena bytes
+and independently mapped bytes. Linux process status supplied RSS and
+`smaps` supplied the mapping breakdown. Those reads were asynchronous.
+The `gpu` column counts CPU mappings named under `/dev/dri`. The separate
+`drm` column sums driver resident counters by client. The unprofiled runs
+used process CPU ticks and the same playback and seek checks. All eleven
+launches completed and passed the shutdown checks.
 
 ## Adaptive texture sizing results (before direct VAAPI)
 
