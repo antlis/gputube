@@ -103,6 +103,24 @@ pub(crate) struct WindowInvalidator {
     inner: Rc<RefCell<WindowInvalidatorInner>>,
 }
 
+// Attribute the first request that makes a clean window dirty. Subsequent
+// requests before the draw coalesce and must not count as extra frames.
+#[cfg(target_os = "linux")]
+#[track_caller]
+fn trace_redraw(source: &str) {
+    let at = crate::video_trace_us();
+    if at != 0 {
+        use std::io::Write;
+        let caller = std::panic::Location::caller();
+        let _ = writeln!(
+            std::io::stderr(),
+            "video-dirty {at} {source} {}:{}",
+            caller.file(),
+            caller.line(),
+        );
+    }
+}
+
 impl WindowInvalidator {
     pub fn new() -> Self {
         WindowInvalidator {
@@ -114,10 +132,15 @@ impl WindowInvalidator {
         }
     }
 
+    #[cfg_attr(target_os = "linux", track_caller)]
     pub fn invalidate_view(&self, entity: EntityId, cx: &mut App) -> bool {
         let mut inner = self.inner.borrow_mut();
         inner.dirty_views.insert(entity);
         if inner.draw_phase == DrawPhase::None {
+            #[cfg(target_os = "linux")]
+            if !inner.dirty {
+                trace_redraw("notify");
+            }
             inner.dirty = true;
             cx.push_effect(Effect::Notify { emitter: entity });
             true
@@ -1408,9 +1431,14 @@ impl Window {
     }
 
     /// Mark the window as dirty, scheduling it to be redrawn on the next frame.
+    #[cfg_attr(target_os = "linux", track_caller)]
     pub fn refresh(&mut self) {
         if self.invalidator.not_drawing() {
             self.refreshing = true;
+            #[cfg(target_os = "linux")]
+            if !self.invalidator.is_dirty() {
+                trace_redraw("refresh");
+            }
             self.invalidator.set_dirty(true);
         }
     }

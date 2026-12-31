@@ -32,6 +32,21 @@ def analyze(trace=TRACE, start=0):
 
 
 class FrameTraceTest(unittest.TestCase):
+    def test_redraw_trigger_matches_only_the_next_callback(self):
+        trace = "video-dirty 80 notify src/app.rs:1\n" + TRACE.replace(
+            "video-decision 33500", "video-dirty 33000 refresh path with spaces:3\nvideo-decision 33500")
+        output = analyze(trace)
+        self.assertIn("notify src/app.rs:1 (1 draws, 0 gaps >25 ms)", output)
+        self.assertIn("refresh path with spaces:3 (1 draws, 1 gaps >25 ms)", output)
+        self.assertNotIn("src/app.rs:1", analyze(trace, start=1000))
+
+    def test_unmatched_trigger_does_not_leak_to_later_redraw(self):
+        trace = TRACE.replace("video-decision 16800", "video-dirty 16000 notify stale:2\nvideo-decision 16800")
+        output = analyze(trace)
+        self.assertIn("Dirty transitions: notify stale:2 (1)", output)
+        self.assertNotIn("Redraw trigger", output)
+        self.assertNotIn("Dirty transitions", analyze(trace, start=17000))
+
     def test_pause_trace_requires_changed_view_and_complete_path(self):
         trace = TRACE + """video-pause playing 1000
 video-pause toggle 2000

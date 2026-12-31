@@ -3,6 +3,7 @@
 import argparse
 import math
 from bisect import bisect_right
+from collections import Counter
 from pathlib import Path
 
 
@@ -35,21 +36,29 @@ def refresh_report(ticks, decisions, draws):
     print(f"Callbacks reaching the next deadline: {overruns}")
     paths = {"redraw": [], "present": [], "keep-alive": []}
     delayed = []
+    sources = Counter()
+    long_sources = Counter()
     for i, (_, draw, _, _, submitted, _) in enumerate(draws):
         j = bisect_right(starts, draw) - 1
         if j < 0:
             continue
         _, start, late, refreshed, _, _ = ticks[j]
-        decision, path = decisions.get(draw, (0, None))
+        decision, path, source = decisions.get(draw, (0, None, None))
         if not (start <= decision <= draw <= refreshed):
             continue
         paths[path].append(draw - decision)
+        if source:
+            sources[source] += 1
         if i and submitted - draws[i - 1][4] > 25000:
+            if source:
+                long_sources[source] += 1
             previous = draws[i - 1][4]
             between = j - bisect_right(starts, previous)
             delayed.append((path, late, decision - start, draw - decision, between))
     for path, samples in paths.items():
         report(path + " to Blade", samples)
+    for source, count in sources.most_common():
+        print(f"Redraw trigger: {source} ({count} draws, {long_sources[source]} gaps >25 ms)")
     if delayed:
         print(f"Long submission gaps matched to callbacks: {len(delayed)} "
               f"(full redraws: {sum(d[0] == 'redraw' for d in delayed)})")
@@ -133,6 +142,8 @@ def summarize(lines, start, end, present=None, seeks=None):
     ticks = []
     decisions = {}
     decision = None
+    dirty = None
+    requests = Counter()
     frames = {}
     progress_merges = {}
     draws = []
@@ -146,11 +157,21 @@ def summarize(lines, start, end, present=None, seeks=None):
             tick = tuple(map(int, line.split()[1:]))
             if tick[3] >= start and tick[1] < end:
                 ticks.append(tick)
+        elif line.startswith("video-dirty "):
+            _, timestamp, source = line.split(maxsplit=2)
+            dirty = (int(timestamp), source.strip())
+            if start <= dirty[0] < end:
+                requests[dirty[1]] += 1
         elif line.startswith("video-decision "):
             _, at, redraw, present_requested, keep_alive = line.split()
             path = ("redraw" if redraw == "true" else
                     "present" if present_requested == "true" else "keep-alive")
-            decision = (int(at), path) if "true" in (redraw, present_requested, keep_alive) else None
+            # Consume even if this callback has no video draw. Forced redraws
+            # and older traces can have no corresponding dirty transition.
+            source = dirty[1] if path == "redraw" and dirty and dirty[0] <= int(at) else None
+            dirty = None
+            decision = ((int(at), path, source)
+                        if "true" in (redraw, present_requested, keep_alive) else None)
         elif line.startswith("video-progress-merged "):
             _, seq, at = line.split()
             progress_merges[int(seq)] = int(at)
@@ -210,6 +231,10 @@ def summarize(lines, start, end, present=None, seeks=None):
               f"{sum(row[3] >= 8334 for row in late)}/{len(late)}")
     if seeks is not None:
         seek_report(seeks, fresh, start, end)
+    # Key dispatch can rebuild the scene synchronously before the next
+    # refresh. Count clean-to-dirty transitions separately from callbacks.
+    for source, count in requests.most_common():
+        print(f"Dirty transitions: {source} ({count})")
     refresh_report(ticks, decisions, draws)
     pause_report(pause, draws)
     if present is not None:

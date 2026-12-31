@@ -479,6 +479,12 @@ X11 observer         pixmap completions, skips and refresh counters
 - `video-draw` records sequence, draw number, draw start, acquired, submit
   start, submit return and end of the prior-frame wait. Repainting an overlay
   can reuse a sequence. A draw can include time blocked inside the driver.
+- `video-dirty` records the first Linux GPUI notification or refresh that
+  changes a clean window to dirty, with its source location. Later requests
+  coalesce. The analyzer lists these transitions separately from redraws
+  matched to a refresh callback. Keyboard dispatch can rebuild the scene
+  synchronously before that callback. A trigger identifies the first request,
+  not every UI change included in the resulting draw. Use one window per log.
 - `video-decision` records when GPUI chose a path after running next-frame
   callbacks, followed by full redraw, presentation requested and input
   keep-alive flags. The analyzer counts the path only if Blade actually drew.

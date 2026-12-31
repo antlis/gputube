@@ -192,6 +192,57 @@ See [per-launch timing](gpu-video-swapchain-pacing.csv) and
 [per-seek latency](gpu-video-swapchain-latency.csv). These AC results
 are separate from the earlier short battery trials.
 
+### Which interactions trigger redraws?
+
+**The player opened its context menu twice.** The GPUI parent handled the
+right-click immediately. The child also forwarded it to in-process mpv,
+whose MBTN_RIGHT binding requested the same menu later. That second request
+could reopen the menu after Escape. The child now forwards motion and left
+clicks only. Native mpv retains its own right-click binding.
+
+[Interaction traces](gpu-video-redraws.csv) cover two launches before and
+two after the fix. Each launch used the same local 1080p60 clip, direct
+VA-API, MAILBOX, reduced motion and a floating 1280×900 window with an
+808×489 player inside a private Weston/Xwayland desktop. These are app
+measurements, separate from the laptop display comparison.
+
+| Player context menu, 16 open/close cycles per build | Before | After |
+|---|---:|---:|
+| Clean-to-dirty transitions | 50 | 34 |
+| First requests attributed to menu opening | 24 | 8 |
+| First requests attributed to menu closing | 16 | 16 |
+| Full redraws matched to refresh callbacks | 34 | 20 |
+| All submission gaps over 25 ms | 19 | 16 |
+
+Eight clicks per build first dirtied the window through GPUI pressed styling.
+Multiple requests can merge. Counting only the menu-opening source misses
+those clicks. The short runs establish fewer redundant requests. They give
+limited evidence about sustained frame pacing.
+
+**Escape regression check.** Pause the clip, place the pointer at (840, 190)
+and sample a 320×220 area starting at (775, 140) every ten pixels. Right-click,
+wait alternately 35 or 250 ms, sample the open menu, press Escape and sample
+again 400 ms later. All eight opens changed 499 samples in each build.
+The old menu remained visible after three of four fast dismissals. The
+patched window returned to baseline on all eight attempts.
+
+**Other interactions.** Each phase lasted four seconds. Idle, moving across
+the video or lower player area at 30 Hz, holding still and crossing the player
+boundary four times per second caused zero dirty transitions across all four
+runs. Moving through list rows produced 14–15 hover changes per run plus
+one app state update. Eight Quick Jump open/close cycles caused 16 focus
+changes per run. These changes have visible effects, so keep them. The
+patched Quick Jump runs also had three and six GPU frame replacement
+fallbacks. Investigate these with matched workloads before attributing
+any difference to the patch.
+
+CSV `dirtyTest` rows precede the fix and `fixedTest` rows follow it.
+`requests` lists first invalidations and `triggers` lists those matched to
+video draws inside refresh callbacks. Source line numbers refer to the
+worktree at measurement time. The key handler can redraw synchronously,
+so the counts can differ. The replay cannot identify the cause of an
+earlier physical display stall retroactively.
+
 ## Playback and seeking
 
 [Per-launch data](gpu-video-release-matrix.csv) cover 16 fresh launches.

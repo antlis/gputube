@@ -1,0 +1,33 @@
+run,transitions,requests,phase,seconds,cpu,draws,redraws,redraw_p95_ms,over25,triggers
+dirtyTest0,0,,idle,4.0,21.0,240,0,0,0,
+dirtyTest0,0,,video,4.0,35.0,240,0,0,0,
+dirtyTest0,0,,still,4.0,29.75,240,0,0,0,
+dirtyTest0,0,,controls,4.0,38.25,240,0,0,0,
+dirtyTest0,0,,cross,4.0,32.25,239,0,0,0,
+dirtyTest0,16,refresh vendor/gpui/src/window.rs:1465 (16),quick,4.0,31.75,237,1,17.34,5,"refresh vendor/gpui/src/window.rs:1465 (1 draws, 1 gaps >25 ms)"
+dirtyTest0,15,notify vendor/gpui/src/elements/div.rs:2078 (14) | notify src/app/mod.rs:1518 (1),rows,4.0,27.0,239,15,16.48,5,"notify vendor/gpui/src/elements/div.rs:2078 (14 draws, 4 gaps >25 ms) | notify src/app/mod.rs:1518 (1 draws, 1 gaps >25 ms)"
+dirtyTest0,24,notify src/app/menus.rs:91 (12) | notify src/app/menus.rs:261 (8) | refresh vendor/gpui/src/elements/div.rs:2345 (4),menu,4.0,38.0,230,16,21.61,10,"notify src/app/menus.rs:91 (12 draws, 7 gaps >25 ms) | refresh vendor/gpui/src/elements/div.rs:2345 (4 draws, 3 gaps >25 ms)"
+dirtyTest1,0,,idle,4.0,25.0,240,0,0,0,
+dirtyTest1,0,,video,4.0,32.25,240,0,0,0,
+dirtyTest1,0,,still,4.0,21.75,239,0,0,0,
+dirtyTest1,0,,controls,4.0,32.0,239,0,0,1,
+dirtyTest1,0,,cross,4.0,32.75,240,0,0,0,
+dirtyTest1,16,refresh vendor/gpui/src/window.rs:1465 (16),quick,4.0,29.5,236,5,8.79,7,"refresh vendor/gpui/src/window.rs:1465 (5 draws, 1 gaps >25 ms)"
+dirtyTest1,16,notify vendor/gpui/src/elements/div.rs:2078 (15) | notify src/app/mod.rs:1518 (1),rows,4.0,27.5,239,16,17.05,7,"notify vendor/gpui/src/elements/div.rs:2078 (15 draws, 7 gaps >25 ms) | notify src/app/mod.rs:1518 (1 draws, 0 gaps >25 ms)"
+dirtyTest1,26,notify src/app/menus.rs:91 (12) | notify src/app/menus.rs:261 (8) | refresh vendor/gpui/src/elements/div.rs:2345 (4) | notify src/app/mod.rs:1191 (2),menu,4.0,28.5,233,18,19.39,9,"notify src/app/menus.rs:91 (12 draws, 6 gaps >25 ms) | refresh vendor/gpui/src/elements/div.rs:2345 (4 draws, 2 gaps >25 ms) | notify src/app/mod.rs:1191 (2 draws, 1 gaps >25 ms)"
+fixedTest0,0,,idle,4.0,25.25,239,0,0,0,
+fixedTest0,0,,video,4.0,30.0,239,0,0,1,
+fixedTest0,0,,still,4.0,27.5,240,0,0,0,
+fixedTest0,0,,controls,4.0,34.75,240,0,0,0,
+fixedTest0,0,,cross,4.0,30.25,240,0,0,0,
+fixedTest0,19,refresh vendor/gpui/src/window.rs:1465 (16) | notify src/app/mod.rs:1191 (3),quick,4.0,32.75,234,5,17.24,7,"notify src/app/mod.rs:1191 (3 draws, 1 gaps >25 ms) | refresh vendor/gpui/src/window.rs:1465 (2 draws, 2 gaps >25 ms)"
+fixedTest0,15,notify vendor/gpui/src/elements/div.rs:2078 (14) | notify src/app/mod.rs:1518 (1),rows,4.0,24.25,239,15,11.89,5,"notify vendor/gpui/src/elements/div.rs:2078 (14 draws, 4 gaps >25 ms) | notify src/app/mod.rs:1518 (1 draws, 1 gaps >25 ms)"
+fixedTest0,18,notify src/app/menus.rs:261 (8) | refresh vendor/gpui/src/elements/div.rs:2345 (4) | notify src/app/menus.rs:91 (4) | notify src/app/mod.rs:1191 (2),menu,4.0,33.5,235,12,19.06,7,"refresh vendor/gpui/src/elements/div.rs:2345 (4 draws, 2 gaps >25 ms) | notify src/app/menus.rs:91 (4 draws, 3 gaps >25 ms) | notify src/app/mod.rs:1191 (2 draws, 0 gaps >25 ms) | notify src/app/menus.rs:261 (2 draws, 2 gaps >25 ms)"
+fixedTest1,0,,idle,4.0,17.0,239,0,0,0,
+fixedTest1,0,,video,4.0,30.75,239,0,0,0,
+fixedTest1,0,,still,4.0,29.5,240,0,0,0,
+fixedTest1,0,,controls,4.0,39.25,240,0,0,0,
+fixedTest1,0,,cross,4.0,30.5,240,0,0,0,
+fixedTest1,22,refresh vendor/gpui/src/window.rs:1465 (16) | notify src/app/mod.rs:1191 (6),quick,4.0,28.25,238,7,10.02,5,"notify src/app/mod.rs:1191 (6 draws, 1 gaps >25 ms) | refresh vendor/gpui/src/window.rs:1465 (1 draws, 0 gaps >25 ms)"
+fixedTest1,15,notify vendor/gpui/src/elements/div.rs:2078 (14) | notify src/app/mod.rs:1518 (1),rows,4.0,23.75,238,15,18.85,5,"notify vendor/gpui/src/elements/div.rs:2078 (14 draws, 5 gaps >25 ms) | notify src/app/mod.rs:1518 (1 draws, 0 gaps >25 ms)"
+fixedTest1,16,notify src/app/menus.rs:261 (8) | refresh vendor/gpui/src/elements/div.rs:2345 (4) | notify src/app/menus.rs:91 (4),menu,4.0,35.0,232,8,19.09,9,"refresh vendor/gpui/src/elements/div.rs:2345 (4 draws, 4 gaps >25 ms) | notify src/app/menus.rs:91 (4 draws, 4 gaps >25 ms)"

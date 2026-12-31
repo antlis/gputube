@@ -1049,7 +1049,8 @@ impl GpuTube {
                 ),
             );
         }
-        // mpv in this process has no window to get the pointer from: the app passes it on.
+        // The parent opens the context menu directly. Forwarding right-clicks
+        // to in-process mpv would also request it via MBTN_RIGHT.
         if let (Some(embed), true) = (self.embed.clone(), self.player.needs_pointer() && self.state.is_some() && self.casting.is_none() && !self.pip) {
             let at = {
                 let embed = embed.clone();
@@ -1075,18 +1076,9 @@ impl GpuTube {
                     }))
                     .on_mouse_down(
                         gpui::MouseButton::Left,
-                        cx.listener({
-                            let at = at_down.clone();
-                            move |this, ev: &gpui::MouseDownEvent, window, _| {
-                                this.flush_steps();
-                                this.player.pointer(Some(at(ev.position, window)), Some(0), ev.click_count > 1);
-                            }
-                        }),
-                    )
-                    .on_mouse_down(
-                        gpui::MouseButton::Right,
                         cx.listener(move |this, ev: &gpui::MouseDownEvent, window, _| {
-                            this.player.pointer(Some(at_down(ev.position, window)), Some(2), false);
+                            this.flush_steps();
+                            this.player.pointer(Some(at_down(ev.position, window)), Some(0), ev.click_count > 1);
                         }),
                     ),
             );
