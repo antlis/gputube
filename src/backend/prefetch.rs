@@ -331,13 +331,21 @@ pub(crate) fn login_changed() {
 /// Refresh both halves of a failed direct lookup. Limit visitor invalidation
 /// to the active account, route, language and quality.
 pub(crate) fn reject_media(id: &str, format: &str) {
+    reject_track(id, format, None);
+}
+
+pub(crate) fn reject_track(id: &str, format: &str, error: Option<&str>) {
     if super::proxy::is_direct() {
         let path = file(id, format);
         super::stream::reject_direct_answer(&path);
         // Keep the user's dub selection on the direct path. Otherwise let
         // the next foreground shim verify both tracks before retrying mpv.
         if super::stream::audio_track_choice(id).is_none() {
-            let _ = std::fs::write(path.with_extension("retry"), []);
+            let itag = error
+                .and_then(|e| e.strip_prefix("HTTP error 403 (itag "))
+                .and_then(|v| v.strip_suffix(')'))
+                .and_then(|v| v.parse::<u32>().ok());
+            let _ = std::fs::write(path.with_extension("retry"), itag.map(|n| n.to_string()).unwrap_or_default());
         }
     }
     forget(id);
@@ -357,6 +365,7 @@ fn checked_retry(path: &Path, args: &[String]) -> Option<Vec<String>> {
     }
     let marker = path.with_extension("retry");
     let age = marker.metadata().ok()?.modified().ok()?.elapsed().ok()?;
+    let rejected = std::fs::read_to_string(&marker).ok()?.parse::<u32>().ok();
     std::fs::remove_file(marker).ok()?;
     if age > Duration::from_secs(30) {
         return None;
@@ -370,7 +379,12 @@ fn checked_retry(path: &Path, args: &[String]) -> Option<Vec<String>> {
         && let Some(format) = checked.get_mut(i + 1)
         && format.contains("bestaudio")
     {
-        *format = format!("{}/{}", format.replace("bestaudio", "bestaudio[ext=m4a]"), format);
+        let mut alternate = format.replace("bestaudio", "bestaudio[ext=m4a]");
+        if let Some(itag) = rejected {
+            // Quote the ID. yt-dlp compares unquoted digits as numbers, but format IDs are strings.
+            alternate = alternate.replace("bestvideo", &format!("bestvideo[format_id!=\"{itag}\"]"));
+        }
+        *format = format!("{alternate}/{format}");
     }
     Some(checked)
 }
@@ -1274,6 +1288,11 @@ mod tests {
         assert!(direct_format(&play[2], Some(&checked)).contains("bestaudio[ext=m4a]"));
         assert_eq!(direct_format(&play[2], None), play[2]);
         assert!(checked_retry(&path, &play).is_none());
+        std::fs::write(&marker, "303").unwrap();
+        let checked = checked_retry(&path, &play).unwrap();
+        let alternate = direct_format(&play[2], Some(&checked));
+        assert!(alternate.starts_with("bestvideo[format_id!=\"303\"][height<=?720]"));
+        assert!(alternate.ends_with(&play[2]));
         let file = std::fs::File::create(marker).unwrap();
         file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
         drop(file);

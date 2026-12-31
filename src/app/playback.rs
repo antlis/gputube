@@ -137,12 +137,22 @@ pub(super) fn load_result(state: Option<&player::State>, url: Option<&str>) -> &
     }
 }
 
+// mpv reports the HTTP status only after end-file confirms failure.
+// Allow a short window for a replacement command to clear the previous status.
+fn rejected(s: &player::State) -> bool {
+    s.error.as_deref().is_some_and(|e| e.starts_with("HTTP error 403"))
+}
+
+fn idle_failure(s: &player::State, waited: Duration) -> bool {
+    s.idle && (waited > LOAD_GRACE || (rejected(s) && waited >= Duration::from_millis(500)))
+}
+
 /// Whether the load of the video at `url` is over: it is playing (or paused after opening) with
 /// a frame, or the player went idle after the load grace (the load failed). A transient idle
 /// while the old file stops before the new one opens is not the end of the load.
 pub(super) fn load_finished(s: &player::State, url: Option<&str>, waited: Duration) -> bool {
     let ours = Some(s.path.as_str()) == url;
-    (s.playing && ours && (s.paused || !s.paused_for_cache)) || (s.idle && waited > LOAD_GRACE)
+    (s.playing && ours && (s.paused || !s.paused_for_cache)) || idle_failure(s, waited)
 }
 
 /// Loading the current video while mpv is still playing another one: the load never reached it.
@@ -817,14 +827,18 @@ impl GpuTube {
             // If mpv went idle while we were loading (or just after), the streams likely failed
             // (e.g. 403 on cached URLs). Drop the prefetch cache and retry once.
             if let (Some(s), Some(video), None, false) = (
-                state.filter(|s| s.idle && !s.ended && self.load_started.elapsed() > LOAD_GRACE),
+                state.filter(|s| !s.ended && idle_failure(s, self.load_started.elapsed())),
                 self.current.clone(),
                 &self.casting,
                 self.loading,
             ) {
                 if self.stall_retried.as_ref().is_none_or(|(id, _)| id != &video.id) {
                     self.stall_retried = Some((video.id.clone(), true));
-                    prefetch::reject_media(&video.id, &player::format_at(&self.settings, self.picked_quality()));
+                    prefetch::reject_track(
+                        &video.id,
+                        &player::format_at(&self.settings, self.picked_quality()),
+                        s.error.as_deref(),
+                    );
                     self.link_start = Some(s.position);
                     self.start(video, false);
                     cx.notify();
@@ -833,7 +847,7 @@ impl GpuTube {
                 // The retry did not load either: the video is gone (private, removed, or a live
                 // stream that ended). Hide the black mpv window and keep the thumbnail on screen.
                 // Wait for the retry itself: mpv still says idle until the new load starts.
-                if self.load_started.elapsed() > STALL {
+                if rejected(s) || self.load_started.elapsed() > STALL {
                     prefetch::forget(&video.id);
                     self.fail_playback(&video, FailureKind::Load, s.error.as_deref(), cx);
                     return;
@@ -870,7 +884,11 @@ impl GpuTube {
             ) {
                 if self.stall_retried.as_ref().is_none_or(|(id, _)| id != &video.id) {
                     self.stall_retried = Some((video.id.clone(), true));
-                    prefetch::reject_media(&video.id, &player::format_at(&self.settings, self.picked_quality()));
+                    prefetch::reject_track(
+                        &video.id,
+                        &player::format_at(&self.settings, self.picked_quality()),
+                        s.error.as_deref(),
+                    );
                     self.link_start = Some(s.position);
                     self.start(video, false);
                     cx.notify();
@@ -1317,6 +1335,9 @@ mod tests {
         let idle = player::State { idle: true, ..Default::default() };
         assert!(!load_finished(&idle, Some("stream"), waited(1)));
         assert!(load_finished(&idle, Some("stream"), waited(4)));
+        let refused = player::State { error: Some("HTTP error 403 (itag 303)".into()), ..idle };
+        assert!(!load_finished(&refused, Some("stream"), Duration::from_millis(100)));
+        assert!(load_finished(&refused, Some("stream"), waited(1)));
     }
 
     #[test]

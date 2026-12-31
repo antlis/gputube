@@ -723,6 +723,7 @@ fn replacement_commands(format: &str, url: &str, start: f64, paused: bool) -> Ve
     let mut batch = Vec::new();
     for cmd in [
         json!(["stop"]),
+        json!(["set_property", "user-data/gputube/stream-error", ""]),
         json!(["set_property", "ytdl-format", format]),
         json!(["set_property", "start", start.to_string()]),
         json!(["set_property", "sub-visibility", true]),
@@ -878,6 +879,7 @@ mod tests {
         }).collect();
         assert_eq!(commands, vec![
             json!(["stop"]),
+            json!(["set_property", "user-data/gputube/stream-error", ""]),
             json!(["set_property", "ytdl-format", "best"]),
             json!(["set_property", "start", "70.5"]),
             json!(["set_property", "sub-visibility", true]),

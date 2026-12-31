@@ -13,7 +13,7 @@ import unittest
 
 class Rejection(BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_error(int(self.path[1:]))
+        self.send_error(int(self.path[1:].split("?")[0]))
 
     def log_message(self, *args):
         pass
@@ -48,7 +48,12 @@ class StreamError(unittest.TestCase):
                                 if reply.get("request_id") == 1:
                                     return reply.get("data")
 
-                        for code, expected in [(403, "HTTP error 403"), (429, "HTTP error 429"), (404, "")]:
+                        for code, expected in [
+                            ("403", "HTTP error 403"),
+                            ("403?itag=303&example=private", "HTTP error 403 (itag 303)"),
+                            ("429", "HTTP error 429"),
+                            ("404", ""),
+                        ]:
                             command("loadfile", f"http://127.0.0.1:{server.server_port}/{code}")
                             deadline = time.monotonic() + 4
                             while time.monotonic() < deadline:
