@@ -132,6 +132,12 @@ impl GpuTextureFree {
         }
     }
 
+    /// The producer signaled the texture but no draw has sampled it yet.
+    /// This snapshot does not claim the texture or consume its semaphore.
+    pub fn is_unsampled(&self) -> bool {
+        self.inner.0.lock().unwrap().state == GpuTextureFreeState::Ready
+    }
+
     /// Mark the texture ready for the renderer to sample.
     pub fn set_ready(&self) {
         self.inner.0.lock().unwrap().state = GpuTextureFreeState::Ready;

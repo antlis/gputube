@@ -630,6 +630,15 @@ struct SharedState {
 }
 
 impl SharedState {
+    fn retire_on_refresh(&self) -> bool {
+        // A load can hide the player between adoption and submission. The
+        // adopted slot is no longer in ready, but its binary semaphore still
+        // has a signal that the hidden scene will never consume.
+        self.ready.is_some()
+            || self.pending_register.is_some()
+            || self.slots.iter().flatten().any(|slot| slot.free.is_unsampled())
+    }
+
     fn take_painted_wake(&mut self) -> bool {
         std::mem::take(&mut self.frame_wake)
             && self.ready.is_none()
@@ -1380,7 +1389,7 @@ fn run_render_loop(
                     if !state.visible || !state.refreshing {
                         continue;
                     }
-                    state.ready.is_some() || state.pending_register.is_some()
+                    state.retire_on_refresh()
                 };
                 if retire {
                     retire_slots(gl, &factory, &mut slots, &mut slots_size, &shared);
@@ -2146,6 +2155,29 @@ mod tests {
         state.stop = true;
         assert!(!can_prepare_frame(&state, false));
         assert!(!can_prepare_frame(&state, true));
+    }
+
+    #[test]
+    fn refresh_retires_adopted_frame_hidden_before_submission() {
+        let free = GpuTextureFree::new();
+        let mut state = SharedState::default();
+        state.slots[1] = Some(SlotMeta {
+            id: GpuTextureId(1),
+            width: 320,
+            height: 240,
+            free: free.clone(),
+        });
+        state.current = Some(1);
+        assert!(free.take_if_free());
+        free.set_ready();
+        assert!(state.retire_on_refresh());
+        assert!(!free.take_if_free()); // Never recycle a signaled semaphore.
+        free.mark_sampled();
+        assert!(!state.retire_on_refresh());
+        free.release_sampled();
+        assert!(!state.retire_on_refresh());
+        state.ready = Some(0);
+        assert!(state.retire_on_refresh());
     }
 
     #[test]

@@ -9,6 +9,7 @@ weston-screenshooter, Xwayland, xdotool, ffmpeg/ffprobe and a hardware Vulkan IC
 Run:  TEST_APP=target/debug/gputube GPUTUBE_GPU_ICD=/path/to/icd.json python3 tests/ui_gpu_linux.py
 Set E2E_GPU_POSTERS=1 for delayed playback, broken thumbnails and rapid switching.
 Set E2E_GPU_STRESS_SECONDS=300 for the isolated release-compatible Xwayland stress run instead.
+Set E2E_GPU_RECOVERY=1 for corrupt local downloads and resize recovery in release builds.
 Set E2E_GPU_HWDEC=vaapi to require direct VAAPI for the H.264 playback checks.
 Set WESTON=/path/to/weston if it is not on PATH. Screenshots go to E2E_GPU_OUT
 (default: e2e-artifacts/gpu) and the private test data is removed on exit.
@@ -830,6 +831,85 @@ def run_posters(rt, display, shot_env, icd, root, clip, out_dir):
         stop_proc(proc)
 
 
+def run_download_recovery(rt, display, shot_env, icd, root, clip, out_dir):
+    """A broken download must not strand the next video on a stale texture."""
+    make_fixture(root, clip)
+    data = root / "XDG_DATA_HOME/gputube"
+    first = json.loads((data / "history.json").read_text())["items"][0]["video"]
+    queue = [dict(first, id=f"r{i:010d}", title=f"Recovery {i}") for i in range(1, 7)]
+    (data / "up_next.json").write_text(json.dumps(queue))
+    downloads = []
+    for index, video in enumerate([first, *queue]):
+        path = root / f"clip-{index}.mp4"
+        if index % 2:
+            path.write_bytes(b"invalid mp4 data")
+        else:
+            os.link(clip, path)
+        downloads.append(dict(video=video, path=str(path)))
+    (data / "downloads.json").write_text(json.dumps(downloads))
+    env = app_env(root, rt, icd, clip, display=display)
+    del env["GPUTUBE_VIDEO_FIXTURE"]
+    env["DBUS_SESSION_BUS_ADDRESS"] = "disabled:"
+    proc, log = launch(root, env, "recovery")
+
+    def playing(index):
+        fields = status(env)
+        return (fields.get("state") == "playing"
+                and fields.get("title") == downloads[index]["video"]["title"]
+                and fields.get("video backend", "").startswith("gpu-texture")
+                and mpv_property(rt, proc, "path") == downloads[index]["path"]
+                and mpv_property(rt, proc, "time-pos") > 0)
+
+    try:
+        wait(lambda: status(env).get("state") == "idle", timeout=15)
+        wid = wait(lambda: sp.run(["xdotool", "search", "--onlyvisible", "--name", "GPUTube"],
+                                  env=env, capture_output=True, text=True).stdout.split()[-1:])[0]
+        time.sleep(1)
+        sp.run(["xdotool", "windowfocus", wid, "key", "--delay", "100", "g", "g", "Return"],
+               env=env, check=True)
+        wait(lambda: playing(0), timeout=15, interval=.2)
+        # Select the next good file immediately, in the retry window and
+        # after the 3 s load grace plus the 10 s stall timeout.
+        cases = [(0, (1000, 650)), (4, (900, 550)), (16, (1240, 800))]
+        for index, (delay, size) in enumerate(cases, 1):
+            cli(env, "next")
+            wait(lambda: status(env).get("state") == "idle"
+                 and mpv_property(rt, proc, "idle-active"), timeout=15, interval=.2)
+            time.sleep(delay)
+            fields = status(env)
+            assert fields["state"] == "idle", fields
+            assert int(fields["up next"]) == len(queue) - 2 * index + 1, fields
+            cli(env, "next")
+            wait(lambda: playing(2 * index), timeout=15, interval=.2)
+            verify_decoder(rt, proc, env)
+            start = mpv_property(rt, proc, "time-pos")
+            sp.run(["xdotool", "windowsize", wid, *map(str, size)], env=env, check=True)
+            wait(lambda: mpv_property(rt, proc, "time-pos") > start + 1, timeout=5)
+            geometry = sp.check_output(["xdotool", "getwindowgeometry", "--shell", wid],
+                                       env=env, text=True)
+            assert all(f"{key}={value}" in geometry.splitlines()
+                       for key, value in zip(("WIDTH", "HEIGHT"), size)), geometry
+            # A playing mpv clock can precede the first visible texture.
+            wait(lambda: verify_test_pattern(shot(shot_env, out_dir, f"recovered-{index}-playing")),
+                 timeout=3, interval=.1)
+            cli(env, "pause")
+            wait(lambda: status(env).get("state") == "paused", timeout=5)
+            for target in (22, 10):
+                verify_paused_seek(env, shot_env, out_dir, f"recovered-{index}-{target}", target)
+            cli(env, "play")
+            wait(lambda: playing(2 * index) and mpv_property(rt, proc, "time-pos") > 10.5)
+            print(f"PASS recovered clip {2 * index} at {size}", flush=True)
+        text = log.read_text()
+        assert "panicked" not in text and "GPU video failed" not in text, text
+        cli(env, "quit")
+        assert proc.wait(timeout=10) == 0
+    except Exception:
+        print(status(env), log.read_text()[-2000:], file=sys.stderr)
+        raise
+    finally:
+        stop_proc(proc)
+
+
 def run_stress(rt, display, icd, root, seconds):
     """Exercise local downloads in a disposable profile, including release builds."""
     clip = root / "stress.mp4"
@@ -1001,6 +1081,9 @@ def main():
                 run_stress(rt, display, icd, tmp / "stress", seconds)
                 return
             clip = make_clip(tmp)
+            if os.getenv("E2E_GPU_RECOVERY") == "1":
+                run_download_recovery(rt, display, shot_env, icd, tmp / "recovery", clip, OUT)
+                return
             if os.getenv("E2E_GPU_POSTERS") == "1":
                 run_posters(rt, display, shot_env, icd, tmp / "posters", clip, OUT)
                 return

@@ -969,6 +969,45 @@ pages cost up to 20 ms in that probe, so doing it after each frame or seek would
 hurt responsiveness. With cleanup enabled in the release build, 60 rapid 4K seeks
 reached 549 MiB RSS, then fell to 218 MiB within one second of idling.
 
+### Recovering after a broken local download
+
+Run the release-compatible check in a private Weston/Xwayland session.
+
+```sh
+TEST_APP=target/release/gputube E2E_GPU_HWDEC=vaapi E2E_GPU_RECOVERY=1 \
+  python3 -u tests/ui_gpu_linux.py
+```
+
+The test alternates corrupt MP4 files and valid local downloads. Once mpv
+is idle it selects Next immediately, after four seconds and after sixteen
+seconds. Those delays cover the initial failure, retry and timeout. Each
+successful load must match its title and path, use GPU textures and show the
+test pattern after a window resize. With playback paused, a white patch must
+appear at 22 seconds and disappear at 10 seconds. Playback must then resume.
+
+An earlier run on `b024f77` reported a paused position of 22 seconds while
+the patch was missing. The trace showed GPUI adopting sequence 94 just
+before the video was hidden. Blade never submitted that sequence. On the
+next load Blade submitted sequence 95 repeatedly (122 draws) while the
+producer waited for the other slot. The 50 ms recovery timer could only
+redraw the same picture.
+
+```text
+Producer signals texture → GPUI adopts it → Blade samples it → GPU releases it
+                                  │
+                        player hidden before draw
+                                  ↓
+                     ready signal remains unconsumed
+                                  ↓
+                  retire the pair on visibility refresh
+```
+
+The UI clears its ready index when it adopts a texture. The renderer tracks
+whether a draw has actually sampled the texture. On visibility refresh the
+producer now checks both pieces of information. If a signal is still waiting
+for a draw, it retires the pair instead of trying to reuse that signal.
+Ordinary playback and already sampled pairs keep the existing path.
+
 ### Playback and resource stress test
 
 Run this from the repository root in the development shell after a release build.
@@ -1030,6 +1069,38 @@ SIGTERM test also verified cleanup of the player and private compositor.
 These results cover a single local codec, driver and display path. They
 cannot rule out slow leaks or explain which buffers account for the higher
 baseline. No allocator or rendering policy was changed.
+
+#### Release verification after the hidden-frame fix
+
+[Resource samples](gpu-video-recovery-stress.csv) cover the patched release
+on Intel UHD 620 with direct VA-API, the default presentation mode, local
+1080p60 H.264 and private Weston/Xwayland. Frame tracing was off. Three
+separate recovery launches passed all nine corrupt-to-valid transitions,
+including 18 checks of the paused seek marker.
+
+The `soak-fixed` process completed 300 seconds of playback, 120 paused seeks
+and 20 fullscreen transitions. Across 59 playback samples, RSS rose from
+194.4 to 243.9 MiB. Two seconds after the seek burst it was 199.6 MiB.
+The playback samples had 57–60 file descriptors, 51–52 threads and four
+DRM clients. Recovery tests ran concurrently for part of this phase.
+The runner received SIGTERM after the switch-100 sample. The source of
+the signal is unknown. This run cannot verify shutdown.
+
+The independent `switch-fixed` run used `E2E_GPU_STRESS_SECONDS=15` and
+passed the complete sequence including 120 verified switches, five final
+seeks, resume, exit and socket cleanup.
+
+| Switches | Playing RSS MiB | Paused RSS MiB | Paused FDs | Threads | DRM clients | Driver resident MiB, paused |
+|---|---:|---:|---:|---:|---:|---:|
+| 40 | 309.2 | 260.9 | 53 | 51 | 4 | 212.6 |
+| 80 | 315.0 | 262.0 | 52 | 51 | 4 | 212.6 |
+| 120 | 314.8 | 262.8 | 53 | 51 | 4 | 214.6 |
+
+The final pause after five more seeks measured 261.7 MiB, compared with
+190.4 MiB after the first seek burst. No sustained descriptor, thread or
+DRM client growth appeared. The higher RSS after switching remains
+unexplained. To distinguish retained buffers from a slow leak, profile
+allocations at matched pauses and repeat with a fixed set of video IDs.
 
 ## Adaptive texture sizing results (before direct VAAPI)
 
