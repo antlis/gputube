@@ -759,6 +759,17 @@ pub enum ScrollbarMode {
     Always,
 }
 
+/// Presentation policy for embedded video. Decoding is configured independently.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoRendering {
+    #[default]
+    Automatic,
+    GpuTextures,
+    #[serde(other)]
+    Native,
+}
+
 pub(crate) use super::accent::AccentColor;
 
 /// Where the workspace tab strip sits around the main panes.
@@ -893,6 +904,7 @@ pub struct Settings {
     /// Skip AV1, which many GPUs can't decode in hardware.
     pub prefer_hw_codecs: bool,
     pub hwdec: bool,
+    pub video_rendering: VideoRendering,
     /// Resolve videos before they are played (the one under the pointer, the next one).
     pub prefetch: bool,
     /// mpv's own on-screen controls and key bindings over the video (off: only the app's).
@@ -1015,6 +1027,7 @@ impl Default for Settings {
             // auto-safe falls back to the CPU when the GPU can't decode a video.
             prefer_hw_codecs: true,
             hwdec: true,
+            video_rendering: VideoRendering::default(),
             prefetch: true,
             native_controls: false,
             video_controls: true,

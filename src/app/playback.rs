@@ -104,6 +104,22 @@ pub(crate) fn playback_error_report(video: &Video, error: &PlaybackError) -> Str
     out
 }
 
+/// A wake can outlive its mpv instance. Accept only a live snapshot of the
+/// displayed file. Leave position, actions and other state for the regular tick.
+pub(super) fn confirm_pause(
+    current: &mut player::State,
+    sample: &player::State,
+    native_source: Option<&str>,
+) -> bool {
+    // SABR replaces the transport path with the YouTube URL on regular ticks.
+    let expected = native_source.unwrap_or(&current.path);
+    if !sample.playing || sample.idle || sample.path.is_empty() || sample.path != expected {
+        return false;
+    }
+    current.paused = sample.paused;
+    true
+}
+
 /// Bound startup IPC only. Slow connections fall back to the normal cadence.
 pub(super) fn poll_delay(loading: bool, elapsed: Duration, until_tick: Duration) -> Duration {
     if !loading || elapsed >= Duration::from_secs(3) { return until_tick; }
@@ -121,12 +137,22 @@ pub(super) fn load_result(state: Option<&player::State>, url: Option<&str>) -> &
     }
 }
 
+// mpv reports the HTTP status only after end-file confirms failure.
+// Allow a short window for a replacement command to clear the previous status.
+fn rejected(s: &player::State) -> bool {
+    s.error.as_deref().is_some_and(|e| e.starts_with("HTTP error 403"))
+}
+
+fn idle_failure(s: &player::State, waited: Duration) -> bool {
+    s.idle && (waited > LOAD_GRACE || (rejected(s) && waited >= Duration::from_millis(500)))
+}
+
 /// Whether the load of the video at `url` is over: it is playing (or paused after opening) with
 /// a frame, or the player went idle after the load grace (the load failed). A transient idle
 /// while the old file stops before the new one opens is not the end of the load.
 pub(super) fn load_finished(s: &player::State, url: Option<&str>, waited: Duration) -> bool {
     let ours = Some(s.path.as_str()) == url;
-    (s.playing && ours && (s.paused || !s.paused_for_cache)) || (s.idle && waited > LOAD_GRACE)
+    (s.playing && ours && (s.paused || !s.paused_for_cache)) || idle_failure(s, waited)
 }
 
 /// Loading the current video while mpv is still playing another one: the load never reached it.
@@ -234,27 +260,30 @@ impl GpuTube {
     pub(crate) fn sync_embed(&mut self) {
         let menu_over_player = self.video_menu.as_ref().is_some_and(|m| m.2);
         let cut_hole = menu_over_player;
+        let in_scene = self.embed.as_ref().is_some_and(|e| e.borrow().draws_in_gpui());
         let can_overlay = self.embed.as_ref().is_some_and(|e| e.borrow().can_overlay());
-        let visible = self.player.alive()
+        let base_visible = self.player.alive()
             && !(self.loading && self.hide_while_loading)
             && self.playback_error.is_none()
-            && (self.picker.is_none() || self.picker_side)
-            && !self.quick_jump
-            && !self.show_keys
             && !self.pip
-            // On X11 the menu cuts its rectangle out of the video window instead, so the video
-            // keeps playing and the menu is drawn over it.
-            && !(menu_over_player && !can_overlay)
             && self.casting.is_none()
-            && !self.lower_full
-            && (!self.right_collapsed || self.picker_side)
-            // GPUI dialogs and the connect screen are overlays; a native child window would
-            // float above them.
-            && !self.download_confirm_open()
-            && !self.welcome_visible()
             // Audio only: keep showing the thumbnail.
             && !self.settings.audio_only
             && self.picked_quality() != Some(0);
+        let visible = base_visible
+            && (in_scene
+                || ((self.picker.is_none() || self.picker_side)
+                    && !self.quick_jump
+                    && !self.show_keys
+                    // On X11 the menu cuts its rectangle out of the video window instead, so the video
+                    // keeps playing and the menu is drawn over it.
+                    && !(menu_over_player && !can_overlay)
+                    && !self.lower_full
+                    && (!self.right_collapsed || self.picker_side)
+                    // GPUI dialogs and the connect screen are overlays; a native child window would
+                    // float above them.
+                    && !self.download_confirm_open()
+                    && !self.welcome_visible()));
         if let Some(e) = &self.embed {
             let mut e = e.borrow_mut();
             if !cut_hole {
@@ -461,6 +490,20 @@ impl GpuTube {
         if self.loading && yt::timing_on() {
             yt::timing(&format!("playback attempt={} result=replaced", self.load_attempt), self.load_requested);
         }
+        // An HDR restart stays native for this video. A different video gets
+        // a fresh texture host, including when both hosts run in-process.
+        if self
+            .gpu_hdr_video
+            .as_ref()
+            .is_some_and(|id| id != &video.id)
+        {
+            self.player.stop();
+            if let Some(old) = self.embed.take() {
+                old.borrow_mut().set_visible(false);
+            }
+            self.gpu_hdr_video = None;
+            self.gpu_fallback = None;
+        }
         self.playback_error = None;
         // A restart of the same video is a new playback, not the end already handled.
         self.ended = None;
@@ -477,6 +520,12 @@ impl GpuTube {
         }
         // Fetch the captions ahead of the first view of the transcript or subtitles.
         self.subs_wanted = (self.settings.subtitles || self.settings.transcript).then(|| video.id.clone());
+        // Hide the outgoing picture before even a deferred SABR handoff.
+        if self.current.as_ref().is_some_and(|old| old.id != video.id)
+            && let Some(embed) = &self.embed
+        {
+            embed.borrow_mut().set_visible(false);
+        }
         self.player.native = None;
         if self.try_native(&video, paused) {
             self.current = Some(video);
@@ -538,13 +587,67 @@ impl GpuTube {
         }
     }
 
-    fn dispatch(&mut self, video: Video, paused: bool) {
+    /// Restart once on native playback, keeping the current position.
+    pub(crate) fn fallback_gpu(&mut self, reason: platform::GpuFallback, cx: &mut Context<Self>) {
+        self.gpu_fallback = Some(match reason {
+            platform::GpuFallback::Hdr(message) => {
+                self.gpu_hdr_video = self.current.as_ref().map(|video| video.id.clone());
+                eprintln!("gputube: {message}");
+                message
+            }
+            platform::GpuFallback::Failure(error) => {
+                self.gpu_opt_in = false;
+                eprintln!("gputube: GPU video failed ({error}); switching to native playback");
+                error
+            }
+        });
+        // Reset the in-process player before cleanup marks its host dead.
+        // Otherwise polling can keep checking that host instead of native mpv.
+        self.player.stop();
+        if let Some(old) = self.embed.take() {
+            if let Some(cleanup) = old.borrow_mut().cleanup() {
+                self.gpu_cleanups.push(cleanup);
+            }
+        }
+        let (embed, reason) =
+            Embed::new(false, self.gpu_wake.clone(), self.wake_poll.clone(), None);
+        if let Some(reason) = reason {
+            self.gpu_fallback = Some(reason);
+        }
+        self.embed = embed.map(|e| Rc::new(RefCell::new(e)));
+        let paused = self.state.as_ref().is_some_and(|s| s.paused);
+        let position = self.state.as_ref().map(|s| s.position).or_else(|| {
+            self.current.as_ref().map(|v| self.history.position(&v.id))
+        });
+        if let Some(video) = self.current.clone() {
+            self.link_start = position;
+            self.start(video, paused);
+        }
+        self.sync_embed();
+        cx.notify();
+    }
+
+    fn init_embed(&mut self) {
         if self.embed.is_none() {
-            self.embed = Embed::new().map(|e| Rc::new(RefCell::new(e)));
+            let (embed, fallback) = Embed::new(
+                self.gpu_opt_in && self.gpu_hdr_video.is_none(),
+                self.gpu_wake.clone(),
+                self.wake_poll.clone(),
+                self.gpu_uuid,
+            );
+            if let Some(reason) = fallback {
+                self.gpu_opt_in = false;
+                self.gpu_fallback = Some(reason);
+            }
+            self.embed = embed.map(|e| Rc::new(RefCell::new(e)));
             if self.embed.is_none() {
                 eprintln!("gputube: can't create a video window, using mpv's own window");
             }
         }
+    }
+
+    fn dispatch(&mut self, video: Video, paused: bool) {
+        self.init_embed();
         if let Some(e) = &self.embed {
             e.borrow_mut().set_input_transparent(false);
         }
@@ -552,7 +655,9 @@ impl GpuTube {
         let host = self.embed.as_ref().filter(|_| !self.pip).and_then(|e| e.borrow().host());
         let wid = self.embed.as_ref().filter(|_| !self.pip).and_then(|e| {
             // mpv keeps its window unmapped if ours is hidden when it starts.
-            e.borrow_mut().set_visible(true);
+            if !e.borrow().draws_in_gpui() {
+                e.borrow_mut().set_visible(true);
+            }
             e.borrow().id()
         });
         self.casting = None;
@@ -722,14 +827,18 @@ impl GpuTube {
             // If mpv went idle while we were loading (or just after), the streams likely failed
             // (e.g. 403 on cached URLs). Drop the prefetch cache and retry once.
             if let (Some(s), Some(video), None, false) = (
-                state.filter(|s| s.idle && !s.ended && self.load_started.elapsed() > LOAD_GRACE),
+                state.filter(|s| !s.ended && idle_failure(s, self.load_started.elapsed())),
                 self.current.clone(),
                 &self.casting,
                 self.loading,
             ) {
                 if self.stall_retried.as_ref().is_none_or(|(id, _)| id != &video.id) {
                     self.stall_retried = Some((video.id.clone(), true));
-                    prefetch::reject_media(&video.id, &player::format_at(&self.settings, self.picked_quality()));
+                    prefetch::reject_track(
+                        &video.id,
+                        &player::format_at(&self.settings, self.picked_quality()),
+                        s.error.as_deref(),
+                    );
                     self.link_start = Some(s.position);
                     self.start(video, false);
                     cx.notify();
@@ -738,7 +847,7 @@ impl GpuTube {
                 // The retry did not load either: the video is gone (private, removed, or a live
                 // stream that ended). Hide the black mpv window and keep the thumbnail on screen.
                 // Wait for the retry itself: mpv still says idle until the new load starts.
-                if self.load_started.elapsed() > STALL {
+                if rejected(s) || self.load_started.elapsed() > STALL {
                     prefetch::forget(&video.id);
                     self.fail_playback(&video, FailureKind::Load, s.error.as_deref(), cx);
                     return;
@@ -775,7 +884,11 @@ impl GpuTube {
             ) {
                 if self.stall_retried.as_ref().is_none_or(|(id, _)| id != &video.id) {
                     self.stall_retried = Some((video.id.clone(), true));
-                    prefetch::reject_media(&video.id, &player::format_at(&self.settings, self.picked_quality()));
+                    prefetch::reject_track(
+                        &video.id,
+                        &player::format_at(&self.settings, self.picked_quality()),
+                        s.error.as_deref(),
+                    );
                     self.link_start = Some(s.position);
                     self.start(video, false);
                     cx.notify();
@@ -1058,9 +1171,7 @@ impl GpuTube {
             return;
         }
         let Some(video) = self.current.clone() else { return };
-        if self.embed.is_none() {
-            self.embed = Embed::new().map(|e| Rc::new(RefCell::new(e)));
-        }
+        self.init_embed();
         if self.embed.is_some() {
             self.start(video, true);
             self.preloaded = true;
@@ -1077,6 +1188,69 @@ mod tests {
 
     fn buffering() -> player::State {
         player::State { path: "stream".into(), paused_for_cache: true, duration: 60., ..Default::default() }
+    }
+
+    #[test]
+    fn pause_confirmation_only_updates_the_current_files_pause_flag() {
+        let mut current = player::State {
+            path: "current".into(),
+            playing: true,
+            position: 15.,
+            ..Default::default()
+        };
+        let original = current.clone();
+        let mut sample = player::State {
+            paused: true,
+            position: 18.,
+            action: "next".into(),
+            ..current.clone()
+        };
+        assert!(confirm_pause(&mut current, &sample, None));
+        assert_eq!(
+            current,
+            player::State {
+                paused: true,
+                ..original.clone()
+            }
+        );
+        sample.paused = false;
+        assert!(confirm_pause(&mut current, &sample, None));
+        assert_eq!(current, original);
+
+        sample.paused = true;
+        let stream = player::State {
+            path: "edl://stream".into(),
+            ..sample.clone()
+        };
+        assert!(!confirm_pause(&mut current, &stream, Some("edl://other")));
+        assert!(!confirm_pause(&mut current, &sample, Some(&stream.path)));
+        assert_eq!(current, original);
+        let mut native = original.clone();
+        assert!(confirm_pause(&mut native, &stream, Some(&stream.path)));
+        assert!(native.paused);
+        assert_eq!(native.path, original.path);
+
+        for invalid in [
+            player::State {
+                path: "replaced".into(),
+                ..sample.clone()
+            },
+            player::State {
+                path: String::new(),
+                ..sample.clone()
+            },
+            player::State {
+                playing: false,
+                ..sample.clone()
+            },
+            player::State {
+                idle: true,
+                ..sample
+            },
+        ] {
+            assert!(!confirm_pause(&mut current, &invalid, None));
+            assert_eq!(current, original);
+        }
     }
 
     #[test]
@@ -1161,6 +1335,9 @@ mod tests {
         let idle = player::State { idle: true, ..Default::default() };
         assert!(!load_finished(&idle, Some("stream"), waited(1)));
         assert!(load_finished(&idle, Some("stream"), waited(4)));
+        let refused = player::State { error: Some("HTTP error 403 (itag 303)".into()), ..idle };
+        assert!(!load_finished(&refused, Some("stream"), Duration::from_millis(100)));
+        assert!(load_finished(&refused, Some("stream"), waited(1)));
     }
 
     #[test]

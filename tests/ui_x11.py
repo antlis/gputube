@@ -265,7 +265,7 @@ class Session:
     def __init__(self, root, theme, out_dir, compact=True, with_playlists=False, label=None,
                  split=0.45, extra_history=0, reduce_motion=True, with_channels=False, with_live=False,
                  tab_position="top", vertical_tabs="compact", with_comments=False, comments_cookie=True,
-                 with_downloads=False, screen=SCREEN, slow_history=False, args=()):
+                 with_downloads=False, screen=SCREEN, slow_history=False, args=(), extra_env=None):
         self.root = root
         self.theme = theme
         self.compact = compact
@@ -283,6 +283,7 @@ class Session:
         self.screen = screen
         self.slow_history = slow_history
         self.args = list(args)
+        self.extra_env = dict(extra_env or {})
         self.history_path = root / "XDG_DATA_HOME/gputube/history.json"
         self.history_json = None
         self.label = label or f"{theme}-{'compact' if compact else 'comfortable'}"
@@ -365,6 +366,7 @@ echo "FILE $out"
             env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
         env.update(LIBGL_ALWAYS_SOFTWARE="1", DBUS_SESSION_BUS_ADDRESS="disabled:",
                    I3SOCK=str(root / "i3.sock"), GPUTUBE_TIMING="1")
+        env.update(self.extra_env)
         icd = env.get("VK_ICD_FILENAMES")
         if not icd:
             candidates = [Path("/usr/share/vulkan/icd.d/lvp_icd.x86_64.json")]
@@ -2510,6 +2512,28 @@ def startup_marker_ms(root, name):
     return int(match.group(1)) if match else None
 
 
+def run_gpu_fallback_case(theme, root, out_dir):
+    """Opting into the experimental GPU path on software Vulkan falls back cleanly."""
+    label = f"{theme}-gpu-fallback"
+    screenshots = []
+    case = dict(name=label, title=f"{theme.capitalize()} GPU video falls back on software Vulkan",
+                status="passed", duration_ms=0, screenshots=screenshots, video=None)
+    session = Session(root, theme, out_dir, True, False, label=label, reduce_motion=True,
+                      extra_env={"GPUTUBE_GPU_VIDEO": "1"})
+    try:
+        with session:
+            res = sp.run([str(APP), "status"], env=session.env, capture_output=True, text=True, timeout=10)
+            assert res.returncode == 0, f"{label}: status failed: {res.stderr.strip()}"
+            assert "video fallback: software Vulkan device" in res.stdout, f"{label}: {res.stdout!r}"
+            assert "GPU video unavailable" in startup_log(root), f"{label}: missing fallback log"
+            assert "panicked at" not in startup_log(root), f"{label}: app panicked"
+            screenshots.append(session.save(f"{label}.png"))
+    except Exception as e:
+        case["status"] = "failed"
+        case["error"] = f"{type(e).__name__}: {e}"
+    return case
+
+
 def run_startup_case(theme, root, out_dir):
     """Startup timing markers, slow history, and an early navigation key."""
     palette = THEMES[theme]
@@ -2631,6 +2655,7 @@ def main():
                                  ("comments-readonly", run_comments_readonly_case),
                                  ("accent", run_accent_case),
                                  ("accent-narrow", run_accent_narrow_case),
+                                 ("gpu-fallback", run_gpu_fallback_case),
                                  ("startup", run_startup_case),
                                  ("startup-launch", run_startup_launch_case)):
                 started = time.monotonic()

@@ -5,6 +5,7 @@
 
 #[cfg(target_os = "linux")]
 use x11rb::connection::Connection;
+use crate::platform::VideoHost;
 #[cfg(target_os = "linux")]
 use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
 #[cfg(target_os = "linux")]
@@ -651,6 +652,8 @@ impl Drop for Win32Video {
 /// available, an owned Win32 popup over the player pane on Windows, or mpv's own window elsewhere.
 pub enum Embed {
     #[cfg(target_os = "linux")]
+    Gpu(crate::platform::gpu_video::GpuVideo),
+    #[cfg(target_os = "linux")]
     X11(X11Video),
     #[cfg(target_os = "linux")]
     Wayland(crate::platform::embed_wayland::WaylandVideo),
@@ -697,18 +700,49 @@ pub fn set_window(_: &gpui::Window) {}
 #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 impl Embed {
     /// None if there is no window to put the video in yet (X11: not in the window manager's list).
-    pub fn new() -> Option<Self> {
+    /// The second value explains why the opt-in GPU path fell back to the native window.
+    pub fn cleanup(&mut self) -> Option<crate::platform::GpuShutdown> {
+        #[cfg(target_os = "linux")]
+        if let Self::Gpu(video) = self {
+            return Some(video.begin_shutdown());
+        }
+        None
+    }
+
+    pub fn new(
+        gpu: bool,
+        wake: async_channel::Sender<()>,
+        wake_poll: async_channel::Sender<()>,
+        gpu_uuid: Option<[u8; 16]>,
+    ) -> (Option<Self>, Option<String>) {
+        let _ = (&wake, &wake_poll, gpu_uuid);
+        #[cfg(not(target_os = "linux"))]
+        let fallback = gpu.then(|| "GPU video textures are not implemented on this platform".to_string());
+        #[cfg(target_os = "linux")]
+        let mut fallback = None;
+        #[cfg(target_os = "linux")]
+        if gpu {
+            match crate::platform::gpu_video::GpuVideo::new(wake, wake_poll, gpu_uuid) {
+                Ok(video) => return (Some(Self::Gpu(video)), fallback),
+                Err(e) => {
+                    eprintln!("gputube: GPU video unavailable ({e}); using native playback");
+                    fallback = Some(e);
+                }
+            }
+        }
         #[cfg(target_os = "linux")]
         {
             if let Some(x) = X11Video::new() {
-                return Some(Self::X11(x));
+                return (Some(Self::X11(x)), fallback);
             }
             // Under Wayland the app plays the video itself, with libmpv, into a subsurface (see
             // `embed_wayland`). Without libmpv or EGL it says so once and mpv opens its own window.
             static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-            let &(display, surface) = WAYLAND_WINDOW.get()?;
+            let Some(&(display, surface)) = WAYLAND_WINDOW.get() else {
+                return (None, fallback);
+            };
             if FAILED.load(std::sync::atomic::Ordering::Relaxed) {
-                return None;
+                return (None, fallback);
             }
             let video = crate::platform::libmpv::LibMpv::load()
                 .map_err(|e| eprintln!("gputube: the video can't play inside the window under Wayland ({e}); mpv opens its own window"))
@@ -717,14 +751,14 @@ impl Embed {
             if video.is_none() {
                 FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
             }
-            video.map(Self::Wayland)
+            (video.map(Self::Wayland), fallback)
         }
         #[cfg(windows)]
         {
-            return Win32Video::new().map(Self::Win32);
+            return (Win32Video::new().map(Self::Win32), fallback);
         }
         #[cfg(not(any(target_os = "linux", windows)))]
-        Some(Self::OwnWindow)
+        (Some(Self::OwnWindow), fallback)
     }
 
     /// Keep mpv clipped while hidden, then give GPUI one complete paint before
@@ -781,6 +815,8 @@ impl Embed {
     pub fn id(&self) -> Option<u32> {
         match self {
             #[cfg(target_os = "linux")]
+            Self::Gpu(_) => None,
+            #[cfg(target_os = "linux")]
             Self::X11(x) => Some(x.id()),
             #[cfg(target_os = "linux")]
             Self::Wayland(_) => None,
@@ -791,9 +827,11 @@ impl Embed {
         }
     }
 
-    /// Where to start mpv in this process (Wayland); None when mpv draws into a child window.
-    pub fn host(&self) -> Option<std::sync::Arc<crate::platform::Host>> {
+    /// Where to start mpv in this process (Wayland or GPU scene); None when mpv draws into a child window.
+    pub fn host(&self) -> Option<std::sync::Arc<dyn VideoHost>> {
         match self {
+            #[cfg(target_os = "linux")]
+            Self::Gpu(v) => Some(v.host()),
             #[cfg(target_os = "linux")]
             Self::X11(_) => None,
             #[cfg(target_os = "linux")]
@@ -808,6 +846,8 @@ impl Embed {
     /// Position in device pixels relative to the app's window; `scale` is the window's scale factor.
     pub fn place(&mut self, x: i32, y: i32, w: u32, h: u32, scale: f32, clip_to_previous: bool) {
         match self {
+            #[cfg(target_os = "linux")]
+            Self::Gpu(v) => v.place(x, y, w, h, scale),
             #[cfg(target_os = "linux")]
             Self::X11(v) => v.place(x, y, w, h, clip_to_previous),
             #[cfg(target_os = "linux")]
@@ -832,6 +872,8 @@ impl Embed {
     pub fn video_point(&self, x: f32, y: f32, scale: f32) -> (i32, i32) {
         match self {
             #[cfg(target_os = "linux")]
+            Self::Gpu(v) => v.video_point(x, y, scale),
+            #[cfg(target_os = "linux")]
             Self::X11(v) => ((x * scale).round() as i32 - v.origin().0, (y * scale).round() as i32 - v.origin().1),
             #[cfg(target_os = "linux")]
             Self::Wayland(v) => v.video_point(x, y, scale),
@@ -842,22 +884,27 @@ impl Embed {
         }
     }
 
-    pub fn origin(&self) -> (i32, i32) {
+    /// Convert a point in mpv's video coordinates to window device pixels.
+    pub fn window_point(&self, at: (f64, f64)) -> (f64, f64) {
         match self {
             #[cfg(target_os = "linux")]
-            Self::X11(v) => v.origin(),
+            Self::Gpu(v) => v.window_point(at),
             #[cfg(target_os = "linux")]
-            Self::Wayland(v) => v.origin(),
+            Self::X11(v) => { let (ox, oy) = v.origin(); (ox as f64 + at.0, oy as f64 + at.1) }
+            #[cfg(target_os = "linux")]
+            Self::Wayland(v) => { let (ox, oy) = v.origin(); (ox as f64 + at.0, oy as f64 + at.1) }
             #[cfg(windows)]
-            Self::Win32(v) => v.origin(),
+            Self::Win32(v) => { let (ox, oy) = v.origin(); (ox as f64 + at.0, oy as f64 + at.1) }
             #[cfg(not(any(target_os = "linux", windows)))]
-            Self::OwnWindow => (0, 0),
+            Self::OwnWindow => at,
         }
     }
 
     /// Cut `hole` (window device pixels) out of the video window so menus can draw over it.
     pub fn set_hole(&mut self, hole: Option<(i32, i32, u32, u32)>) {
         match self {
+            #[cfg(target_os = "linux")]
+            Self::Gpu(_) => {}
             #[cfg(target_os = "linux")]
             Self::X11(v) => v.set_hole(hole),
             #[cfg(target_os = "linux")]
@@ -873,6 +920,8 @@ impl Embed {
     pub fn can_overlay(&self) -> bool {
         match self {
             #[cfg(target_os = "linux")]
+            Self::Gpu(_) => true,
+            #[cfg(target_os = "linux")]
             Self::X11(v) => v.can_overlay(),
             #[cfg(target_os = "linux")]
             Self::Wayland(_) => false,
@@ -887,6 +936,8 @@ impl Embed {
     pub fn bounds(&self) -> (i32, i32, u32, u32) {
         match self {
             #[cfg(target_os = "linux")]
+            Self::Gpu(v) => v.bounds(),
+            #[cfg(target_os = "linux")]
             Self::X11(v) => v.bounds(),
             #[cfg(target_os = "linux")]
             Self::Wayland(v) => v.bounds(),
@@ -899,6 +950,8 @@ impl Embed {
 
     pub fn set_visible(&mut self, visible: bool) {
         match self {
+            #[cfg(target_os = "linux")]
+            Self::Gpu(v) => v.set_visible(visible),
             #[cfg(target_os = "linux")]
             Self::X11(v) => v.set_visible(visible),
             #[cfg(target_os = "linux")]
@@ -914,7 +967,7 @@ impl Embed {
     pub fn hides_mapped(&self) -> bool {
         match self {
             #[cfg(target_os = "linux")]
-            Self::X11(_) | Self::Wayland(_) => true,
+            Self::Gpu(_) | Self::X11(_) | Self::Wayland(_) => true,
             #[cfg(windows)]
             Self::Win32(_) => false,
             #[cfg(not(any(target_os = "linux", windows)))]
@@ -922,9 +975,67 @@ impl Embed {
         }
     }
 
+    /// Whether the video is drawn inside GPUI's scene (and can be overlaid by GPUI elements).
+    pub fn draws_in_gpui(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            matches!(self, Self::Gpu(_))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
+    /// mpv can confirm the load before the first texture is ready to paint.
+    pub fn waiting_for_picture(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Self::Gpu(v) = self {
+            return v.waiting_for_picture();
+        }
+        false
+    }
+
+    /// Paint the GPU-backed video into the current GPUI scene.
+    pub fn paint_gpu_video(&mut self, window: &mut gpui::Window, bounds: gpui::Bounds<gpui::Pixels>) {
+        #[cfg(target_os = "linux")]
+        if let Self::Gpu(v) = self {
+            v.paint(window, bounds);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (window, bounds);
+    }
+
+    /// Why the GPU video path failed (none for native playback).
+    pub fn gpu_error(&self) -> Option<super::GpuFallback> {
+        #[cfg(target_os = "linux")]
+        if let Self::Gpu(v) = self {
+            return v.error();
+        }
+        None
+    }
+
+    /// Human-readable active video backend (and GPU details when active).
+    pub fn diagnostic(&self) -> String {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Gpu(v) => v.diagnostic(),
+            #[cfg(target_os = "linux")]
+            Self::X11(_) => "native-x11".to_string(),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(_) => "native-wayland".to_string(),
+            #[cfg(windows)]
+            Self::Win32(_) => "native-win32".to_string(),
+            #[cfg(not(any(target_os = "linux", windows)))]
+            Self::OwnWindow => "mpv-window".to_string(),
+        }
+    }
+
     /// Let the pointer and keys pass through the video window to the app.
     pub fn set_input_transparent(&mut self, on: bool) {
         match self {
+            #[cfg(target_os = "linux")]
+            Self::Gpu(_) => {}
             #[cfg(target_os = "linux")]
             Self::X11(v) => v.set_input_transparent(on),
             #[cfg(target_os = "linux")]

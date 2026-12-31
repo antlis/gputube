@@ -760,7 +760,23 @@ impl GpuTube {
         };
         let compact = self.settings.compact_rows;
         let row_h = video_row_h(compact);
-        let remaining = in_continue.then(|| video.duration.zip(Some(resume)).map(|(d, p)| (d - p).max(0.))).flatten()
+        let updating = playing
+            && !finished
+            && self
+                .embed
+                .as_ref()
+                .is_some_and(|e| e.borrow().draws_in_gpui());
+        let countdown = video
+            .duration
+            .filter(|d| updating && in_continue && *d > 0.);
+        let remaining = (in_continue && countdown.is_none())
+            .then(|| {
+                video
+                    .duration
+                    .zip(Some(resume))
+                    .map(|(d, p)| (d - p).max(0.))
+            })
+            .flatten()
             .filter(|r| *r > 0.5)
             .map(|r| format!("{} left", fmt_duration(r)));
         let action = {
@@ -890,7 +906,25 @@ impl GpuTube {
                             .child(thumb),
                     )
                     .when_some(progress.filter(|_| !video.live), |d, p| {
-                        d.child(div().absolute().bottom_0().left_0().h(px(3.)).w(px(THUMB_W * p)).bg(themed(ACCENT_TEXT)))
+                        if updating && let Some(duration) = video.duration.filter(|d| *d > 0.) {
+                            return d.child(
+                                super::video::progress_fill(resume, duration)
+                                    .absolute()
+                                    .bottom_0()
+                                    .left_0()
+                                    .h(px(3.))
+                                    .w(px(THUMB_W)),
+                            );
+                        }
+                        d.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .h(px(3.))
+                                .w(px(THUMB_W * p))
+                                .bg(themed(ACCENT_TEXT)),
+                        )
                     })
                     .when_some(video.duration.filter(|_| !video.live), |d, secs| {
                         d.child(
@@ -1008,7 +1042,29 @@ impl GpuTube {
                                         ),
                                 )
                             })
-                            .child(div().flex_1().min_w_0().text_size(px(TEXT_META)).text_color(themed(MUTED)).truncate().child(meta)),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(TEXT_META))
+                                    .text_color(themed(MUTED))
+                                    .truncate()
+                                    .child(meta),
+                            )
+                            .when_some(countdown, |d, duration| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(TEXT_META))
+                                        .text_color(themed(MUTED))
+                                        .child(super::video::playback_clock(
+                                            resume,
+                                            move |seconds| {
+                                                format!("{} left", fmt_duration(duration - seconds))
+                                            },
+                                        )),
+                                )
+                            }),
                     )
                     .when(!dates.is_empty(), |d| d.child(div().text_size(px(TEXT_META)).text_color(themed(MUTED)).truncate().child(dates))),
             )

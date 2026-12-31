@@ -26,22 +26,26 @@ struct Choice {
     audio_only: bool,
     max_height: Option<u32>,
     skip_av1: bool,
+    avoid_video: Option<u64>,
     prefer_m4a: bool,
 }
 
 fn choice(format: &str) -> Option<Choice> {
     if format.starts_with("bestaudio") {
-        return Some(Choice { audio_only: true, max_height: None, skip_av1: false, prefer_m4a: format.contains("ext=m4a") });
+        return Some(Choice { audio_only: true, max_height: None, skip_av1: false, avoid_video: None, prefer_m4a: format.contains("ext=m4a") });
     }
     if !(format.starts_with("bestvideo") || format.starts_with("best[") || format == "best") {
         return None;
     }
+    let avoid_video = format.split_once("[format_id!=")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .and_then(|(id, _)| id.trim_matches('"').parse().ok());
     let max_height = ["height<=?", "height<="].iter().find_map(|needle| {
         let rest = format.split_once(needle)?.1;
         let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
         digits.parse::<u32>().ok().filter(|h| *h > 0)
     });
-    Some(Choice { audio_only: false, max_height, skip_av1: format.contains("vcodec!^=av01"), prefer_m4a: false })
+    Some(Choice { audio_only: false, max_height, skip_av1: format.contains("vcodec!^=av01"), avoid_video, prefer_m4a: format.contains("bestaudio[ext=m4a]") })
 }
 
 fn now_secs() -> u64 {
@@ -505,7 +509,13 @@ fn pick<'a>(fmts: &'a [Fmt], c: Choice, audio_pick: Option<&str>) -> Option<(&'a
         .filter(|f| !f.audio && !f.url.is_empty() && f.width > 0 && f.height > 0)
         .filter(|f| c.max_height.is_none_or(|h| f.height <= h))
         .filter(|f| !(c.skip_av1 && is_av1(f)))
-        .max_by(|a, b| a.height.cmp(&b.height).then(a.fps.total_cmp(&b.fps)).then(a.bitrate.cmp(&b.bitrate)))?;
+        .max_by(|a, b| {
+            (Some(a.itag) != c.avoid_video)
+                .cmp(&(Some(b.itag) != c.avoid_video))
+                .then(a.height.cmp(&b.height))
+                .then(a.fps.total_cmp(&b.fps))
+                .then(a.bitrate.cmp(&b.bitrate))
+        })?;
     audio.map(|a| (video, Some(a)))
 }
 
@@ -888,16 +898,19 @@ mod tests {
 
     #[test]
     fn format_choices_are_recognized() {
-        assert_eq!(choice("bestaudio/best"), Some(Choice { audio_only: true, max_height: None, skip_av1: false, prefer_m4a: false }));
+        let retry = choice("bestvideo[height<=?720]+bestaudio[ext=m4a]/best").unwrap();
+        assert!(retry.prefer_m4a && !retry.audio_only);
+        assert_eq!(retry.max_height, Some(720));
+        assert_eq!(choice("bestaudio/best"), Some(Choice { audio_only: true, max_height: None, skip_av1: false, avoid_video: None, prefer_m4a: false }));
         assert_eq!(
             choice("bestaudio[ext=m4a]/bestaudio"),
-            Some(Choice { audio_only: true, max_height: None, skip_av1: false, prefer_m4a: true })
+            Some(Choice { audio_only: true, max_height: None, skip_av1: false, avoid_video: None, prefer_m4a: true })
         );
         assert_eq!(
             choice("bestvideo[height<=?720][vcodec!^=av01]+bestaudio/bestvideo[height<=?720]+bestaudio"),
-            Some(Choice { audio_only: false, max_height: Some(720), skip_av1: true, prefer_m4a: false })
+            Some(Choice { audio_only: false, max_height: Some(720), skip_av1: true, avoid_video: None, prefer_m4a: false })
         );
-        assert_eq!(choice("best"), Some(Choice { audio_only: false, max_height: None, skip_av1: false, prefer_m4a: false }));
+        assert_eq!(choice("best"), Some(Choice { audio_only: false, max_height: None, skip_av1: false, avoid_video: None, prefer_m4a: false }));
         assert_eq!(choice("bv+ba"), None);
     }
 
@@ -925,9 +938,12 @@ mod tests {
             make(4, true, 0, 0, "opus", 160, true),
             make(5, true, 0, 0, "opus", 64, false),
         ];
-        let c = Choice { audio_only: false, max_height: Some(1080), skip_av1: true, prefer_m4a: false };
+        let c = Choice { audio_only: false, max_height: Some(1080), skip_av1: true, avoid_video: None, prefer_m4a: false };
         let (v, a) = pick(&fmts, c, None).unwrap();
         assert_eq!(v.itag, 2);
+        let retry = choice("bestvideo[format_id!=\"2\"][height<=?1080][vcodec!^=av01]+bestaudio").unwrap();
+        assert_eq!(pick(&fmts, retry, None).unwrap().0.itag, 3);
+        assert_eq!(pick(&[fmts[1].clone(), fmts[3].clone()], retry, None).unwrap().0.itag, 2);
         assert_eq!(a.unwrap().itag, 4);
         let (v, _) = pick(&fmts, Choice { max_height: Some(720), ..c }, None).unwrap();
         assert_eq!(v.itag, 3);
@@ -957,7 +973,7 @@ mod tests {
             make(2, 0, Some(("en.1", "English", false))),
             make(3, 0, Some(("ru.4", "Russian original", true))),
         ];
-        let c = Choice { audio_only: false, max_height: Some(1080), skip_av1: false, prefer_m4a: false };
+        let c = Choice { audio_only: false, max_height: Some(1080), skip_av1: false, avoid_video: None, prefer_m4a: false };
         let tracks = audio_track_list(&fmts);
         assert_eq!(tracks.len(), 2);
         assert_eq!(tracks[0]["label"], "Russian original");
@@ -1024,7 +1040,7 @@ mod tests {
                 { "itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a\"", "bitrate": 144000, "url": "https://example/140?live=1" }
             ] }
         });
-        let c = Choice { audio_only: false, max_height: Some(1080), skip_av1: false, prefer_m4a: false };
+        let c = Choice { audio_only: false, max_height: Some(1080), skip_av1: false, avoid_video: None, prefer_m4a: false };
         let out = build_mode("DF5NvZXFlQM", &resp, c, VISION_UA, None, true).unwrap();
         let v: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(v["format_id"], "399+140");
@@ -1048,7 +1064,7 @@ mod tests {
                 { "itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a\"", "bitrate": 144000, "url": "https://example/140" }
             ] }
         });
-        let c = Choice { audio_only: false, max_height: Some(1080), skip_av1: false, prefer_m4a: false };
+        let c = Choice { audio_only: false, max_height: Some(1080), skip_av1: false, avoid_video: None, prefer_m4a: false };
         let out = build_mode("VJXtfQFdKCs", &resp, c, VISION_UA, None, false).unwrap();
         let v: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(v["title"], "VJXtfQFdKCs");

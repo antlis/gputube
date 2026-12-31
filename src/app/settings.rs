@@ -138,6 +138,7 @@ pub(crate) fn setting_jump_entries(settings: &Settings, has_account: bool, local
         ("Scrollbars", "hidden on hover always visible", Appearance, true),
         ("Source", "source youtube default home feed custom topics interests disabled", Recommendations, true),
         ("mpv source", "player direct native sabr streaming experimental", Playback, true),
+        ("Video rendering", video_rendering::SEARCH, Playback, true),
         ("Max quality", "resolution 1080p 720p 1440p 2160p", Playback, true),
         ("Default speed", "playback speed default", Playback, true),
         ("Subtitle size", "subtitles captions text size", Playback, true),

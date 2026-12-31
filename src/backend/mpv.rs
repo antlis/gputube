@@ -4,7 +4,7 @@
 use super::player::State;
 use crate::backend::store::{Config, Settings};
 use crate::backend::tools;
-use crate::platform::{Host, Inline, ipc, paths, process};
+use crate::platform::{Inline, VideoHost, ipc, paths, process};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ pub(crate) struct Mpv {
     socket: PathBuf,
     child: Option<Child>,
     /// mpv running in this process instead (`play` with a host: Wayland), and what runs it.
-    host: Option<Arc<Host>>,
+    host: Option<Arc<dyn VideoHost>>,
     inproc: bool,
     /// mpv running in process instead, drawing into an X11 window (`play` with `wid`).
     inline: Option<Inline>,
@@ -76,8 +76,8 @@ impl Mpv {
         host.command(cmd);
     }
 
-    /// Whether the pointer has to be passed on (see `pointer`).
-    pub fn needs_pointer(&self) -> bool {
+    /// Whether the app supplies the render context (also needs forwarded pointer input).
+    pub fn uses_render_context(&self) -> bool {
         self.inproc
     }
 
@@ -108,7 +108,7 @@ impl Mpv {
         start: f64,
         speed: f32,
         wid: Option<u32>,
-        host: Option<Arc<Host>>,
+        host: Option<Arc<dyn VideoHost>>,
         paused: bool,
         live: bool,
     ) -> Result<(), String> {
@@ -186,7 +186,7 @@ impl Mpv {
 
     /// Start mpv inside this process, drawing through `host` (see `embed_wayland.rs`), with the
     /// options the mpv program would get; its IPC socket is the same.
-    fn play_in_process(&mut self, host: Arc<Host>, options: &[String], url: &str, start: f64, speed: f32, paused: bool, live: bool) -> Result<(), String> {
+    fn play_in_process(&mut self, host: Arc<dyn VideoHost>, options: &[String], url: &str, start: f64, speed: f32, paused: bool, live: bool) -> Result<(), String> {
         // Windowing is the app's: these only mean something to the mpv program.
         let own = ["wid", "gpu-context", "gpu-api", "vo", "force-window", "ontop", "geometry"];
         let pairs = self.library_options(&[], options, speed, start, paused, &own);
@@ -370,6 +370,7 @@ impl Mpv {
     }
 
     pub fn toggle_pause(&self) {
+        crate::platform::trace_pause("toggle");
         let _ = self.command(json!(["cycle", "pause"]));
     }
 
@@ -454,30 +455,137 @@ pub fn format_at(s: &Settings, pick: Option<u32>) -> String {
     }
 }
 
-/// mpv command-line options for the user's settings (everything but per-video ones).
-/// `pip`: play in mpv's own small always-on-top window instead of embedded.
-pub fn options(cfg: &Config, s: &Settings, pip: bool) -> Vec<String> {
-    // Without an embedded surface mpv always owns its window, so keep its own controls.
-    // Linux and Windows embed it in the app; only other platforms need mpv's window.
-    let pip = pip || cfg!(not(any(target_os = "linux", windows)));
-    window_options(cfg, s, pip, pip)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VideoOutput {
+    ChildWindow,
+    RenderContext,
+    Pip,
+    Separate,
+}
+
+// This is a preference, not a codec capability test. mpv checks the actual
+// stream and driver. Never pick a device or override hybrid GPU routing.
+#[cfg(target_os = "linux")]
+fn prefer_vaapi() -> bool {
+    static PREFER: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        if [
+            "DRI_PRIME",
+            "MESA_VK_DEVICE_SELECT",
+            "__NV_PRIME_RENDER_OFFLOAD",
+            "VDPAU_DRIVER",
+        ]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some())
+        {
+            return false;
+        }
+        let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+            return false;
+        };
+        let mut node = None;
+        let mut cards = 0;
+        for entry in entries {
+            let Ok(entry) = entry else { return false };
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("renderD") && node.replace(entry.path()).is_some() {
+                return false;
+            }
+            if name
+                .strip_prefix("card")
+                .is_some_and(|id| id.parse::<u32>().is_ok())
+            {
+                cards += 1;
+            }
+        }
+        let (Some(node), 1) = (node, cards) else {
+            return false;
+        };
+        let Ok(driver) = node.join("device/driver").read_link() else {
+            return false;
+        };
+        matches!(
+            driver.file_name().and_then(|s| s.to_str()),
+            Some("i915" | "xe" | "amdgpu")
+        )
+    });
+    *PREFER
+}
+
+impl VideoOutput {
+    fn decoder_options(
+        self,
+        out: &mut Vec<String>,
+        x11: bool,
+        vaapi: bool,
+        enabled: bool,
+        args: &str,
+    ) {
+        let custom = args.split_whitespace().any(|arg| {
+            arg.starts_with("--hwdec")
+                || arg.starts_with("--no-hwdec")
+                || arg.starts_with("--gpu-hwdec-interop")
+                || arg.starts_with("--vaapi-device")
+        });
+        if !custom && self == Self::RenderContext && (!enabled || vaapi) {
+            // libmpv eagerly initializes *all* interop drivers by default, even
+            // when no decoder needs them. Avoid probing CUDA on Mesa.
+            out.push(
+                if enabled {
+                    "--gpu-hwdec-interop=vaapi"
+                } else {
+                    "--gpu-hwdec-interop=no"
+                }
+                .into(),
+            );
+        }
+        if enabled {
+            let option = match self {
+                Self::ChildWindow if x11 && vaapi && !custom => "--hwdec=vaapi-copy,auto-copy",
+                Self::RenderContext if vaapi && !custom => "--hwdec=vaapi,auto-safe",
+                _ => self.hwdec_option(x11),
+            };
+            out.push(option.into());
+        }
+    }
+
+    fn hwdec_option(self, x11: bool) -> &'static str {
+        // Direct VAAPI can show black frames in X11 child windows. The texture
+        // renderer owns its EGL context and can import the decoder surfaces.
+        if x11 && self == Self::ChildWindow {
+            "--hwdec=auto-copy"
+        } else {
+            "--hwdec=auto-safe"
+        }
+    }
 }
 
 /// Options for a video: read further ahead on live HLS streams so a network hiccup does not
 /// drain the tiny live buffer. HLS's own live start index handles starting behind the edge;
 /// stream-lavf-o is for the stream layer and does not accept the demuxer's live_start_index.
-pub fn options_for(cfg: &Config, s: &Settings, pip: bool, live: bool) -> Vec<String> {
-    let mut out = options(cfg, s, pip);
+pub fn options_for(
+    cfg: &Config,
+    s: &Settings,
+    pip: bool,
+    live: bool,
+    render_context: bool,
+) -> Vec<String> {
+    let output = if pip || cfg!(not(any(target_os = "linux", windows))) {
+        VideoOutput::Pip
+    } else if render_context {
+        VideoOutput::RenderContext
+    } else {
+        VideoOutput::ChildWindow
+    };
+    let mut out = window_options(cfg, s, output);
     if live {
         out.push("--demuxer-readahead-secs=10".into());
     }
     out
 }
 
-/// `own_window`: mpv's own window (with its own controls) instead of the app's; `corner`: the
-/// PiP placement, small and on top in the bottom-right corner.
-fn window_options(_cfg: &Config, s: &Settings, own_window: bool, corner: bool) -> Vec<String> {
-    let pip = own_window;
+fn window_options(_cfg: &Config, s: &Settings, output: VideoOutput) -> Vec<String> {
+    let pip = matches!(output, VideoOutput::Pip | VideoOutput::Separate);
     let mut out = vec![
         format!("--ytdl-format={}", format(s)),
         // Fetch in 1 MB range requests: YouTube throttles one long request to ~150 KB/s, and
@@ -495,14 +603,13 @@ fn window_options(_cfg: &Config, s: &Settings, own_window: bool, corner: bool) -
     if !raw.is_empty() {
         out.push(format!("--ytdl-raw-options={}", raw.join(",")));
     }
-    if s.hwdec {
-        // Zero-copy VAAPI/EGL interop can report successful playback while
-        // presenting black frames in X11 child windows. Keep hardware decoding
-        // but upload a CPU-readable frame. Explicit mpv_args still come last.
-        let x11 = cfg!(target_os = "linux") && !own_window
-            && std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty());
-        out.push(if x11 { "--hwdec=auto-copy" } else { "--hwdec=auto-safe" }.into());
-    }
+    let x11 = cfg!(target_os = "linux")
+        && std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty());
+    #[cfg(target_os = "linux")]
+    let vaapi = s.hwdec && prefer_vaapi();
+    #[cfg(not(target_os = "linux"))]
+    let vaapi = false;
+    output.decoder_options(&mut out, x11, vaapi, s.hwdec, &s.mpv_args);
     // Embedded in the app, mpv's own controls and keys are off: the app has its own (the PiP
     // window has nothing else, so it keeps them). `mpv_args` below can still override these.
     if !pip && !s.native_controls {
@@ -529,6 +636,11 @@ fn window_options(_cfg: &Config, s: &Settings, own_window: bool, corner: bool) -
         // above (mpv would run yt-dlp itself and never use the answers looked up ahead).
         out.push(format!("--script-opts-append=sponsorblock_minimal-categories={}", s.skip_segments.join(";")));
     }
+    if output != VideoOutput::Separate
+        && let Some(script) = cached_script("stream_error.lua", include_str!("../stream_error.lua"))
+    {
+        out.push(format!("--script={script}"));
+    }
     // The app's hover bar, independent of mpv's own controls above.
     if let (false, true, Some(script)) = (pip, s.video_controls, controls_script()) {
         out.push(format!("--script={script}"));
@@ -539,7 +651,7 @@ fn window_options(_cfg: &Config, s: &Settings, own_window: bool, corner: bool) -
         // Chapter marks and hover titles on the seek bar follow the Chapters toggle.
         out.push(format!("--script-opts-append=gputube-controls-chapterbar={}", if s.chapters { "yes" } else { "no" }));
     }
-    if corner {
+    if output == VideoOutput::Pip {
         // Bottom-right corner; the title lets tiling WMs float it (e.g. i3 for_window rules).
         out.extend(["--ontop", "--geometry=480x270-24-24", "--title=gputube PiP"].map(String::from));
     }
@@ -557,7 +669,7 @@ pub fn play_separate(cfg: &Config, s: &Settings, url: &str, start: f64) -> Resul
         .args(ytdl_hook_arg())
         .envs(crate::backend::prefetch::environment())
         .envs(crate::backend::proxy::url().map(|_| (crate::backend::prefetch::RELAY_ENV, "1")))
-        .args(window_options(cfg, s, true, false))
+        .args(window_options(cfg, s, VideoOutput::Separate))
         .arg("--force-window=immediate")
         .arg(format!("--volume={}", s.volume))
         .arg(format!("--speed={}", s.speed))
@@ -576,9 +688,12 @@ pub fn play_separate(cfg: &Config, s: &Settings, url: &str, start: f64) -> Resul
 
 /// The hover-controls script (controls.lua), written to the cache dir so mpv can load it.
 fn controls_script() -> Option<String> {
-    let src = include_str!("../controls.lua");
+    cached_script("controls.lua", include_str!("../controls.lua"))
+}
+
+fn cached_script(name: &str, src: &str) -> Option<String> {
     let dir = crate::backend::store::cache_dir();
-    let path = dir.join("controls.lua");
+    let path = dir.join(name);
     if std::fs::read_to_string(&path).ok().as_deref() != Some(src) {
         std::fs::create_dir_all(&dir).ok()?;
         std::fs::write(&path, src).ok()?;
@@ -593,7 +708,7 @@ pub fn sponsorblock_script() -> Option<String> {
 
 // mpv accepts newline-delimited IPC commands. Serialize the fixed batch once
 // and send it as a single write rather than formatting every property per poll.
-const PROPERTIES: [&str; 17] = ["time-pos", "duration", "pause", "fullscreen", "path", "idle-active", "eof-reached", "chapter-list", "user-data/gputube/help", "mute", "volume", "user-data/gputube/action", "track-list", "sub-visibility", "error", "seeking", "paused-for-cache"];
+const PROPERTIES: [&str; 18] = ["time-pos", "duration", "pause", "fullscreen", "path", "idle-active", "eof-reached", "chapter-list", "user-data/gputube/help", "mute", "volume", "user-data/gputube/action", "track-list", "sub-visibility", "user-data/gputube/stream-error", "seeking", "paused-for-cache", "hwdec-current"];
 static STATE_REQUEST: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
     let mut batch = Vec::new();
     for (i, prop) in PROPERTIES.iter().enumerate() {
@@ -608,6 +723,7 @@ fn replacement_commands(format: &str, url: &str, start: f64, paused: bool) -> Ve
     let mut batch = Vec::new();
     for cmd in [
         json!(["stop"]),
+        json!(["set_property", "user-data/gputube/stream-error", ""]),
         json!(["set_property", "ytdl-format", format]),
         json!(["set_property", "start", start.to_string()]),
         json!(["set_property", "sub-visibility", true]),
@@ -678,6 +794,7 @@ pub fn query(socket: &Path) -> Option<State> {
         error: vals[14].as_str().map(String::from).filter(|s| !s.is_empty()),
         seeking: vals[15].as_bool().unwrap_or(false),
         paused_for_cache: vals[16].as_bool().unwrap_or(false),
+        decoder: vals[17].as_str().map(String::from),
     })
 }
 
@@ -701,6 +818,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn decoder_preferences_preserve_fallbacks_and_user_options() {
+        let options = |output: VideoOutput, vaapi, enabled, args| {
+            let mut out = Vec::new();
+            output.decoder_options(&mut out, true, vaapi, enabled, args);
+            out
+        };
+        use VideoOutput::*;
+        assert_eq!(
+            options(RenderContext, true, true, ""),
+            ["--gpu-hwdec-interop=vaapi", "--hwdec=vaapi,auto-safe"]
+        );
+        assert_eq!(
+            options(ChildWindow, true, true, ""),
+            ["--hwdec=vaapi-copy,auto-copy"]
+        );
+        assert_eq!(
+            options(RenderContext, false, true, ""),
+            ["--hwdec=auto-safe"]
+        );
+        assert_eq!(options(ChildWindow, false, true, ""), ["--hwdec=auto-copy"]);
+        assert_eq!(
+            options(RenderContext, true, false, ""),
+            ["--gpu-hwdec-interop=no"]
+        );
+        assert!(options(ChildWindow, true, false, "").is_empty());
+        for arg in [
+            "--hwdec=no",
+            "--hwdec=nvdec",
+            "--gpu-hwdec-interop=all",
+            "--vaapi-device=/dev/dri/renderD129",
+        ] {
+            assert_eq!(
+                options(RenderContext, true, true, arg),
+                ["--hwdec=auto-safe"]
+            );
+            assert!(options(RenderContext, true, false, arg).is_empty());
+        }
+        for output in [Pip, Separate] {
+            assert_eq!(options(output, true, true, ""), ["--hwdec=auto-safe"]);
+        }
+    }
+
+    #[test]
+    fn copy_workaround_only_applies_to_native_x11_children() {
+        assert_eq!(VideoOutput::ChildWindow.hwdec_option(true), "--hwdec=auto-copy");
+        assert_eq!(VideoOutput::ChildWindow.hwdec_option(false), "--hwdec=auto-safe");
+        for output in [VideoOutput::RenderContext, VideoOutput::Pip, VideoOutput::Separate] {
+            assert_eq!(output.hwdec_option(true), "--hwdec=auto-safe");
+            assert_eq!(output.hwdec_option(false), "--hwdec=auto-safe");
+        }
+    }
+
+    #[test]
     fn replacement_orders_stop_and_settings_before_one_load() {
         let url = "test\nfile.mp4";
         let batch = replacement_commands("best", url, 70.5, true);
@@ -709,6 +879,7 @@ mod tests {
         }).collect();
         assert_eq!(commands, vec![
             json!(["stop"]),
+            json!(["set_property", "user-data/gputube/stream-error", ""]),
             json!(["set_property", "ytdl-format", "best"]),
             json!(["set_property", "start", "70.5"]),
             json!(["set_property", "sub-visibility", true]),

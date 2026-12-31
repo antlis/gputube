@@ -193,6 +193,24 @@ pub struct Host {
     alive: AtomicBool,
 }
 
+impl crate::platform::VideoHost for Host {
+    fn start(&self, options: Vec<(String, String)>, url: String) -> Result<(), String> {
+        Host::start(self, options, url)
+    }
+
+    fn stop(&self) {
+        Host::stop(self)
+    }
+
+    fn alive(&self) -> bool {
+        Host::alive(self)
+    }
+
+    fn command(&self, args: Vec<String>) {
+        Host::command(self, args)
+    }
+}
+
 impl Host {
     /// Start mpv with `options` (name, value) and load `url`. Waits until it is up (a fraction of a
     /// second), so its IPC socket exists afterwards.
@@ -301,7 +319,7 @@ impl WaylandVideo {
     }
 
     /// The handle the player starts and stops mpv through.
-    pub fn host(&self) -> Arc<Host> {
+    pub fn host(&self) -> Arc<dyn crate::platform::VideoHost> {
         self.host.clone()
     }
 
@@ -505,7 +523,7 @@ fn render_loop(owned: Owned, rx: Receiver<Msg>, tx: Sender<Msg>, host: Arc<Host>
                         return Err(e);
                     }
                     let wake = Box::new(tx.clone());
-                    let render = match l.render_context(handle, get_proc_address, &egl as *const Egl as *mut c_void, wl_display as *mut c_void) {
+                    let render = match l.render_context(handle, get_proc_address, &egl as *const Egl as *mut c_void, wl_display as *mut c_void, None) {
                         Ok(r) => r,
                         Err(e) => {
                             l.terminate_destroy(handle);

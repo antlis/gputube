@@ -77,7 +77,7 @@ class PreviewSheets(BaseHTTPRequestHandler):
         pass
 
 
-class RejectedAudio(BaseHTTPRequestHandler):
+class RejectedTrack(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.rejected.set()
         self.send_response(403)
@@ -246,9 +246,10 @@ def exercise(root, stack):
                  "XDG_STATE_HOME", "XDG_RUNTIME_DIR"):
         (root / name).mkdir(mode=0o700)
         env[name] = str(root / name)
-    # Only a checked foreground retry may obtain the working audio URL.
+    # Only a checked foreground retry may obtain the working track URL.
     resolver = root / "yt-dlp"
     resolver.write_text(f'#!{shutil.which("sh")}\n'
+                        f'echo "$*" >> {shlex.quote(str(root / "requests.log"))}\n'
                         'case " $* " in\n'
                         f'  *" --check-formats "*) cat {shlex.quote(str(root / "working.json"))} ;;\n'
                         '  *) exit 1 ;;\n'
@@ -375,20 +376,44 @@ def exercise(root, stack):
     wait(lambda: int(pidfile.read_text() or 0) not in (0, pid))
     wait(lambda: "state: playing" in cli("status"))
     assert log.read_text().count("native SABR fallback") == 1
-    server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), RejectedAudio))
+    server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), RejectedTrack))
     server.rejected = threading.Event()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     stack.callback(server.shutdown)
     answer = next((cache / "ytdl").glob("ccccccccccc-*.json"))
     shutil.copyfile(answer, root / "working.json")
     broken = json.loads(answer.read_text())
-    broken["requested_formats"][1]["url"] = f"http://127.0.0.1:{server.server_port}/audio"
+    track = 0 if os.getenv("TEST_REJECT_VIDEO") == "1" else 1
+    broken["requested_formats"][track]["url"] = f"http://127.0.0.1:{server.server_port}/track?itag={track+1}"
     answer.write_text(json.dumps(broken))
+    rejected_start = time.monotonic()
     cli("open", "https://www.youtube.com/watch?v=ccccccccccc")
     wait(lambda: log.read_text().count("native SABR fallback") == 2)
     wait(lambda: "state: playing\ntitle: Fixture ccccccccccc" in cli("status"))
     wait(visible)
+    print(f"Track {track+1} rejection scenario took {time.monotonic()-rejected_start:.2f}s")
     assert server.rejected.is_set()
+    checked = [line for line in (root / "requests.log").read_text().splitlines() if "--check-formats" in line]
+    assert len(checked) == 1
+    if track == 0:
+        assert 'bestvideo[format_id!="1"][height<=?1080]' in checked[0]
+        # Exercise the actual selector offline. A numeric comparison can silently
+        # accept the rejected string ID, even if the request looks correct.
+        if resolver_bin := shutil.which("yt-dlp"):
+            selector = checked[0].split("--format ", 1)[1].split()[0]
+            info = root / "formats.info.json"
+            video_fmt, audio_fmt = broken["requested_formats"]
+            info.write_text(json.dumps(dict(id="test", title="test", formats=[
+                dict(audio_fmt, ext="m4a"), dict(video_fmt, height=1080),
+                dict(video_fmt, format_id="3", height=720),
+                dict(video_fmt, format_id="4", height=2160),
+            ])))
+            selected = sp.check_output([
+                resolver_bin, "--ignore-config", "--no-warnings", "--simulate",
+                "--load-info-json", info, "--format", selector, "--print", "%(format_id)s",
+            ], text=True, timeout=15)
+            assert selected.strip() == "3+2", selected
+    assert "bestaudio[ext=m4a]" in checked[0]
     assert log.read_text().count("verified retry") == 1
     assert log.read_text().count("native SABR fallback") == 2
     if GPU and env.get("GPUTUBE_MPV_LOG") == "1":
@@ -401,7 +426,7 @@ def exercise(root, stack):
         assert not (cache / "mpv.log").exists()
     cli("quit")
     proc.wait(timeout=6)
-    print("embedded playback, paused fallback, cancellation, bootstrap failure and rejected audio recovery passed")
+    print("embedded playback, paused fallback, cancellation, bootstrap failure and rejected track recovery passed")
 
 
 if __name__ == "__main__":

@@ -29,7 +29,14 @@ impl StartupLoaded {
     pub(crate) fn load(settings: &Settings, has_auth: bool) -> Self {
         let history = History::load();
         let nav: Vec<Video> = history.items.iter().take(50).rev().map(|w| w.video.clone()).collect();
-        let restore = has_auth.then(|| history.last()).flatten().map(|w| w.video.clone());
+        #[cfg(debug_assertions)]
+        let fixture_restore = std::env::var_os("GPUTUBE_VIDEO_FIXTURE").is_some();
+        #[cfg(not(debug_assertions))]
+        let fixture_restore = false;
+        let restore = (has_auth || fixture_restore)
+            .then(|| history.last())
+            .flatten()
+            .map(|w| w.video.clone());
         let local_playlists = store::LocalPlaylists::load();
         let mut local_subs = store::local_subscriptions();
         let deduped_local_subs = dedupe_subscriptions(&mut local_subs);

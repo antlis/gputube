@@ -1244,6 +1244,53 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
     return blend_color(color, sprite.opacity * saturate(0.5 - distance));
 }
 
+// --- gpu textures --- //
+
+struct GpuTextureQuad {
+    order: u32,
+    pad: u32,
+    texture_id: u32,
+    pad_b: u32,
+    bounds: Bounds,
+    content_mask: Bounds,
+    corner_radii: Corners,
+    opacity: f32,
+    pad2: u32,
+}
+var<storage, read> b_gpu_textures: array<GpuTextureQuad>;
+
+struct GpuTextureVarying {
+    @builtin(position) position: vec4<f32>,
+    @location(0) texture_position: vec2<f32>,
+    @location(1) @interpolate(flat) quad_id: u32,
+    @location(2) clip_distances: vec4<f32>,
+}
+
+@vertex
+fn vs_gpu_texture(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) instance_id: u32) -> GpuTextureVarying {
+    let unit_vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
+    let quad = b_gpu_textures[instance_id];
+
+    var out = GpuTextureVarying();
+    out.position = to_device_position(unit_vertex, quad.bounds);
+    out.texture_position = unit_vertex;
+    out.quad_id = instance_id;
+    out.clip_distances = distance_from_clip_rect(unit_vertex, quad.bounds, quad.content_mask);
+    return out;
+}
+
+@fragment
+fn fs_gpu_texture(input: GpuTextureVarying) -> @location(0) vec4<f32> {
+    if (any(input.clip_distances < vec4<f32>(0.0))) {
+        return vec4<f32>(0.0);
+    }
+
+    let quad = b_gpu_textures[input.quad_id];
+    let sample = textureSample(t_sprite, s_sprite, input.texture_position);
+    let distance = quad_sdf(input.position.xy, quad.bounds, quad.corner_radii);
+    return blend_color(sample, quad.opacity * saturate(0.5 - distance));
+}
+
 // --- surfaces --- //
 
 struct SurfaceParams {

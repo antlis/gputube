@@ -159,4 +159,8 @@ fn main() {
         })
         .detach();
     });
+
+    // The event loop can return before Blade's asynchronous window teardown runs.
+    #[cfg(target_os = "linux")]
+    platform::gpu_video::finish_before_exit();
 }

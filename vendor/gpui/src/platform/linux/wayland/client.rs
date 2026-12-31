@@ -977,7 +977,11 @@ fn get_window(
     mut state: &mut RefMut<WaylandClientState>,
     surface_id: &ObjectId,
 ) -> Option<WaylandWindowStatePtr> {
-    state.windows.get(surface_id).cloned()
+    state
+        .windows
+        .get(surface_id)
+        .filter(|window| !window.is_closing())
+        .cloned()
 }
 
 impl Dispatch<wl_surface::WlSurface, ()> for WaylandClientStatePtr {

@@ -26,6 +26,7 @@ use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 
 use crate::{
     AnyWindowHandle, Bounds, Decorations, Globals, GpuSpecs, Modifiers, Output, Pixels,
+    gputube_gpu_video_quit,
     PlatformDisplay, PlatformInput, Point, PromptButton, PromptLevel, RequestFrameOptions,
     ResizeEdge, Size, Tiling, WaylandClientStatePtr, WindowAppearance, WindowBackgroundAppearance,
     WindowBounds, WindowControlArea, WindowControls, WindowDecorations, WindowParams, px, size,
@@ -34,7 +35,9 @@ use crate::{
     Capslock,
     platform::{
         PlatformAtlas, PlatformInputHandler, PlatformWindow,
-        blade::{BladeContext, BladeRenderer, BladeSurfaceConfig},
+        blade::{
+            BladeContext, BladeRenderer, BladeSurfaceConfig, spawn_teardown_wait,
+        },
         linux::wayland::{display::WaylandDisplay, serial::SerialKind},
     },
 };
@@ -95,7 +98,8 @@ pub struct WaylandWindowState {
     outputs: HashMap<ObjectId, Output>,
     display: Option<(ObjectId, Output)>,
     globals: Globals,
-    renderer: BladeRenderer,
+    renderer: Option<BladeRenderer>,
+    closing: bool,
     bounds: Bounds<Pixels>,
     scale: f32,
     input_handler: Option<PlatformInputHandler>,
@@ -122,7 +126,21 @@ pub struct WaylandWindowStatePtr {
     callbacks: Rc<RefCell<Callbacks>>,
 }
 
+impl WaylandWindowStatePtr {
+    pub(crate) fn is_closing(&self) -> bool {
+        self.state.borrow().closing
+    }
+}
+
 impl WaylandWindowState {
+    fn renderer(&self) -> &BladeRenderer {
+        self.renderer.as_ref().expect("window renderer is gone")
+    }
+
+    fn renderer_mut(&mut self) -> &mut BladeRenderer {
+        self.renderer.as_mut().expect("window renderer is gone")
+    }
+
     pub(crate) fn new(
         handle: AnyWindowHandle,
         surface: wl_surface::WlSurface,
@@ -169,7 +187,8 @@ impl WaylandWindowState {
             globals,
             outputs: HashMap::default(),
             display: None,
-            renderer,
+            renderer: Some(renderer),
+            closing: false,
             bounds: options.bounds,
             scale: 1.0,
             input_handler: None,
@@ -233,33 +252,46 @@ pub enum ImeInput {
 impl Drop for WaylandWindow {
     fn drop(&mut self) {
         let mut state = self.0.state.borrow_mut();
+        state.closing = true;
         let surface_id = state.surface.id();
         let client = state.client.clone();
-
-        state.renderer.destroy();
-        if let Some(decoration) = &state.decoration {
-            decoration.destroy();
-        }
-        if let Some(blur) = &state.blur {
-            blur.release();
-        }
-        state.toplevel.destroy();
-        if let Some(viewport) = &state.viewport {
-            viewport.destroy();
-        }
-        state.xdg_surface.destroy();
-        state.surface.destroy();
-
+        gputube_gpu_video_quit();
+        let wait = spawn_teardown_wait(state.renderer_mut());
+        let executor = state.globals.executor.clone();
         let state_ptr = self.0.clone();
-        state
-            .globals
-            .executor
+        drop(state);
+
+        executor
             .spawn(async move {
+                let ready = wait.await.unwrap_or(false);
+                let mut state = state_ptr.state.borrow_mut();
+                if let Some(mut renderer) = state.renderer.take() {
+                    if ready {
+                        renderer.destroy();
+                        drop(renderer);
+                    } else {
+                        log::warn!("leaking GPU renderer resources during teardown");
+                        std::mem::forget(renderer);
+                    }
+                }
+                if let Some(decoration) = &state.decoration {
+                    decoration.destroy();
+                }
+                if let Some(blur) = &state.blur {
+                    blur.release();
+                }
+                state.toplevel.destroy();
+                if let Some(viewport) = &state.viewport {
+                    viewport.destroy();
+                }
+                state.xdg_surface.destroy();
+                state.surface.destroy();
+                drop(state);
+
                 state_ptr.close();
-                client.drop_window(&surface_id)
+                client.drop_window(&surface_id);
             })
             .detach();
-        drop(state);
     }
 }
 
@@ -685,7 +717,7 @@ impl WaylandWindowStatePtr {
                 state.scale = scale;
             }
             let device_bounds = state.bounds.to_device_pixels(state.scale);
-            state.renderer.update_drawable_size(device_bounds.size);
+            state.renderer_mut().update_drawable_size(device_bounds.size);
             (state.bounds.size, state.scale)
         };
 
@@ -1019,7 +1051,7 @@ impl PlatformWindow for WaylandWindow {
 
     fn draw(&self, scene: &Scene) {
         let mut state = self.borrow_mut();
-        state.renderer.draw(scene);
+        state.renderer_mut().draw(scene);
     }
 
     fn completed_frame(&self) {
@@ -1029,7 +1061,7 @@ impl PlatformWindow for WaylandWindow {
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         let state = self.borrow();
-        state.renderer.sprite_atlas().clone()
+        state.renderer().sprite_atlas().clone()
     }
 
     fn show_window_menu(&self, position: Point<Pixels>) {
@@ -1095,14 +1127,37 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {
-        self.borrow().renderer.gpu_specs().into()
+        self.borrow().renderer().gpu_specs().into()
+    }
+
+    fn gpu_texture_factory(&self) -> Option<crate::GpuTextureFactory> {
+        Some(self.borrow().renderer().gpu_texture_factory())
+    }
+
+    fn register_gpu_texture(
+        &mut self,
+        texture: crate::UnregisteredGpuTexture,
+    ) -> Result<crate::GpuTextureId, crate::UnregisteredGpuTexture> {
+        Ok(self.borrow_mut().renderer_mut().register_gpu_texture(texture))
+    }
+
+    fn create_gpu_texture(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> anyhow::Result<crate::ExternalGpuTexture> {
+        self.borrow_mut().renderer_mut().create_gpu_texture(width, height)
+    }
+
+    fn destroy_gpu_texture(&mut self, id: crate::GpuTextureId) {
+        self.borrow_mut().renderer_mut().destroy_gpu_texture(id);
     }
 }
 
 fn update_window(mut state: RefMut<WaylandWindowState>) {
     let opaque = !state.is_transparent();
 
-    state.renderer.update_transparency(!opaque);
+    state.renderer_mut().update_transparency(!opaque);
     let mut opaque_area = state.window_bounds.map(|v| v.0 as i32);
     opaque_area.inset(state.inset().0 as i32);
 

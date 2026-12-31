@@ -44,6 +44,9 @@ fn filter_choice(
 
 impl Render for GpuTube {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(state) = &self.state {
+            crate::platform::trace_pause(if state.paused { "paused" } else { "playing" });
+        }
         if !self.startup_first_paint_scheduled {
             self.startup_first_paint_scheduled = true;
             cx.on_next_frame(window, |_, _, _| crate::backend::startup::first_paint());
@@ -847,7 +850,9 @@ impl GpuTube {
     pub(crate) fn screen(&mut self, video: &Video, full: bool, cx: &mut Context<Self>) -> gpui::Div {
         let mut screen = div()
             .relative()
-            .bg(gpui::black())
+            // A cache hit means a file exists. GPUI may still be decoding it,
+            // or the file may be unreadable. Keep one backdrop throughout.
+            .bg(themed(HOVER))
             .overflow_hidden()
             .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
                 if this.current.is_some() {
@@ -861,12 +866,36 @@ impl GpuTube {
             // Fills the player section; mpv letterboxes the video inside.
             screen = screen.w_full().flex_1().min_h_0();
         }
-        match self.thumb(&video.id, Some(video.thumb_url()), cx) {
-            Thumb::Ready(path) => screen = screen.child(img(path).size_full().object_fit(ObjectFit::Contain)),
-            Thumb::Pending => screen = screen.child(pulse("screen-skeleton", div().size_full().bg(themed(HOVER)))),
-            Thumb::Missing => {}
+        if let Thumb::Ready(path) = self.thumb(&video.id, Some(video.thumb_url()), cx) {
+            screen = screen.child(img(path).size_full().object_fit(ObjectFit::Contain));
         }
-        if self.loading && !self.pip && self.casting.is_none() && self.playback_error.is_none() {
+        // Keep the indicator underneath the canvas so the first frame covers
+        // both it and the poster in the same paint. No second pulse behind it.
+        let waiting = self.loading
+            || self.embed.as_ref().is_some_and(|e| e.borrow().waiting_for_picture());
+        if waiting && !self.pip && self.casting.is_none() && self.playback_error.is_none() {
+            let indicator = if self.settings.reduce_motion {
+                div()
+                    .rounded_full()
+                    .bg(gpui::black().opacity(0.65))
+                    .px(px(14.))
+                    .py(px(7.))
+                    .text_sm()
+                    .text_color(gpui::white())
+                    .child("Loading…")
+                    .into_any_element()
+            } else {
+                svg()
+                    .path(icons::path("loader"))
+                    .size(px(34.))
+                    .text_color(gpui::white())
+                    .with_animation(
+                        "screen-spin",
+                        Animation::new(Duration::from_millis(900)).repeat(),
+                        |s, t| s.with_transformation(Transformation::rotate(radians(t * std::f32::consts::TAU))),
+                    )
+                    .into_any_element()
+            };
             screen = screen.child(
                 div()
                     .id("screen-loading")
@@ -878,15 +907,41 @@ impl GpuTube {
                     .items_center()
                     .justify_center()
                     .bg(gpui::black().opacity(0.28))
-                    .child(
-                        svg()
-                            .path(icons::path("loader"))
-                            .size(px(34.))
-                            .text_color(gpui::white())
-                            .with_animation("screen-spin", Animation::new(Duration::from_millis(900)).repeat(), |s, t| {
-                                s.with_transformation(Transformation::rotate(radians(t * std::f32::consts::TAU)))
-                            }),
-                    ),
+                    .child(indicator),
+            );
+        }
+        if let Some(embed) = self.embed.clone() {
+            let clip_to_previous = self.embed_clip;
+            let place_seq = self.embed_place_seq.clone();
+            screen = screen.child(
+                canvas(|_, _, _| {}, move |b, _, window, cx| {
+                    let gpu = embed.borrow().draws_in_gpui();
+                    if gpu {
+                        embed.borrow_mut().paint_gpu_video(window, b);
+                        return;
+                    }
+                    let s = window.scale_factor();
+                    let px = |v: gpui::Pixels| (f32::from(v) * s).round();
+                    let x = px(b.origin.x) as i32;
+                    let y = px(b.origin.y) as i32;
+                    let r = px(b.origin.x + b.size.width) as i32;
+                    let bot = px(b.origin.y + b.size.height) as i32;
+                    let (w, h) = ((r - x).max(0) as u32, (bot - y).max(0) as u32);
+                    let embed = embed.clone();
+                    let seq = place_seq.get().wrapping_add(1);
+                    place_seq.set(seq);
+                    // A native X11 child sits above the GPU surface. Move it only after
+                    // this frame is presented so it stays aligned with animated panels.
+                    window.defer(cx, move |_, _| {
+                        if place_seq.get() == seq {
+                            embed.borrow_mut().place(x, y, w, h, s, clip_to_previous);
+                        }
+                    });
+                })
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
             );
         }
         if self.pip {
@@ -994,7 +1049,8 @@ impl GpuTube {
                 ),
             );
         }
-        // mpv in this process has no window to get the pointer from: the app passes it on.
+        // The parent opens the context menu directly. Forwarding right-clicks
+        // to in-process mpv would also request it via MBTN_RIGHT.
         if let (Some(embed), true) = (self.embed.clone(), self.player.needs_pointer() && self.state.is_some() && self.casting.is_none() && !self.pip) {
             let at = {
                 let embed = embed.clone();
@@ -1020,48 +1076,11 @@ impl GpuTube {
                     }))
                     .on_mouse_down(
                         gpui::MouseButton::Left,
-                        cx.listener({
-                            let at = at_down.clone();
-                            move |this, ev: &gpui::MouseDownEvent, window, _| {
-                                this.player.pointer(Some(at(ev.position, window)), Some(0), ev.click_count > 1);
-                            }
-                        }),
-                    )
-                    .on_mouse_down(
-                        gpui::MouseButton::Right,
                         cx.listener(move |this, ev: &gpui::MouseDownEvent, window, _| {
-                            this.player.pointer(Some(at_down(ev.position, window)), Some(2), false);
+                            this.flush_steps();
+                            this.player.pointer(Some(at_down(ev.position, window)), Some(0), ev.click_count > 1);
                         }),
                     ),
-            );
-        }
-        if let Some(embed) = self.embed.clone() {
-            let clip_to_previous = self.embed_clip;
-            let place_seq = self.embed_place_seq.clone();
-            screen = screen.child(
-                canvas(|_, _, _| {}, move |b, _, window, cx| {
-                    let s = window.scale_factor();
-                    let px = |v: gpui::Pixels| (f32::from(v) * s).round();
-                    let x = px(b.origin.x) as i32;
-                    let y = px(b.origin.y) as i32;
-                    let r = px(b.origin.x + b.size.width) as i32;
-                    let bot = px(b.origin.y + b.size.height) as i32;
-                    let (w, h) = ((r - x).max(0) as u32, (bot - y).max(0) as u32);
-                    let embed = embed.clone();
-                    let seq = place_seq.get().wrapping_add(1);
-                    place_seq.set(seq);
-                    // A native X11 child sits above the GPU surface. Move it only after
-                    // this frame is presented so it stays aligned with animated panels.
-                    window.defer(cx, move |_, _| {
-                        if place_seq.get() == seq {
-                            embed.borrow_mut().place(x, y, w, h, s, clip_to_previous);
-                        }
-                    });
-                })
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
             );
         }
         if let Some(error) = self.playback_error.clone() {

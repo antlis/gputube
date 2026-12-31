@@ -40,6 +40,7 @@ mod palette;
 mod playback;
 mod playlist_edit;
 mod recommendations;
+mod seek;
 mod segments;
 mod session;
 mod settings;
@@ -50,6 +51,7 @@ mod subscriptions;
 mod tabs;
 mod subtitles;
 mod video_info;
+mod video_rendering;
 mod view;
 
 pub(crate) use state::*;
@@ -559,6 +561,16 @@ pub(crate) struct GpuTube {
     pub(crate) volume_set: Instant,
     /// X11 child window mpv renders into; None until created, or on Wayland.
     pub(crate) embed: Option<Rc<RefCell<Embed>>>,
+    renderer_support: video_rendering::RendererSupport,
+    /// Effective session choice, including the environment override and failure recovery.
+    pub(crate) gpu_opt_in: bool,
+    pub(crate) gpu_fallback: Option<String>,
+    gpu_hdr_video: Option<String>,
+    /// Vulkan adapter UUID, so the EGL producer picks the same GPU as the renderer.
+    pub(crate) gpu_uuid: Option<[u8; 16]>,
+    pub(crate) gpu_wake: async_channel::Sender<()>,
+    /// GPU videos whose render thread is stopping; their GPUI textures are destroyed once it exits.
+    pub(crate) gpu_cleanups: Vec<crate::platform::GpuShutdown>,
     /// The last-watched video has been loaded (paused) into mpv at startup.
     pub(crate) preloaded: bool,
     /// The video the pointer rests on, and when each video was last resolved ahead of time.
@@ -600,6 +612,7 @@ pub(crate) struct GpuTube {
     pub(crate) end_retried: Option<(String, bool)>,
     /// Where a seek the app asked for is headed, and when it was sent: the bar shows it at once.
     pub(crate) seek_target: Option<(f64, Instant)>,
+    seek_batch: Option<seek::Batch>,
     /// Hide mpv's window while loading, so the old video's last frame doesn't linger.
     /// Not on a fresh mpv start: mpv keeps its window unmapped if ours is hidden then.
     pub(crate) hide_while_loading: bool,
@@ -682,6 +695,22 @@ impl GpuTube {
         LIGHT.store(settings.light_theme, std::sync::atomic::Ordering::Relaxed);
         set_accent(settings.accent_color);
         crate::platform::embed::set_window(window);
+        let renderer_support = video_rendering::RendererSupport::detect(window);
+        let (gpu_opt_in, gpu_fallback) = renderer_support.resolve(settings.video_rendering);
+        #[cfg(target_os = "linux")]
+        let gpu_uuid = window.gpu_texture_factory().map(|f| f.device_uuid());
+        #[cfg(not(target_os = "linux"))]
+        let gpu_uuid = None;
+        if let Some(reason) = &gpu_fallback {
+            eprintln!("gputube: GPU video unavailable ({reason}); using native playback");
+        }
+        let (gpu_wake, gpu_wake_rx) = async_channel::bounded(1);
+        // Window teardown asks the GPU video render threads to stop before the renderer dies.
+        #[cfg(target_os = "linux")]
+        {
+            gpui::set_gpu_video_quit(crate::platform::gpu_video::quit_live);
+            gpui::set_gpu_video_join(crate::platform::gpu_video::join_live);
+        }
         let root_focus = cx.focus_handle();
         window.focus(&root_focus);
         // A close from the window manager asks the same question as our close button.
@@ -723,10 +752,29 @@ impl GpuTube {
             let mut delay = normal;
             loop {
                 let timer = cx.background_executor().timer(delay);
-                futures_lite::future::or(async { let _ = wake.recv().await; }, async { timer.await; }).await;
-                let Ok((attempt, poller)) = this.update(cx, |this, _| (this.load_attempt, this.player.poller())) else { break };
+                let woken = futures_lite::future::or(async { wake.recv().await.is_ok() }, async {
+                    timer.await;
+                    false
+                })
+                .await;
+                let Ok((attempt, poller)) =
+                    this.update(cx, |this, _| (this.load_attempt, this.player.poller()))
+                else {
+                    break;
+                };
                 let state = match poller {
-                    Some(poller) => blocking::unblock(move || poller.query()).await,
+                    Some(poller) => {
+                        if woken {
+                            platform::trace_pause("wake");
+                        }
+                        blocking::unblock(move || {
+                            platform::trace_pause("query");
+                            let state = poller.query();
+                            platform::trace_pause("reply");
+                            state
+                        })
+                        .await
+                    }
                     None => None,
                 };
                 let Ok(next) = this.update_in(cx, |this, window, cx| {
@@ -734,12 +782,45 @@ impl GpuTube {
                     if attempt != this.load_attempt {
                         return Duration::ZERO;
                     }
-                    let ready = this.loading && state.as_ref().is_some_and(|s| {
-                        let url = this.current.as_ref().map(|v| this.media_path(v));
-                        let url = this.player.native.as_ref().and_then(|session| session.source.clone()).or(url);
-                        playback::load_finished(s, url.as_deref(), this.load_started.elapsed())
-                    });
-                    let ready = ready || this.player.native.as_ref().is_some_and(|session| session.bootstrap_complete());
+                    let ready = this.loading
+                        && state.as_ref().is_some_and(|s| {
+                            let url = this.current.as_ref().map(|v| this.media_path(v));
+                            let url = this
+                                .player
+                                .native
+                                .as_ref()
+                                .and_then(|session| session.source.clone())
+                                .or(url);
+                            playback::load_finished(s, url.as_deref(), this.load_started.elapsed())
+                        });
+                    let ready = ready
+                        || this
+                            .player
+                            .native
+                            .as_ref()
+                            .is_some_and(|session| session.bootstrap_complete());
+                    // A pause property change wakes the same serialized poller
+                    // as startup. Redraw even if a CLI command predicted the value.
+                    if woken
+                        && !ready
+                        && !this.loading
+                        && this.casting.is_none()
+                        && let (Some(current), Some(sample)) = (&mut this.state, &state)
+                        && playback::confirm_pause(
+                            current,
+                            sample,
+                            this.player
+                                .native
+                                .as_ref()
+                                .and_then(|s| s.source.as_deref()),
+                        )
+                    {
+                        if let Some(session) = this.player.native.as_mut() {
+                            session.paused = sample.paused;
+                        }
+                        platform::trace_pause("notify");
+                        cx.notify();
+                    }
                     // Keep the normal cadence for history saves, feeds and other maintenance.
                     if ready || last_tick.elapsed() >= normal {
                         this.tick(state, window, cx);
@@ -1005,6 +1086,7 @@ impl GpuTube {
             stall: None,
             stall_retried: None,
             end_retried: None,
+            seek_batch: None,
             seek_target: None,
             hide_while_loading: false,
             queue: Arc::new([]),
@@ -1048,7 +1130,32 @@ impl GpuTube {
             ticks: 0,
             _poll: poll,
             wake_poll,
+            renderer_support,
+            gpu_opt_in,
+            gpu_fallback,
+            gpu_hdr_video: None,
+            gpu_uuid,
+            gpu_wake,
+            gpu_cleanups: Vec::new(),
         };
+        cx.spawn_in(window, async move |this, cx| {
+            while gpu_wake_rx.recv().await.is_ok() {
+                let updated = this.update_in(cx, |this, window, cx| {
+                    #[cfg(target_os = "linux")]
+                    if let Some(embed) = &this.embed
+                        && let Embed::Gpu(video) = &mut *embed.borrow_mut()
+                        && video.replace_frame(window)
+                    {
+                        return;
+                    }
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         app.init_workspace_tabs();
         app.spawn_startup_load(cx);
         let load_revision = app.library_revision;
@@ -1126,6 +1233,21 @@ impl GpuTube {
     }
 
     pub(crate) fn tick(&mut self, state: Option<player::State>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.gpu_cleanups.is_empty() {
+            let cleanups = std::mem::take(&mut self.gpu_cleanups);
+            for cleanup in cleanups {
+                if cleanup.finished() {
+                    cleanup.destroy(window);
+                } else {
+                    self.gpu_cleanups.push(cleanup);
+                }
+            }
+        }
+        let fallback = self.embed.as_ref().and_then(|e| e.borrow().gpu_error());
+        if let Some(reason) = fallback {
+            self.fallback_gpu(reason, cx);
+            return;
+        }
         self.ticks += 1;
         self.expire_notices(cx);
         if self.ticks % 15 == 0 {
@@ -1273,10 +1395,25 @@ impl GpuTube {
             // mpv kept its old frame while the new video loaded; now show the new one.
             self.hide_while_loading = false;
         }
+        let mut progress = None;
         let changed = was_loading != self.loading
             || match (&state, &self.state) {
-                (Some(a), Some(b)) => a.position as u64 != b.position as u64 || a.paused != b.paused
-                    || a.chapters != b.chapters,
+                (Some(a), Some(b)) => {
+                    let controls = a.paused != b.paused
+                        || a.chapters != b.chapters
+                        || a.duration != b.duration
+                        || a.ended != b.ended
+                        || a.sub_on != b.sub_on
+                        || a.muted != b.muted
+                        // History membership can change between integer clock ticks.
+                        || (a.position > 30.) != (b.position > 30.)
+                        || (a.position > a.duration - 15.) != (b.position > b.duration - 15.);
+                    let moved = a.position as u64 != b.position as u64;
+                    if moved && !controls && self.can_repaint_progress(b, a) {
+                        progress = Some(a.position);
+                    }
+                    controls || moved
+                }
                 (a, b) => a.is_some() != b.is_some(),
             };
         // A seek the bar showed ahead of mpv is over (or failed): follow mpv again.
@@ -1292,8 +1429,35 @@ impl GpuTube {
             self.fetch_missing_chapters(cx);
         }
         self.sync_embed();
-        if changed {
+        if changed && !progress.is_some_and(|pos| window.update_video_progress(pos, cx)) {
             cx.notify();
         }
+    }
+
+    fn can_repaint_progress(&self, old: &player::State, new: &player::State) -> bool {
+        // A normal draw handles seeks, timed lists, history membership changes,
+        // and a wider clock. Periodic layout also bounds the text layout cache.
+        let second = new.position as u64;
+        let previous = old.position as u64;
+        new.playing
+            && !new.paused
+            && !new.ended
+            && !new.seeking
+            && !old.seeking
+            && new.duration > 0.
+            && old.path == new.path
+            && second == previous.saturating_add(1)
+            && previous > 0
+            && second % 60 != 0
+            && self.picker.is_none()
+            && self.closing_picker.is_none()
+            && self.seek_target.is_none()
+            && self.casting.is_none()
+            && !self.pip
+            && !self.loading
+            && self
+                .embed
+                .as_ref()
+                .is_some_and(|e| e.borrow().draws_in_gpui())
     }
 }

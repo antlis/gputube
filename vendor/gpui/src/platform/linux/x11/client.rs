@@ -1785,6 +1785,10 @@ impl X11ClientState {
         self.loop_handle
             .insert_source(calloop::timer::Timer::immediate(), {
                 move |mut instant, (), client| {
+                    #[cfg(target_os = "linux")]
+                    let tick = crate::video_trace_us();
+                    #[cfg(target_os = "linux")]
+                    let late = (tick != 0).then(|| instant.elapsed().as_micros());
                     let xcb_connection = {
                         let mut state = client.0.borrow_mut();
                         let xcb_connection = state.xcb_connection.clone();
@@ -1800,7 +1804,20 @@ impl X11ClientState {
                         }
                         xcb_connection
                     };
+                    #[cfg(target_os = "linux")]
+                    let refreshed = crate::video_trace_us();
                     client.process_x11_events(&xcb_connection).log_err();
+
+                    #[cfg(target_os = "linux")]
+                    if let Some(late) = late {
+                        use std::io::Write;
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "video-tick {x_window} {tick} {late} {refreshed} {} {}",
+                            crate::video_trace_us(),
+                            refresh_rate.as_micros(),
+                        );
+                    }
 
                     // Take into account that some frames have been skipped
                     let now = Instant::now();

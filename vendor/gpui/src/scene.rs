@@ -31,6 +31,7 @@ pub(crate) struct Scene {
     pub(crate) underlines: Vec<Underline>,
     pub(crate) monochrome_sprites: Vec<MonochromeSprite>,
     pub(crate) polychrome_sprites: Vec<PolychromeSprite>,
+    pub(crate) gpu_texture_sprites: Vec<GpuTextureQuad>,
     pub(crate) surfaces: Vec<PaintSurface>,
 }
 
@@ -45,6 +46,7 @@ impl Scene {
         self.underlines.clear();
         self.monochrome_sprites.clear();
         self.polychrome_sprites.clear();
+        self.gpu_texture_sprites.clear();
         self.surfaces.clear();
     }
 
@@ -105,6 +107,10 @@ impl Scene {
                 sprite.order = order;
                 self.polychrome_sprites.push(sprite.clone());
             }
+            Primitive::GpuTexture(quad) => {
+                quad.order = order;
+                self.gpu_texture_sprites.push(quad.clone());
+            }
             Primitive::Surface(surface) => {
                 surface.order = order;
                 self.surfaces.push(surface.clone());
@@ -133,6 +139,8 @@ impl Scene {
             .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
         self.polychrome_sprites
             .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
+        self.gpu_texture_sprites
+            .sort_by_key(|sprite| (sprite.order, sprite.texture_id));
         self.surfaces.sort_by_key(|surface| surface.order);
     }
 
@@ -163,6 +171,9 @@ impl Scene {
             polychrome_sprites: &self.polychrome_sprites,
             polychrome_sprites_start: 0,
             polychrome_sprites_iter: self.polychrome_sprites.iter().peekable(),
+            gpu_texture_sprites: &self.gpu_texture_sprites,
+            gpu_texture_sprites_start: 0,
+            gpu_texture_sprites_iter: self.gpu_texture_sprites.iter().peekable(),
             surfaces: &self.surfaces,
             surfaces_start: 0,
             surfaces_iter: self.surfaces.iter().peekable(),
@@ -186,6 +197,7 @@ pub(crate) enum PrimitiveKind {
     Underline,
     MonochromeSprite,
     PolychromeSprite,
+    GpuTexture,
     Surface,
 }
 
@@ -203,6 +215,7 @@ pub(crate) enum Primitive {
     Underline(Underline),
     MonochromeSprite(MonochromeSprite),
     PolychromeSprite(PolychromeSprite),
+    GpuTexture(GpuTextureQuad),
     Surface(PaintSurface),
 }
 
@@ -215,6 +228,7 @@ impl Primitive {
             Primitive::Underline(underline) => &underline.bounds,
             Primitive::MonochromeSprite(sprite) => &sprite.bounds,
             Primitive::PolychromeSprite(sprite) => &sprite.bounds,
+            Primitive::GpuTexture(quad) => &quad.bounds,
             Primitive::Surface(surface) => &surface.bounds,
         }
     }
@@ -227,6 +241,7 @@ impl Primitive {
             Primitive::Underline(underline) => &underline.content_mask,
             Primitive::MonochromeSprite(sprite) => &sprite.content_mask,
             Primitive::PolychromeSprite(sprite) => &sprite.content_mask,
+            Primitive::GpuTexture(quad) => &quad.content_mask,
             Primitive::Surface(surface) => &surface.content_mask,
         }
     }
@@ -258,6 +273,9 @@ struct BatchIterator<'a> {
     polychrome_sprites: &'a [PolychromeSprite],
     polychrome_sprites_start: usize,
     polychrome_sprites_iter: Peekable<slice::Iter<'a, PolychromeSprite>>,
+    gpu_texture_sprites: &'a [GpuTextureQuad],
+    gpu_texture_sprites_start: usize,
+    gpu_texture_sprites_iter: Peekable<slice::Iter<'a, GpuTextureQuad>>,
     surfaces: &'a [PaintSurface],
     surfaces_start: usize,
     surfaces_iter: Peekable<slice::Iter<'a, PaintSurface>>,
@@ -285,6 +303,10 @@ impl<'a> Iterator for BatchIterator<'a> {
             (
                 self.polychrome_sprites_iter.peek().map(|s| s.order),
                 PrimitiveKind::PolychromeSprite,
+            ),
+            (
+                self.gpu_texture_sprites_iter.peek().map(|s| s.order),
+                PrimitiveKind::GpuTexture,
             ),
             (
                 self.surfaces_iter.peek().map(|s| s.order),
@@ -404,6 +426,27 @@ impl<'a> Iterator for BatchIterator<'a> {
                     sprites: &self.polychrome_sprites[sprites_start..sprites_end],
                 })
             }
+            PrimitiveKind::GpuTexture => {
+                let texture_id = self.gpu_texture_sprites_iter.peek().unwrap().texture_id;
+                let sprites_start = self.gpu_texture_sprites_start;
+                let mut sprites_end = sprites_start + 1;
+                self.gpu_texture_sprites_iter.next();
+                while self
+                    .gpu_texture_sprites_iter
+                    .next_if(|sprite| {
+                        (sprite.order, batch_kind) < max_order_and_kind
+                            && sprite.texture_id == texture_id
+                    })
+                    .is_some()
+                {
+                    sprites_end += 1;
+                }
+                self.gpu_texture_sprites_start = sprites_end;
+                Some(PrimitiveBatch::GpuTextures {
+                    texture_id,
+                    quads: &self.gpu_texture_sprites[sprites_start..sprites_end],
+                })
+            }
             PrimitiveKind::Surface => {
                 let surfaces_start = self.surfaces_start;
                 let mut surfaces_end = surfaces_start + 1;
@@ -444,6 +487,10 @@ pub(crate) enum PrimitiveBatch<'a> {
     PolychromeSprites {
         texture_id: AtlasTextureId,
         sprites: &'a [PolychromeSprite],
+    },
+    GpuTextures {
+        texture_id: u32,
+        quads: &'a [GpuTextureQuad],
     },
     Surfaces(&'a [PaintSurface]),
 }
@@ -650,6 +697,26 @@ pub(crate) struct PolychromeSprite {
 impl From<PolychromeSprite> for Primitive {
     fn from(sprite: PolychromeSprite) -> Self {
         Primitive::PolychromeSprite(sprite)
+    }
+}
+
+#[derive(Clone, Debug)]
+#[repr(C)]
+pub(crate) struct GpuTextureQuad {
+    pub order: DrawOrder,
+    pub pad: u32,
+    pub texture_id: u32,
+    pub pad_b: u32,
+    pub bounds: Bounds<ScaledPixels>,
+    pub content_mask: ContentMask<ScaledPixels>,
+    pub corner_radii: Corners<ScaledPixels>,
+    pub opacity: f32,
+    pub pad2: u32,
+}
+
+impl From<GpuTextureQuad> for Primitive {
+    fn from(quad: GpuTextureQuad) -> Self {
+        Primitive::GpuTexture(quad)
     }
 }
 

@@ -695,8 +695,18 @@ impl GpuTube {
         self.downloads_present.get(id).is_some_and(|bits| bits & kind.bit() != 0)
     }
 
+    /// Debug/UI-test hook: play a local clip instead of fetching YouTube media.
+    #[cfg(debug_assertions)]
+    fn video_fixture() -> Option<String> {
+        std::env::var("GPUTUBE_VIDEO_FIXTURE").ok().filter(|path| !path.is_empty())
+    }
+
     /// What mpv plays for `video`: its downloaded video file when there is one, else its page.
     pub(crate) fn media_path(&self, video: &Video) -> String {
+        #[cfg(debug_assertions)]
+        if let Some(path) = Self::video_fixture() {
+            return path;
+        }
         self.library
             .iter()
             .find(|s| s.video.id == video.id && s.kind == DownloadKind::Video && self.is_downloaded(&video.id))
@@ -705,6 +715,10 @@ impl GpuTube {
 
     /// Check the local file once at playback time; a missing file is forgotten and streaming is used.
     pub(crate) fn playback_media_path(&mut self, video: &Video) -> String {
+        #[cfg(debug_assertions)]
+        if let Some(path) = Self::video_fixture() {
+            return path;
+        }
         let Some(saved) = self
             .library
             .iter()

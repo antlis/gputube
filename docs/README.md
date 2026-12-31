@@ -18,3 +18,4 @@ Start with the [README](../README.md) for what the app is and how to install it.
   - [native-sabr.md](research/native-sabr.md) evaluates feeding Rust SABR segments to libmpv
   - [javascript-runtimes.md](research/javascript-runtimes.md): deno vs QuickJS vs the rest, for yt-dlp
   - [appimage-and-mpv.md](research/appimage-and-mpv.md): the AppImage, libmpv, and alternatives to mpv and yt-dlp
+  - [gpu-video-textures.md](research/gpu-video-textures.md): opt-in GPU texture video path (experimental)

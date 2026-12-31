@@ -5,7 +5,8 @@ use crate::{
     AsyncWindowContext, AvailableSpace, Background, BorderStyle, Bounds, BoxShadow, Capslock,
     Context, Corners, CursorStyle, Decorations, DevicePixels, DispatchActionListener,
     DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity, EntityId, EventEmitter,
-    FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs, Hsla, InputHandler, IsZero,
+    FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs, GpuTextureId,
+    GpuTextureQuad, Hsla, InputHandler, IsZero,
     KeyBinding, KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId,
     LineLayoutIndex, Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent,
     MouseMoveEvent, MouseUpEvent, Path, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
@@ -102,6 +103,24 @@ pub(crate) struct WindowInvalidator {
     inner: Rc<RefCell<WindowInvalidatorInner>>,
 }
 
+// Attribute the first request that makes a clean window dirty. Subsequent
+// requests before the draw coalesce and must not count as extra frames.
+#[cfg(target_os = "linux")]
+#[track_caller]
+fn trace_redraw(source: &str) {
+    let at = crate::video_trace_us();
+    if at != 0 {
+        use std::io::Write;
+        let caller = std::panic::Location::caller();
+        let _ = writeln!(
+            std::io::stderr(),
+            "video-dirty {at} {source} {}:{}",
+            caller.file(),
+            caller.line(),
+        );
+    }
+}
+
 impl WindowInvalidator {
     pub fn new() -> Self {
         WindowInvalidator {
@@ -113,10 +132,15 @@ impl WindowInvalidator {
         }
     }
 
+    #[cfg_attr(target_os = "linux", track_caller)]
     pub fn invalidate_view(&self, entity: EntityId, cx: &mut App) -> bool {
         let mut inner = self.inner.borrow_mut();
         inner.dirty_views.insert(entity);
         if inner.draw_phase == DrawPhase::None {
+            #[cfg(target_os = "linux")]
+            if !inner.dirty {
+                trace_redraw("notify");
+            }
             inner.dirty = true;
             cx.push_effect(Effect::Notify { emitter: entity });
             true
@@ -664,7 +688,26 @@ pub(crate) struct DeferredDraw {
     paint_range: Range<PaintIndex>,
 }
 
+// Only a progress repaint leaves the already presented video texture in
+// place. A pending scene may own a fresh texture and its one-shot semaphore.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingPresentation {
+    Idle,
+    Progress,
+    Scene,
+}
+
+// These callbacks paint only fixed-geometry primitives. They never install
+// listeners or change layout. The recorded ranges belong to this frame alone.
+struct VideoProgressPaint {
+    range: Range<usize>,
+    mask: ContentMask<Pixels>,
+    opacity: f32,
+    paint: Box<dyn Fn(f64, &mut Window, &mut App) -> bool>,
+}
+
 pub(crate) struct Frame {
+    video_progress: Vec<VideoProgressPaint>,
     pub(crate) focus: Option<FocusId>,
     pub(crate) window_active: bool,
     pub(crate) element_states: FxHashMap<(GlobalElementId, TypeId), ElementStateBox>,
@@ -718,6 +761,7 @@ impl Frame {
             mouse_listeners: Vec::new(),
             dispatch_tree,
             scene: Scene::default(),
+            video_progress: Vec::new(),
             hitboxes: Vec::new(),
             window_control_hitboxes: Vec::new(),
             deferred_draws: Vec::new(),
@@ -743,6 +787,7 @@ impl Frame {
         self.mouse_listeners.clear();
         self.dispatch_tree.clear();
         self.scene.clear();
+        self.video_progress.clear();
         self.input_handlers.clear();
         self.tooltip_requests.clear();
         self.cursor_styles.clear();
@@ -861,7 +906,7 @@ pub struct Window {
     pub(crate) appearance_observers: SubscriberSet<(), AnyObserver>,
     active: Rc<Cell<bool>>,
     hovered: Rc<Cell<bool>>,
-    pub(crate) needs_present: Rc<Cell<bool>>,
+    pending_presentation: Rc<Cell<PendingPresentation>>,
     pub(crate) last_input_timestamp: Rc<Cell<Instant>>,
     pub(crate) refreshing: bool,
     pub(crate) activation_observers: SubscriberSet<(), AnyObserver>,
@@ -989,7 +1034,7 @@ impl Window {
         let invalidator = WindowInvalidator::new();
         let active = Rc::new(Cell::new(platform_window.is_active()));
         let hovered = Rc::new(Cell::new(platform_window.is_hovered()));
-        let needs_present = Rc::new(Cell::new(false));
+        let pending_presentation = Rc::new(Cell::new(PendingPresentation::Idle));
         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
         let last_input_timestamp = Rc::new(Cell::new(Instant::now()));
 
@@ -1019,7 +1064,7 @@ impl Window {
             let mut cx = cx.to_async();
             let invalidator = invalidator.clone();
             let active = active.clone();
-            let needs_present = needs_present.clone();
+            let pending_presentation = pending_presentation.clone();
             let next_frame_callbacks = next_frame_callbacks.clone();
             let last_input_timestamp = last_input_timestamp.clone();
             move |request_frame_options| {
@@ -1034,14 +1079,26 @@ impl Window {
                         .log_err();
                 }
 
-                // Keep presenting the current scene for 1 extra second since the
-                // last input to prevent the display from underclocking the refresh rate.
                 let needs_present = request_frame_options.require_presentation
-                    || needs_present.get()
-                    || (active.get()
-                        && last_input_timestamp.get().elapsed() < Duration::from_secs(1));
+                    || pending_presentation.get() != PendingPresentation::Idle;
+                // Keep ordinary windows refreshing briefly after input to avoid
+                // display downclocking. Video frames already request presentation.
+                let keep_alive = active.get()
+                    && last_input_timestamp.get().elapsed() < Duration::from_secs(1);
 
-                if invalidator.is_dirty() || request_frame_options.force_render {
+                let redraw = invalidator.is_dirty() || request_frame_options.force_render;
+                #[cfg(target_os = "linux")]
+                {
+                    let decision = crate::video_trace_us();
+                    if decision != 0 {
+                        use std::io::Write;
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "video-decision {decision} {redraw} {needs_present} {keep_alive}",
+                        );
+                    }
+                }
+                if redraw {
                     measure("frame duration", || {
                         handle
                             .update(&mut cx, |_, window, cx| {
@@ -1052,9 +1109,19 @@ impl Window {
                             })
                             .log_err();
                     })
-                } else if needs_present {
+                } else if needs_present || keep_alive {
                     handle
-                        .update(&mut cx, |_, window, _| window.present())
+                        .update(&mut cx, |_, window, _| {
+                            // Never resubmit the same video texture just to keep
+                            // the display awake. Expose events and real frames win.
+                            #[cfg(target_os = "linux")]
+                            if !needs_present
+                                && !window.rendered_frame.scene.gpu_texture_sprites.is_empty()
+                            {
+                                return;
+                            }
+                            window.present();
+                        })
                         .log_err();
                 }
 
@@ -1244,7 +1311,7 @@ impl Window {
             appearance_observers: SubscriberSet::new(),
             active,
             hovered,
-            needs_present,
+            pending_presentation,
             last_input_timestamp,
             refreshing: false,
             activation_observers: SubscriberSet::new(),
@@ -1364,9 +1431,14 @@ impl Window {
     }
 
     /// Mark the window as dirty, scheduling it to be redrawn on the next frame.
+    #[cfg_attr(target_os = "linux", track_caller)]
     pub fn refresh(&mut self) {
         if self.invalidator.not_drawing() {
             self.refreshing = true;
+            #[cfg(target_os = "linux")]
+            if !self.invalidator.is_dirty() {
+                trace_redraw("refresh");
+            }
             self.invalidator.set_dirty(true);
         }
     }
@@ -1975,7 +2047,7 @@ impl Window {
         self.reset_cursor_style(cx);
         self.refreshing = false;
         self.invalidator.set_phase(DrawPhase::None);
-        self.needs_present.set(true);
+        self.pending_presentation.set(PendingPresentation::Scene);
 
         ArenaClearNeeded
     }
@@ -2006,7 +2078,7 @@ impl Window {
     #[profiling::function]
     fn present(&self) {
         self.platform_window.draw(&self.rendered_frame.scene);
-        self.needs_present.set(false);
+        self.pending_presentation.set(PendingPresentation::Idle);
         profiling::finish_frame!();
     }
 
@@ -3120,6 +3192,211 @@ impl Window {
         });
 
         Ok(())
+    }
+
+    /// Create an external-memory RGBA texture owned by this window's GPU renderer.
+    ///
+    /// Only available on Linux (Blade/Vulkan); the returned descriptor may be imported by an
+    /// OpenGL renderer on the same GPU to write video frames into the texture.
+    #[cfg(target_os = "linux")]
+    pub fn create_gpu_texture(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Result<crate::ExternalGpuTexture> {
+        self.platform_window.create_gpu_texture(width, height)
+    }
+
+    /// A handle to this window renderer's GPU context, usable from any thread to allocate
+    /// external textures off the UI thread.
+    #[cfg(target_os = "linux")]
+    pub fn gpu_texture_factory(&self) -> Option<crate::GpuTextureFactory> {
+        self.platform_window.gpu_texture_factory()
+    }
+
+    /// Register an external texture created with a [`crate::GpuTextureFactory`] and return its
+    /// paintable id. On failure the texture is returned so the caller can destroy it.
+    #[cfg(target_os = "linux")]
+    pub fn register_gpu_texture(
+        &mut self,
+        texture: crate::UnregisteredGpuTexture,
+    ) -> Result<GpuTextureId, crate::UnregisteredGpuTexture> {
+        self.platform_window.register_gpu_texture(texture)
+    }
+
+    /// Destroy a texture previously created with [`Window::create_gpu_texture`]. It is freed on
+    /// the next frame that no longer samples it.
+    #[cfg(target_os = "linux")]
+    pub fn destroy_gpu_texture(&mut self, id: GpuTextureId) {
+        self.platform_window.destroy_gpu_texture(id);
+    }
+
+    /// Record a paint-only video control. Return false from the painter when
+    /// the new value needs different layout. Only draw text or quads here.
+    pub fn paint_video_progress(
+        &mut self,
+        position: f64,
+        cx: &mut App,
+        paint: impl Fn(f64, &mut Window, &mut App) -> bool + 'static,
+    ) {
+        self.invalidator.debug_assert_paint();
+        let start = self.next_frame.scene.len();
+        paint(position, self, cx);
+        let mask = self.content_mask();
+        let opacity = self.element_opacity();
+        let end = self.next_frame.scene.len();
+        self.next_frame.video_progress.push(VideoProgressPaint {
+            range: start..end,
+            mask,
+            opacity,
+            paint: Box::new(paint),
+        });
+    }
+
+    /// Repaint the clock and progress bars between video frames. Keep the
+    /// original scene intact on failure so the caller can request a full draw.
+    pub fn update_video_progress(&mut self, position: f64, cx: &mut App) -> bool {
+        if self.invalidator.is_dirty()
+            || !self.invalidator.not_drawing()
+            || self.rendered_frame.scene.gpu_texture_sprites.len() != 1
+            || self.next_frame.scene.len() != 0
+        {
+            return false;
+        }
+        // With mpv hover controls and no visible changing thumbnail, a
+        // progress-only tick has nothing to paint. Leave presentation to
+        // the next video frame instead of invalidating the entire window.
+        if self.rendered_frame.video_progress.is_empty() {
+            return true;
+        }
+        let paints = mem::take(&mut self.rendered_frame.video_progress);
+        let layout = self.text_system().layout_index();
+        self.invalidator.set_phase(DrawPhase::Paint);
+        let mut cursor = 0;
+        let valid = paints.iter().all(|part| {
+            self.next_frame.scene.replay(cursor..part.range.start, &self.rendered_frame.scene);
+            cursor = part.range.end;
+            let fits = self.with_content_mask(Some(part.mask.clone()), |window| {
+                window.with_element_opacity(Some(part.opacity), |window| {
+                    (part.paint)(position, window, cx)
+                })
+            });
+            // Cached views retain indices into the original paint operations.
+            fits && self.next_frame.scene.len() == cursor
+        });
+        self.invalidator.set_phase(DrawPhase::None);
+        self.text_system().truncate_layouts(layout);
+        self.rendered_frame.video_progress = paints;
+        if valid {
+            let scene = &mut self.rendered_frame.scene;
+            self.next_frame.scene.replay(cursor..scene.len(), scene);
+            self.next_frame.scene.finish();
+            mem::swap(scene, &mut self.next_frame.scene);
+            // Never downgrade an unpresented scene when the clock ticks.
+            if self.pending_presentation.get() == PendingPresentation::Idle {
+                self.pending_presentation.set(PendingPresentation::Progress);
+            }
+        }
+        self.next_frame.scene.clear();
+        valid
+    }
+
+    /// Reuse a clean scene for a new frame of its sole video surface. The two
+    /// textures must have identical geometry. A layout or UI change, a clipped
+    /// surface or an unpresented frame must go through the normal paint path.
+    /// A progress-only repaint can share this frame's presentation.
+    #[cfg(target_os = "linux")]
+    pub fn replace_gpu_texture_frame(
+        &mut self,
+        current: GpuTextureId,
+        next: GpuTextureId,
+        sequence: u32,
+    ) -> bool {
+        use crate::scene::{PaintOperation, Primitive};
+
+        let pending = self.pending_presentation.get();
+        if self.invalidator.is_dirty()
+            || pending == PendingPresentation::Scene
+            || !self.invalidator.not_drawing()
+        {
+            return false;
+        }
+        let scene = &mut self.rendered_frame.scene;
+        let [quad] = scene.gpu_texture_sprites.as_mut_slice() else {
+            return false;
+        };
+        if quad.texture_id != current.0 {
+            return false;
+        }
+        // Keep cached element replay consistent with the sorted batch.
+        let Some(recorded) = scene.paint_operations.iter_mut().find_map(|op| match op {
+            PaintOperation::Primitive(Primitive::GpuTexture(q)) if q.texture_id == current.0 => Some(q),
+            _ => None,
+        }) else {
+            return false;
+        };
+        for q in [quad, recorded] {
+            q.texture_id = next.0;
+            q.pad_b = sequence;
+        }
+        if pending == PendingPresentation::Progress {
+            let at = crate::video_trace_us();
+            if at != 0 {
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr(), "video-progress-merged {sequence} {at}");
+            }
+        }
+        self.pending_presentation.set(PendingPresentation::Scene);
+        true
+    }
+
+    /// Paint an external GPU texture, scaled to fit `bounds` while preserving its aspect ratio.
+    ///
+    /// `frame_seq` is non-zero when this paint carries a newly produced frame; repeated
+    /// presentations of the same scene with the same sequence do not wait/signal again.
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_gpu_texture(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        texture_id: GpuTextureId,
+        source_size: (u32, u32),
+        frame_seq: u32,
+    ) {
+        self.invalidator.debug_assert_paint();
+
+        let scale_factor = self.scale_factor();
+        let bounds = bounds.scale(scale_factor);
+        let source_width = source_size.0.max(1) as f32;
+        let source_height = source_size.1.max(1) as f32;
+        let box_width = bounds.size.width.0;
+        let box_height = bounds.size.height.0;
+        if box_width <= 0.0 || box_height <= 0.0 {
+            return;
+        }
+        let scale = (box_width / source_width).min(box_height / source_height);
+        let draw_width = source_width * scale;
+        let draw_height = source_height * scale;
+        let draw_bounds = Bounds {
+            origin: Point {
+                x: ScaledPixels(bounds.origin.x.0 + (box_width - draw_width) * 0.5),
+                y: ScaledPixels(bounds.origin.y.0 + (box_height - draw_height) * 0.5),
+            },
+            size: Size {
+                width: ScaledPixels(draw_width),
+                height: ScaledPixels(draw_height),
+            },
+        };
+        self.next_frame.scene.insert_primitive(GpuTextureQuad {
+            order: 0,
+            pad: 0,
+            texture_id: texture_id.0,
+            pad_b: frame_seq,
+            bounds: draw_bounds,
+            content_mask: self.content_mask().scale(scale_factor),
+            corner_radii: Corners::default(),
+            opacity: self.element_opacity(),
+            pad2: 0,
+        });
     }
 
     /// Paint an image into the scene for the next frame at the current z-index.

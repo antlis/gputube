@@ -1,10 +1,13 @@
 use anyhow::{Context as _, anyhow};
 use x11rb::connection::RequestConnection;
 
-use crate::platform::blade::{BladeContext, BladeRenderer, BladeSurfaceConfig};
+use crate::platform::blade::{
+    BladeContext, BladeRenderer, BladeSurfaceConfig, spawn_teardown_wait,
+};
 use crate::{
     AnyWindowHandle, Bounds, Decorations, DevicePixels, ForegroundExecutor, GpuSpecs, Modifiers,
     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
+    gputube_gpu_video_quit,
     Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, ScaledPixels, Scene, Size,
     Tiling, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
     WindowDecorations, WindowKind, WindowParams, X11ClientStatePtr, px, size,
@@ -258,7 +261,7 @@ pub struct X11WindowState {
     pub(crate) last_sync_counter: Option<sync::Int64>,
     bounds: Bounds<Pixels>,
     scale_factor: f32,
-    renderer: BladeRenderer,
+    renderer: Option<BladeRenderer>,
     display: Rc<dyn PlatformDisplay>,
     input_handler: Option<PlatformInputHandler>,
     appearance: WindowAppearance,
@@ -279,6 +282,14 @@ pub struct X11WindowState {
 impl X11WindowState {
     fn is_transparent(&self) -> bool {
         self.background_appearance != WindowBackgroundAppearance::Opaque
+    }
+
+    fn renderer(&self) -> &BladeRenderer {
+        self.renderer.as_ref().expect("window renderer is gone")
+    }
+
+    fn renderer_mut(&mut self) -> &mut BladeRenderer {
+        self.renderer.as_mut().expect("window renderer is gone")
     }
 }
 
@@ -674,7 +685,7 @@ impl X11WindowState {
                 x_root_window: visual_set.root,
                 bounds: bounds.to_pixels(scale_factor),
                 scale_factor,
-                renderer,
+                renderer: Some(renderer),
                 atoms: *atoms,
                 input_handler: None,
                 active: false,
@@ -708,7 +719,7 @@ impl X11WindowState {
     }
 
     fn content_size(&self) -> Size<Pixels> {
-        let size = self.renderer.viewport_size();
+        let size = self.renderer().viewport_size();
         Size {
             width: size.width.into(),
             height: size.height.into(),
@@ -720,37 +731,49 @@ pub(crate) struct X11Window(pub X11WindowStatePtr);
 
 impl Drop for X11Window {
     fn drop(&mut self) {
+        gputube_gpu_video_quit();
         let mut state = self.0.state.borrow_mut();
-        state.renderer.destroy();
-
-        let destroy_x_window = maybe!({
-            check_reply(
-                || "X11 DestroyWindow failure.",
-                self.0.xcb.destroy_window(self.0.x_window),
-            )?;
-            xcb_flush(&self.0.xcb);
-
-            anyhow::Ok(())
-        })
-        .log_err();
-
-        if destroy_x_window.is_some() {
-            // Mark window as destroyed so that we can filter out when X11 events
-            // for it still come in.
-            state.destroyed = true;
-
-            let this_ptr = self.0.clone();
-            let client_ptr = state.client.clone();
-            state
-                .executor
-                .spawn(async move {
-                    this_ptr.close();
-                    client_ptr.drop_window(this_ptr.x_window);
-                })
-                .detach();
-        }
-
+        // Filter out X11 events while the renderer is torn down asynchronously.
+        state.destroyed = true;
+        let wait = spawn_teardown_wait(state.renderer_mut());
+        let executor = state.executor.clone();
+        let this_ptr = self.0.clone();
+        let client_ptr = state.client.clone();
+        let xcb = self.0.xcb.clone();
+        let x_window = self.0.x_window;
         drop(state);
+
+        executor
+            .spawn(async move {
+                let ready = wait.await.unwrap_or(false);
+                let mut state = this_ptr.state.borrow_mut();
+                if let Some(mut renderer) = state.renderer.take() {
+                    if ready {
+                        renderer.destroy();
+                        drop(renderer);
+                    } else {
+                        log::warn!("leaking GPU renderer resources during teardown");
+                        std::mem::forget(renderer);
+                    }
+                }
+                let destroy_x_window = maybe!({
+                    check_reply(
+                        || "X11 DestroyWindow failure.",
+                        xcb.destroy_window(x_window),
+                    )?;
+                    xcb_flush(&xcb);
+
+                    anyhow::Ok(())
+                })
+                .log_err();
+                drop(state);
+
+                if destroy_x_window.is_some() {
+                    this_ptr.close();
+                    client_ptr.drop_window(x_window);
+                }
+            })
+            .detach();
     }
 }
 
@@ -1093,7 +1116,7 @@ impl X11WindowStatePtr {
 
             let gpu_size = query_render_extent(&self.xcb, self.x_window)?;
             if true {
-                state.renderer.update_drawable_size(size(
+                state.renderer_mut().update_drawable_size(size(
                     DevicePixels(gpu_size.width as i32),
                     DevicePixels(gpu_size.height as i32),
                 ));
@@ -1137,7 +1160,7 @@ impl X11WindowStatePtr {
         let mut state = self.state.borrow_mut();
         state.appearance = appearance;
         let is_transparent = state.is_transparent();
-        state.renderer.update_transparency(is_transparent);
+        state.renderer_mut().update_transparency(is_transparent);
         state.appearance = appearance;
         drop(state);
         let mut callbacks = self.callbacks.borrow_mut();
@@ -1382,7 +1405,7 @@ impl PlatformWindow for X11Window {
         let mut state = self.0.state.borrow_mut();
         state.background_appearance = background_appearance;
         let transparent = state.is_transparent();
-        state.renderer.update_transparency(transparent);
+        state.renderer_mut().update_transparency(transparent);
     }
 
     fn minimize(&self) {
@@ -1473,12 +1496,12 @@ impl PlatformWindow for X11Window {
 
     fn draw(&self, scene: &Scene) {
         let mut inner = self.0.state.borrow_mut();
-        inner.renderer.draw(scene);
+        inner.renderer_mut().draw(scene);
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         let inner = self.0.state.borrow();
-        inner.renderer.sprite_atlas().clone()
+        inner.renderer().sprite_atlas().clone()
     }
 
     fn show_window_menu(&self, position: Point<Pixels>) {
@@ -1642,12 +1665,12 @@ impl PlatformWindow for X11Window {
             WindowDecorations::Server => {
                 state.decorations = WindowDecorations::Server;
                 let is_transparent = state.is_transparent();
-                state.renderer.update_transparency(is_transparent);
+                state.renderer_mut().update_transparency(is_transparent);
             }
             WindowDecorations::Client => {
                 state.decorations = WindowDecorations::Client;
                 let is_transparent = state.is_transparent();
-                state.renderer.update_transparency(is_transparent);
+                state.renderer_mut().update_transparency(is_transparent);
             }
         }
 
@@ -1666,6 +1689,29 @@ impl PlatformWindow for X11Window {
     }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {
-        self.0.state.borrow().renderer.gpu_specs().into()
+        self.0.state.borrow().renderer().gpu_specs().into()
+    }
+
+    fn gpu_texture_factory(&self) -> Option<crate::GpuTextureFactory> {
+        Some(self.0.state.borrow().renderer().gpu_texture_factory())
+    }
+
+    fn register_gpu_texture(
+        &mut self,
+        texture: crate::UnregisteredGpuTexture,
+    ) -> Result<crate::GpuTextureId, crate::UnregisteredGpuTexture> {
+        Ok(self.0.state.borrow_mut().renderer_mut().register_gpu_texture(texture))
+    }
+
+    fn create_gpu_texture(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> anyhow::Result<crate::ExternalGpuTexture> {
+        self.0.state.borrow_mut().renderer_mut().create_gpu_texture(width, height)
+    }
+
+    fn destroy_gpu_texture(&mut self, id: crate::GpuTextureId) {
+        self.0.state.borrow_mut().renderer_mut().destroy_gpu_texture(id);
     }
 }

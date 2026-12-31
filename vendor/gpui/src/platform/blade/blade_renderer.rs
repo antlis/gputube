@@ -3,9 +3,16 @@
 
 use super::{BladeAtlas, BladeContext};
 use crate::{
-    Background, Bounds, DevicePixels, GpuSpecs, MonochromeSprite, Path, Point, PolychromeSprite,
-    PrimitiveBatch, Quad, ScaledPixels, Scene, Shadow, Size, Underline,
+    Background, Bounds, DevicePixels, GpuSpecs, GpuTextureId, GpuTextureQuad,
+    MonochromeSprite,
+    Path, Point, PolychromeSprite, PrimitiveBatch, Quad, ScaledPixels, Scene, Shadow, Size,
+    Underline,
 };
+#[cfg(target_os = "linux")]
+use crate::{ExternalGpuTexture, GpuTextureFree};
+#[cfg(target_os = "linux")]
+use std::collections::HashMap;
+#[cfg(target_os = "linux")]
 use blade_graphics as gpu;
 use blade_util::{BufferBelt, BufferBeltDescriptor};
 use bytemuck::{Pod, Zeroable};
@@ -14,6 +21,10 @@ use media::core_video::CVMetalTextureCache;
 use std::sync::Arc;
 
 const MAX_FRAME_TIME_MS: u32 = 10000;
+#[cfg(target_os = "linux")]
+pub(crate) const TEARDOWN_GPU_WAIT_MS: u32 = 100;
+#[cfg(target_os = "linux")]
+pub(crate) const TEARDOWN_JOIN_WAIT_MS: u32 = 250;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -99,6 +110,14 @@ struct ShaderPolySpritesData {
 }
 
 #[derive(blade_macros::ShaderData)]
+struct ShaderGpuTexturesData {
+    globals: GlobalParams,
+    t_sprite: gpu::TextureView,
+    s_sprite: gpu::Sampler,
+    b_gpu_textures: gpu::BufferPiece,
+}
+
+#[derive(blade_macros::ShaderData)]
 struct ShaderSurfacesData {
     globals: GlobalParams,
     surface_locals: SurfaceParams,
@@ -130,6 +149,7 @@ struct BladePipelines {
     underlines: gpu::RenderPipeline,
     mono_sprites: gpu::RenderPipeline,
     poly_sprites: gpu::RenderPipeline,
+    gpu_textures: gpu::RenderPipeline,
     surfaces: gpu::RenderPipeline,
 }
 
@@ -153,6 +173,7 @@ impl BladePipelines {
         shader.check_struct_size::<Underline>();
         shader.check_struct_size::<MonochromeSprite>();
         shader.check_struct_size::<PolychromeSprite>();
+        shader.check_struct_size::<GpuTextureQuad>();
 
         // See https://apoorvaj.io/alpha-compositing-opengl-blending-and-premultiplied-alpha/
         let blend_mode = match surface_info.alpha {
@@ -286,6 +307,20 @@ impl BladePipelines {
                 color_targets,
                 multisample_state: gpu::MultisampleState::default(),
             }),
+            gpu_textures: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+                name: "gpu-textures",
+                data_layouts: &[&ShaderGpuTexturesData::layout()],
+                vertex: shader.at("vs_gpu_texture"),
+                vertex_fetches: &[],
+                primitive: gpu::PrimitiveState {
+                    topology: gpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                fragment: Some(shader.at("fs_gpu_texture")),
+                color_targets,
+                multisample_state: gpu::MultisampleState::default(),
+            }),
             surfaces: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
                 name: "surfaces",
                 data_layouts: &[&ShaderSurfacesData::layout()],
@@ -311,6 +346,7 @@ impl BladePipelines {
         gpu.destroy_render_pipeline(&mut self.underlines);
         gpu.destroy_render_pipeline(&mut self.mono_sprites);
         gpu.destroy_render_pipeline(&mut self.poly_sprites);
+        gpu.destroy_render_pipeline(&mut self.gpu_textures);
         gpu.destroy_render_pipeline(&mut self.surfaces);
     }
 }
@@ -324,6 +360,20 @@ pub struct BladeSurfaceConfig {
 // so that they are shared between windows. E.g. `pipelines`.
 // But that is complicated by the fact that pipelines depend on
 // the format and alpha mode.
+#[cfg(target_os = "linux")]
+struct GpuTextureEntry {
+    texture: gpu::Texture,
+    view: gpu::TextureView,
+    ready: gpu::ExternalSemaphore,
+    free: GpuTextureFree,
+    /// Last producer frame sequence submitted to the GPU for this texture.
+    last_seq: u32,
+    /// Draw frame number that last sampled this texture.
+    last_frame: u64,
+    /// Freed by the next draw that no longer samples it, once the previous frame completed.
+    pending_destroy: bool,
+}
+
 pub struct BladeRenderer {
     gpu: Arc<gpu::Context>,
     surface: gpu::Surface,
@@ -334,6 +384,15 @@ pub struct BladeRenderer {
     instance_belt: BufferBelt,
     atlas: Arc<BladeAtlas>,
     atlas_sampler: gpu::Sampler,
+    video_sampler: gpu::Sampler,
+    #[cfg(target_os = "linux")]
+    gpu_textures: HashMap<u32, GpuTextureEntry>,
+    #[cfg(target_os = "linux")]
+    next_gpu_texture_id: u32,
+    #[cfg(target_os = "linux")]
+    frame_number: u64,
+    #[cfg(target_os = "linux")]
+    pending_free: Vec<GpuTextureFree>,
     #[cfg(target_os = "macos")]
     core_video_texture_cache: CVMetalTextureCache,
     path_intermediate_texture: gpu::Texture,
@@ -341,6 +400,52 @@ pub struct BladeRenderer {
     path_intermediate_msaa_texture: Option<gpu::Texture>,
     path_intermediate_msaa_texture_view: Option<gpu::TextureView>,
     rendering_parameters: RenderingParameters,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) struct BladeRendererTeardown {
+    gpu: Arc<gpu::Context>,
+    sync_point: Option<gpu::SyncPoint>,
+}
+
+#[cfg(target_os = "linux")]
+impl BladeRenderer {
+    fn take_teardown_wait(&mut self) -> BladeRendererTeardown {
+        BladeRendererTeardown {
+            gpu: self.gpu.clone(),
+            sync_point: self.last_sync_point.take(),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl BladeRendererTeardown {
+    fn wait(self) -> bool {
+        let gpu_idle = match self.sync_point {
+            Some(sync_point) => self.gpu.wait_for(&sync_point, TEARDOWN_GPU_WAIT_MS),
+            None => true,
+        };
+        let joined = crate::gputube_gpu_video_join(TEARDOWN_JOIN_WAIT_MS);
+        gpu_idle && joined
+    }
+}
+
+/// Waits for pending GPU work and GPU video producers off the UI thread.
+#[cfg(target_os = "linux")]
+pub(crate) fn spawn_teardown_wait(
+    renderer: &mut BladeRenderer,
+) -> futures::channel::oneshot::Receiver<bool> {
+    let wait = renderer.take_teardown_wait();
+    let (tx, rx) = futures::channel::oneshot::channel();
+    let spawned = std::thread::Builder::new()
+        .name("gpu-teardown-wait".into())
+        .spawn(move || {
+            let _ = tx.send(wait.wait());
+        });
+    if let Err(err) = spawned {
+        log::error!("failed to spawn GPU teardown wait thread: {err}");
+    }
+    rx
 }
 
 impl BladeRenderer {
@@ -384,6 +489,12 @@ impl BladeRenderer {
             min_filter: gpu::FilterMode::Linear,
             ..Default::default()
         });
+        let video_sampler = context.gpu.create_sampler(gpu::SamplerDesc {
+            name: "video texture sampler",
+            mag_filter: gpu::FilterMode::Linear,
+            min_filter: gpu::FilterMode::Linear,
+            ..Default::default()
+        });
 
         let (path_intermediate_texture, path_intermediate_texture_view) =
             create_path_intermediate_texture(
@@ -420,6 +531,15 @@ impl BladeRenderer {
             instance_belt,
             atlas,
             atlas_sampler,
+            video_sampler,
+            #[cfg(target_os = "linux")]
+            gpu_textures: HashMap::new(),
+            #[cfg(target_os = "linux")]
+            next_gpu_texture_id: 1,
+            #[cfg(target_os = "linux")]
+            frame_number: 0,
+            #[cfg(target_os = "linux")]
+            pending_free: Vec::new(),
             #[cfg(target_os = "macos")]
             core_video_texture_cache,
             path_intermediate_texture,
@@ -430,7 +550,7 @@ impl BladeRenderer {
         })
     }
 
-    fn wait_for_gpu(&mut self) {
+    pub fn wait_for_gpu(&mut self) {
         if let Some(last_sp) = self.last_sync_point.take()
             && !self.gpu.wait_for(&last_sp, MAX_FRAME_TIME_MS)
         {
@@ -621,14 +741,94 @@ impl BladeRenderer {
         }
     }
 
+    /// A handle to the renderer's GPU context that can allocate external textures from any thread.
+    #[cfg(target_os = "linux")]
+    pub fn gpu_texture_factory(&self) -> crate::GpuTextureFactory {
+        crate::GpuTextureFactory {
+            gpu: self.gpu.clone(),
+        }
+    }
+
+    /// Register an external texture created off the UI thread and return its paintable id.
+    #[cfg(target_os = "linux")]
+    pub fn register_gpu_texture(&mut self, texture: crate::UnregisteredGpuTexture) -> GpuTextureId {
+        let id = GpuTextureId(self.next_gpu_texture_id);
+        self.next_gpu_texture_id += 1;
+        self.gpu_textures.insert(id.0, GpuTextureEntry {
+            texture: texture.texture,
+            view: texture.view,
+            ready: texture.ready,
+            free: texture.free,
+            last_seq: 0,
+            last_frame: 0,
+            pending_destroy: false,
+        });
+        id
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn create_gpu_texture(&mut self, width: u32, height: u32) -> anyhow::Result<ExternalGpuTexture> {
+        let created = self.gpu_texture_factory().create_texture(width, height)?;
+        let id = self.register_gpu_texture(created.texture);
+        Ok(ExternalGpuTexture {
+            id,
+            fd: created.fd,
+            ready_fd: created.ready_fd,
+            len: created.len,
+            offset: created.offset,
+            width,
+            height,
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn destroy_gpu_texture(&mut self, id: GpuTextureId) {
+        if let Some(entry) = self.gpu_textures.get_mut(&id.0) {
+            entry.pending_destroy = true;
+        }
+    }
+
+    /// Free textures marked for destruction that the current frame does not sample. Call after
+    /// `wait_for_gpu`, when every earlier frame has finished sampling them.
+    #[cfg(target_os = "linux")]
+    fn destroy_pending_gpu_textures(&mut self) {
+        let current = self.frame_number;
+        let pending: Vec<u32> = self
+            .gpu_textures
+            .iter()
+            .filter(|(_, entry)| entry.pending_destroy && entry.last_frame < current)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in pending {
+            if let Some(entry) = self.gpu_textures.remove(&id) {
+                self.gpu.destroy_texture_view(entry.view);
+                self.gpu.destroy_texture(entry.texture);
+                self.gpu.destroy_external_semaphore(entry.ready);
+            }
+        }
+    }
+
     pub fn destroy(&mut self) {
         self.wait_for_gpu();
+        self.destroy_resources();
+    }
+
+    fn destroy_resources(&mut self) {
+        // `destroy_surface` waits for the device to idle before destroying the swapchain, so
+        // resources freed after it are no longer used by submitted work.
+        self.gpu.destroy_surface(&mut self.surface);
         self.atlas.destroy();
         self.gpu.destroy_sampler(self.atlas_sampler);
+        self.gpu.destroy_sampler(self.video_sampler);
+        #[cfg(target_os = "linux")]
+        for (_, entry) in self.gpu_textures.drain() {
+            self.gpu.destroy_texture_view(entry.view);
+            self.gpu.destroy_texture(entry.texture);
+            self.gpu.destroy_external_semaphore(entry.ready);
+        }
         self.instance_belt.destroy(&self.gpu);
         self.gpu.destroy_command_encoder(&mut self.command_encoder);
         self.pipelines.destroy(&self.gpu);
-        self.gpu.destroy_surface(&mut self.surface);
         self.gpu.destroy_texture(self.path_intermediate_texture);
         self.gpu
             .destroy_texture_view(self.path_intermediate_texture_view);
@@ -641,6 +841,12 @@ impl BladeRenderer {
     }
 
     pub fn draw(&mut self, scene: &Scene) {
+        #[cfg(target_os = "linux")]
+        {
+            self.frame_number += 1;
+        }
+        #[cfg(target_os = "linux")]
+        let draw = crate::video_trace_us();
         self.command_encoder.start();
         self.atlas.before_frame(&mut self.command_encoder);
 
@@ -648,6 +854,8 @@ impl BladeRenderer {
             profiling::scope!("acquire frame");
             self.surface.acquire_frame()
         };
+        #[cfg(target_os = "linux")]
+        let acquired = crate::video_trace_us();
         self.command_encoder.init_texture(frame.texture());
 
         let globals = GlobalParams {
@@ -662,6 +870,36 @@ impl BladeRenderer {
             pad: 0,
         };
 
+        let mut external_waits = Vec::new();
+        let mut external_textures = Vec::new();
+        let mut sampled_free = Vec::new();
+        for batch in scene.batches() {
+            let PrimitiveBatch::GpuTextures { texture_id, quads } = batch else {
+                continue;
+            };
+            let Some(entry) = self.gpu_textures.get_mut(&texture_id) else {
+                continue;
+            };
+            entry.last_frame = self.frame_number;
+            let frame_seq = quads
+                .iter()
+                .find_map(|quad| (quad.pad_b != 0).then_some(quad.pad_b))
+                .unwrap_or(0);
+            if frame_seq != 0 && frame_seq != entry.last_seq {
+                entry.last_seq = frame_seq;
+                if !external_waits.contains(&entry.ready) {
+                    external_waits.push(entry.ready);
+                }
+            }
+            if !external_textures.contains(&entry.texture) {
+                external_textures.push(entry.texture);
+                entry.free.mark_sampled();
+                sampled_free.push(entry.free.clone());
+            }
+        }
+        for texture in &external_textures {
+            self.command_encoder.acquire_external_texture(*texture);
+        }
         let mut pass = self.command_encoder.render(
             "main",
             gpu::RenderTargetSet {
@@ -813,6 +1051,25 @@ impl BladeRenderer {
                     );
                     encoder.draw(0, 4, 0, sprites.len() as u32);
                 }
+                PrimitiveBatch::GpuTextures { texture_id, quads } => {
+                    let Some(entry) = self.gpu_textures.get(&texture_id) else {
+                        continue;
+                    };
+                    let view = entry.view;
+                    let instance_buf =
+                        unsafe { self.instance_belt.alloc_typed(quads, &self.gpu) };
+                    let mut encoder = pass.with(&self.pipelines.gpu_textures);
+                    encoder.bind(
+                        0,
+                        &ShaderGpuTexturesData {
+                            globals,
+                            t_sprite: view,
+                            s_sprite: self.video_sampler,
+                            b_gpu_textures: instance_buf,
+                        },
+                    );
+                    encoder.draw(0, 4, 0, quads.len() as u32);
+                }
                 PrimitiveBatch::Surfaces(surfaces) => {
                     let mut _encoder = pass.with(&self.pipelines.surfaces);
 
@@ -906,14 +1163,43 @@ impl BladeRenderer {
         }
         drop(pass);
 
+        for texture in &external_textures {
+            self.command_encoder.release_external_texture(*texture);
+        }
+        for semaphore in external_waits {
+            self.command_encoder.wait_external_semaphore(semaphore);
+        }
         self.command_encoder.present(frame);
+        #[cfg(target_os = "linux")]
+        let submit = crate::video_trace_us();
         let sync_point = self.gpu.submit(&mut self.command_encoder);
+        #[cfg(target_os = "linux")]
+        let submitted = crate::video_trace_us();
 
         profiling::scope!("finish");
         self.instance_belt.flush(&sync_point);
         self.atlas.after_frame(&sync_point);
 
         self.wait_for_gpu();
+        #[cfg(target_os = "linux")]
+        {
+            let done = crate::video_trace_us();
+            let previous = std::mem::replace(&mut self.pending_free, sampled_free);
+            for free in previous {
+                free.release_sampled();
+            }
+            self.destroy_pending_gpu_textures();
+            if draw != 0 {
+                for quad in &scene.gpu_texture_sprites {
+                    use std::io::Write;
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "video-draw {} {} {draw} {acquired} {submit} {submitted} {done}",
+                        quad.pad_b, self.frame_number,
+                    );
+                }
+            }
+        }
         self.last_sync_point = Some(sync_point);
     }
 }

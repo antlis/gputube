@@ -3,7 +3,7 @@
 use super::mpv::{self, Mpv};
 use crate::backend::accent::accent_ass;
 use crate::backend::store::{Config, Settings};
-use crate::platform::Host;
+use crate::platform::VideoHost;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -50,6 +50,8 @@ pub struct State {
     pub seeking: bool,
     /// Playback is waiting for the network (the cache ran dry).
     pub paused_for_cache: bool,
+    /// mpv's active decoder ("no" means software), absent before initialization.
+    pub decoder: Option<String>,
 }
 
 /// A per-video quality pick (height, or 0 for audio only) resolved with the settings defaults:
@@ -84,7 +86,7 @@ pub struct PlayRequest<'a> {
     pub cfg: &'a Config,
     pub settings: &'a Settings,
     pub wid: Option<u32>,
-    pub host: Option<Arc<Host>>,
+    pub host: Option<Arc<dyn VideoHost>>,
     pub pip: bool,
 }
 
@@ -123,7 +125,7 @@ impl Player {
     pub fn will_restart(&mut self, cfg: &Config, settings: &Settings, pip: bool, live: bool) -> bool {
         match &mut self.active {
             Some(m) => {
-                let options = mpv::options_for(cfg, settings, pip, live);
+                let options = mpv::options_for(cfg, settings, pip, live, m.uses_render_context());
                 !m.alive() || m.options() != options.as_slice()
             }
             None => true,
@@ -135,7 +137,8 @@ impl Player {
         match &mut self.active {
             Some(m) => {
                 let live = m.is_live();
-                m.alive() && m.options() != mpv::options_for(cfg, settings, pip, live).as_slice()
+                let options = mpv::options_for(cfg, settings, pip, live, m.uses_render_context());
+                m.alive() && m.options() != options.as_slice()
             }
             None => false,
         }
@@ -143,7 +146,8 @@ impl Player {
 
     pub fn play(&mut self, req: PlayRequest) -> Result<(), String> {
         let m = self.active.get_or_insert_with(|| Mpv::new(self.volume));
-        let options = mpv::options_for(req.cfg, req.settings, req.pip, req.live);
+        let render_context = req.wid.is_none() && req.host.is_some();
+        let options = mpv::options_for(req.cfg, req.settings, req.pip, req.live, render_context);
         let format = mpv::format_at(req.settings, req.quality);
         let accent = accent_ass(req.settings.accent_color, req.settings.light_theme);
         let done = m.play(&options, &format, req.url, req.start, req.speed, req.wid, req.host, req.paused, req.live);
@@ -185,7 +189,7 @@ impl Player {
 
     pub fn needs_pointer(&self) -> bool {
         match &self.active {
-            Some(m) => m.needs_pointer(),
+            Some(m) => m.uses_render_context(),
             None => false,
         }
     }
@@ -251,6 +255,13 @@ impl Player {
     pub fn seek_relative(&self, secs: f64) {
         if let Some(m) = &self.active {
             m.seek_relative(secs);
+        }
+    }
+
+    pub fn seek_exact(&self, seconds: f64, relative: bool) {
+        if let Some(m) = &self.active {
+            let mode = if relative { "relative+exact" } else { "absolute+exact" };
+            let _ = m.command(serde_json::json!(["seek", seconds, mode]));
         }
     }
 
