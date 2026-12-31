@@ -763,9 +763,9 @@ pub enum ScrollbarMode {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VideoRendering {
+    #[default]
     Automatic,
     GpuTextures,
-    #[default]
     #[serde(other)]
     Native,
 }

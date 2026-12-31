@@ -187,9 +187,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn old_settings_keep_native_and_preferences_round_trip() {
+    fn new_and_legacy_profiles_default_to_automatic_and_saved_choices_round_trip() {
+        assert_eq!(Settings::default().video_rendering, Automatic);
         let mut settings: Settings = serde_json::from_str("{}").unwrap();
-        assert_eq!(settings.video_rendering, Native);
+        assert_eq!(settings.video_rendering, Automatic);
+        let unknown: Settings = serde_json::from_str(r#"{"video_rendering":"unknown"}"#).unwrap();
+        assert_eq!(unknown.video_rendering, Native);
         for mode in VideoRendering::MODES {
             settings.video_rendering = mode;
             let json = serde_json::to_string(&settings).unwrap();

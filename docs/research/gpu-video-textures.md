@@ -8,8 +8,8 @@ their own presentation paths.
 
 | Mode | Saved value | Behavior |
 |---|---|---|
-| Native mpv | `native` | Default for existing and new profiles. Uses a separate surface. Some overlays can hide the picture. |
-| Automatic | `automatic` | Tries textures on Linux with Intel UHD Graphics 620. Other adapters and platforms use native playback. |
+| Native mpv | `native` | Uses a separate surface. Some overlays can hide the picture. |
+| Automatic | `automatic` | Default for new profiles and profiles without a saved choice. Tries textures on Linux with Intel UHD Graphics 620. Other adapters and platforms use native playback. |
 | GPU textures | `gpu_textures` | Tries to draw inside GPUI on Linux, so overlays can appear over moving video. Falls back when unavailable. |
 
 Hardware decoding is a separate choice. HDR falls back for the affected
