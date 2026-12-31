@@ -4,23 +4,13 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
-## Unreleased
+## 0.66.0 - 2026-12-31
 
-- **Linux GPU video** can now present a clock or progress update together with an incoming video frame, avoiding an extra window layout during playback.
-
-- **Linux GPU video** sends the first keyboard or inline seek immediately and combines rapid repeats into precise jumps. The preview follows each input.
-
-- **Linux GPU video** skips the once-per-second window redraw when mpv handles hover controls and there’s no visible progress indicator to update.
-
-- **Linux GPU video** keeps processing player commands and pause events while GPUI finishes drawing the previous frame.
-
-- **Linux GPU video startup** prepares the first picture behind the thumbnail and checks playback readiness earlier. GPU textures use a smaller dithering pattern to speed up the first draw. Set `--dither-size-fruit=6` in extra mpv arguments to restore the previous pattern.
-
-- **Linux video decoding** prefers VA-API on single-GPU Intel and AMD systems. `gputube status` now shows the active decoder separately from the video backend.
-
-- **Linux GPU playback** now waits for slow video data before treating missing color information as a rendering failure. HDR playback uses the native player for that video only. The next video can use GPU textures again. Hover controls use the full player area, including black bars, with the same sizing and placement as native playback.
-
-- **Experimental GPU texture video (opt-in, Linux)**: setting `GPUTUBE_GPU_VIDEO=1` makes mpv render into two GPU-shared textures sampled directly by GPUI, so Quick jump, help, player menus and other GPUI overlays draw above the playing video without hiding or cutting holes in it. Software Vulkan and render failures fall back to the existing native X11/Wayland embedding; `gputube status` reports the active backend and any fallback reason. Paused seeks use asynchronous mpv updates, and video-only frames reuse the existing UI scene to reduce CPU work. On supported Linux GPUs, mpv can import VAAPI frames directly into OpenGL, avoiding a CPU copy and upload. With hover controls off, small panes can now use 960×540 textures for 1080p and 1440p videos, including during paused playback. On glibc, the renderer returns unused heap pages when idle after repeated seeks. GPUI skips redundant presentations of unchanged video after keyboard or mouse input. Native embedding remains the default.
+- **Linux GPU video.** Quick Jump, help and menus can now appear over moving video. Under **Settings → Playback → Video rendering**, Automatic uses GPU textures on tested Intel UHD 620 systems and native mpv elsewhere. Choose GPU textures to try another Linux GPU, or Native mpv to switch back. Windows keeps native playback.
+- **Smoother startup and switching.** The thumbnail stays visible while the first picture loads. Switching videos discards the old poster. Hover controls keep their size and position across wide and tall player layouts.
+- **Faster seeking.** The first keyboard or inline seek goes through immediately. Rapid repeats combine into precise jumps while the preview follows each input.
+- **Lower rendering overhead.** GPUI reuses the scene for video frames, combines progress updates with incoming frames and skips redundant redraws. Supported Linux systems can share decoded frames without a CPU copy. Linux prefers VA-API on single-GPU Intel and AMD systems.
+- **Playback recovery.** Slow streams get time to report color information. HDR uses native playback for that video, then GPU textures can resume for SDR. Unsupported renderers and GPU failures fall back to native playback. Run `gputube status` to see the renderer, decoder and fallback reason.
 
 ## 0.65.0 - 2026-12-27
 
