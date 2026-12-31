@@ -1,0 +1,136 @@
+# Playback benchmark on battery · 2026-12-31
+
+[Issue #190](https://github.com/antlis/gputube/issues/190) · Release build `1aca4b9` · [Earlier AC and battery runs](gpu-video-native-comparison.md)
+
+**Keep Automatic limited to the tested Intel UHD 620 on Linux.** GPU textures
+cut process CPU use by 54% at 1080p60 and saved about 26 MiB of resident
+memory. Native mpv delivered more evenly spaced frames in the windowed
+test. Keep the manual Native mpv option for users who notice judder.
+
+## Sustained 1080p60 playback
+
+| Metric | Native mpv | GPU textures |
+|---|---:|---:|
+| App CPU, 100% = one logical core | 53.5% | 24.8% |
+| GPU render engine busy | 55.4% | 47.5% |
+| GPU decode engine busy | 5.7% | 6.8% |
+| Process resident memory | 211.8 MiB | 186.0 MiB |
+| GPU resident system memory | 304.2 MiB | 260.9 MiB |
+| Other CPU activity, including compositor | 1.83 cores | 1.77 cores |
+| Battery power from sampled wattage | 18.28 W | 17.18 W |
+| Battery power inferred from energy loss | 24.00 W | 19.12 W |
+
+These are equal-weight means of two 48-second runs per backend, after a
+seven-second warm-up. CPU and engine utilization use counter deltas.
+Memory and power use 25 readings per run, two seconds apart. GPU engines
+can work simultaneously, and shared memory can appear in both memory
+counters. Keep each row separate.
+
+### Battery evidence
+
+| Order | Mode | Mean reported W | Energy loss, Wh | Equivalent W | CPU, % of one core |
+|---|---|---:|---:|---:|---:|
+| 1 | Native | 18.17 | 0.33 | 24.75 | 51.6 |
+| 2 | Textures | 17.69 | 0.24 | 18.00 | 23.3 |
+| 3 | Textures | 16.66 | 0.27 | 20.25 | 26.2 |
+| 4 | Native | 18.39 | 0.31 | 23.25 | 55.3 |
+
+[Battery samples](gpu-video-release-battery.csv) show a constant backlight
+reading of 1515. The laptop was discharging throughout. Both readings favor
+textures, but they disagree about the size of the difference. The battery
+measures the whole laptop, including unrelated work. These short intervals
+and the earlier counter disagreement leave the 5% power target unresolved.
+Avoid projecting battery runtime. Repeat with longer matched trials and an
+independent power meter if power is a release criterion.
+
+## How evenly did frames arrive?
+
+At 60 fps, a frame lasts about 16.7 ms. Two players can average 60 fps
+while one holds a picture longer and then catches up with a short interval.
+
+| Observed spacing at 1080p60 | Native mpv | GPU textures |
+|---|---:|---:|
+| Intervals observed | 956 | 959 |
+| Median | 16.66 ms | 16.70 ms |
+| 95th percentile | 21.00 ms | 23.76 ms |
+| Longer than 25 ms | 2 (0.2%) | 28 (2.9%) |
+| Longer than 50 ms | 0 | 0 |
+| Longest | 25.87 ms | 29.27 ms |
+
+[Run summaries](gpu-video-release-cadence.csv) and [marker changes](gpu-video-release-changes.csv)
+cover two eight-second windows per mode in native, texture, texture, native
+order. Textures had 15 and 13 long intervals. Native had one in each run.
+The threshold of 25 ms is 1.5 frame periods. A long interval alone does
+not prove a missing frame.
+
+The test used a changing grayscale patch on the 1080p60 clip. Before
+scaling, draw a 120×180 box at (115, 90), cycling through gray levels
+20, 146, 52, 178, 84, 210, 116 and 242 on successive frames. Read the
+blue channel at (1320, 244) on the Xwayland root window with XGetImage,
+sleeping 2 ms between reads. Count changes greater than 32 levels. Compute
+intervals between consecutive changes within each run. The first reading
+sets the baseline and includes setup time in the maximum polling delay.
+This sampling adds overhead and cannot establish physical scanout timing.
+The resource runs use no pixel polling during steady playback.
+
+**Follow-up.** Repeat on the physical display, matching window size and
+refresh rate. Compare the long gaps with frame trace timestamps for mpv,
+texture readiness and GPUI presentation before changing frame scheduling.
+
+## Playback and seeking
+
+[Per-launch data](gpu-video-release-matrix.csv) cover 16 fresh launches.
+Each row below averages two eight-second windows per mode, reversing the
+order on the second pass. Drops are totals across both windows. The
+decoder drop counter stayed at zero throughout.
+
+| Source | Mode | First picture | CPU | Render | Decode | RSS | Playback rate | mpv drops |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 1080p30 | Native | 567 ms | 34.4% | 37.1% | 3.7% | 208 MiB | 1.00× | 0 |
+| 1080p30 | Textures | 530 ms | 15.5% | 36.4% | 6.4% | 183 MiB | 1.00× | 0 |
+| 1080p60 | Native | 610 ms | 52.1% | 55.7% | 6.1% | 210 MiB | 1.00× | 16 |
+| 1080p60 | Textures | 440 ms | 25.3% | 50.3% | 7.3% | 186 MiB | 1.00× | 0 |
+| 2160p30 | Native | 897 ms | 65.0% | 91.1% | 10.3% | 350 MiB | 1.00× | 36 |
+| 2160p30 | Textures | 547 ms | 18.4% | 37.5% | 22.5% | 241 MiB | 1.00× | 0 |
+| 2160p60 | Native | 1,073 ms | 105.2% | 49.0% | 20.0% | 377 MiB | 0.75× | 576 |
+| 2160p60 | Textures | 617 ms | 28.6% | 53.0% | 25.0% | 247 MiB | 1.00× | 2 |
+
+- **Startup.** Textures reached the first visible marker sooner in seven of
+  eight pairs. The exception was the second 1080p30 pair. Timings start
+  when sending Return to an idle app and exclude process launch and network
+  lookup. With only two samples per cell, individual means can move a lot.
+- **Seeking.** At 1080p60, issue paused exact seeks to seconds 7, 2, 9, 4,
+  11 and 6 per run. Confirm the marker changed and the position is within
+  60 ms of the target. Median time across 12 seeks per mode fell from
+  472 ms to 115 ms. The slowest seek fell from 705 ms to 142 ms.
+- **Pausing.** Two-second snapshots at 1080p60 averaged 1.74% CPU native
+  and 2.48% textures. Render engine time stayed flat for both. Longer idle
+  trials are needed to distinguish a real CPU cost from sampling noise.
+- **4K60.** Native advanced at 0.73× and 0.77× in the two runs and fell
+  behind the audio clock by about two seconds. Its lower render utilization
+  reflects less work presented. Textures kept up in both runs. The 4K
+  sources were downscaled to the same window as the 1080p sources.
+
+## Test setup and limits
+
+Intel Core i7-8650U, Intel UHD Graphics 620, Linux, battery power, release
+binary SHA-256 `b337e4093d90ca5a32e968b53d317f64213b8eeb2d60fb47891fa6a6bc9154f6`.
+The private 1920×1080 headless Weston session used GL, Xwayland and i3.
+Each launch used a disposable profile with a shared warm cache, reduced
+motion, hover controls and a measured 827×372 video canvas. Both paths
+used the same hardware decoding preference. Forcing `GPUTUBE_GPU_VIDEO=0`
+selected native X11 with VAAPI-copy and `1` selected GPU textures with direct
+VAAPI. The comparison includes that decoder difference.
+
+Use the [local H.264 fixture recipe](gpu-video-native-comparison.md#recreate-the-input)
+at 1080 and 2160, 30 and 60 fps. Playback used 1× speed, looping, null
+audio and no frame tracing. For each matrix run, pause, seek to zero,
+resume, wait 550 ms and sample eight seconds. Pause again, allow 250 ms
+and sample two seconds. Use deltas within uninterrupted playback for mpv
+drops since looping resets counters. Measure process CPU from user and
+system ticks and GPU engine time from i915 fdinfo, counting each DRM
+client once. Sample RSS and DRM residency at the end of each window.
+
+These tests cover local playback on one laptop. Streaming startup,
+audible sync, fullscreen output, other GPUs and longer stability runs
+remain separate checks.

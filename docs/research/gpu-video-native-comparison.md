@@ -3,7 +3,14 @@
 [Issue #190](https://github.com/antlis/gputube/issues/190) · 2026-12-30 ·
 [Implementation notes](gpu-video-textures.md) · [Per-launch data](gpu-video-native-comparison.csv)
 
-## Decision
+## Current decision
+
+[Release benchmark at `1aca4b9`](gpu-video-release-benchmark.md) covers
+the current Automatic default on Linux with Intel UHD 620. Keep other
+devices on native playback until tested. The earlier recommendation below
+predates the scaling fixes and the introduction of the renderer setting.
+
+## Initial decision
 
 **Keep GPU video opt-in.** For windowed 1080p60 at normal speed the
 texture path used about 53% less process CPU, averaged 27 MiB less RSS,
