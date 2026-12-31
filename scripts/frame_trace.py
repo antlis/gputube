@@ -213,28 +213,50 @@ def summarize(lines, start, end, present=None, seeks=None):
     refresh_report(ticks, decisions, draws)
     pause_report(pause, draws)
     if present is not None:
-        timestamps = []
-        skips = 0
-        for line in present:
-            receipt, ust, _msc, mode, _serial = line.split()
-            if start <= float(receipt) * 1e6 < end:
-                if int(mode) == 2:
-                    skips += 1
-                else:
-                    timestamps.append(int(ust))
-        print(f"X Present: {len(timestamps)} non-skipped, {skips} skipped")
-        report("X non-skipped gaps", gaps(timestamps))
+        present_report(present, start, end)
+
+
+def present_report(lines, start, end):
+    """Count refreshes on one X window, including native mpv without a GPUI trace."""
+    timestamps = []
+    refreshes = []
+    skips = 0
+    for line in lines:
+        receipt, ust, msc, mode, _serial = line.split()
+        if start <= float(receipt) * 1e6 < end:
+            if int(mode) == 2:
+                skips += 1
+            else:
+                timestamps.append(int(ust))
+                refreshes.append(int(msc))
+    print(f"X Present: {len(timestamps)} non-skipped, {skips} skipped")
+    if len(timestamps) < 2:
+        return
+    report("X non-skipped gaps", gaps(timestamps))
+    steps = gaps(refreshes)
+    if min(steps) < 0 or not any(steps):
+        print("Refresh counter unavailable or reset")
+        return
+    missing = sum(max(0, step - 1) for step in steps)
+    print(f"Refreshes without a completion: {missing}, same-refresh repeats: {steps.count(0)}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("log", type=Path)
+    parser.add_argument("log", type=Path, nargs="?", help="GPUI frame trace (omit for X Present alone)")
     parser.add_argument("--present", type=Path)
     parser.add_argument("--seek-times", type=Path,
                         help="Paused seek request and marker change in monotonic seconds per line")
     parser.add_argument("--start", type=float, default=0, help="CLOCK_MONOTONIC seconds")
     parser.add_argument("--end", type=float, default=math.inf, help="CLOCK_MONOTONIC seconds")
     args = parser.parse_args()
+    if args.log is None:
+        if not args.present or args.seek_times:
+            parser.error("Provide a trace log or use --present alone")
+        print("stage (ms)                  n      p50      p95      p99      max    >25")
+        with args.present.open() as events:
+            present_report(events, args.start * 1e6, args.end * 1e6)
+        raise SystemExit(0)
     with args.log.open(errors="replace") as log:
         summarize(log, args.start * 1e6, args.end * 1e6,
                   args.present.read_text().splitlines() if args.present else None,

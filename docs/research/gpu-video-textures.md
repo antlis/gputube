@@ -434,6 +434,12 @@ cc scripts/x11_present.c -o /tmp/x11-present $(pkg-config --cflags --libs xcb-pr
 python3 scripts/frame_trace.py frames.log --present present.times --start "$START" --end "$END"
 ```
 
+For native mpv, observe the child window that presents video and omit
+`frames.log` from the command. For GPU textures, observe the GPUI window.
+The analyzer excludes skipped completions from intervals and uses the X
+refresh counter to count missing refreshes and same-refresh repeats.
+These counts describe window presentations, not unique decoded frames.
+
 Use the same interval for both logs. START and END are monotonic seconds
 (`python3 -c 'import time; print(time.monotonic())'`). Exclude startup and
 resize transitions for steady-state tests. Analyze one player session at a

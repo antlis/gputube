@@ -4,7 +4,7 @@ import io
 import unittest
 from contextlib import redirect_stdout
 
-from scripts.frame_trace import summarize
+from scripts.frame_trace import present_report, summarize
 
 
 TRACE = """video-frame 1 1 2 3 4
@@ -89,6 +89,20 @@ video-pause toggle 41000
         self.assertRegex(output, r"merge to submission +1 +35\.45")
         self.assertNotIn("Progress merges", analyze(trace, start=40000))
         self.assertNotIn("Progress merges", analyze(trace.replace("2 850", "2 500")))
+
+    def test_present_only_counts_refreshes_between_accepted_events(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            present_report(["0 1 1 0 1", "1 10 5 0 2", "2 20 6 2 3",
+                            "3 30 8 0 4", "4 30 8 1 5", "5 40 20 1 6"], 1e6, 5e6)
+        self.assertIn("3 non-skipped, 1 skipped", out.getvalue())
+        self.assertIn("Refreshes without a completion: 2, same-refresh repeats: 1", out.getvalue())
+
+    def test_present_counter_reset_is_not_a_stall(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            present_report(["1 10 90 0 1", "2 20 2 0 2"], 0, 3e6)
+        self.assertIn("counter unavailable or reset", out.getvalue())
 
     def test_idle_tick_and_redraw(self):
         output = analyze()

@@ -4,8 +4,8 @@
 
 **Keep Automatic limited to the tested Intel UHD 620 on Linux.** GPU textures
 cut process CPU use by 54% at 1080p60 and saved about 26 MiB of resident
-memory. Native mpv delivered more evenly spaced frames in the windowed
-test. Keep the manual Native mpv option for users who notice judder.
+memory. Native mpv delivered more evenly spaced frames in the headless
+test. Both modes averaged close to 60 presentations/s on the laptop desktop. Keep the manual Native mpv option for users who notice judder.
 
 ## Sustained 1080p60 playback
 
@@ -73,9 +73,68 @@ sets the baseline and includes setup time in the maximum polling delay.
 This sampling adds overhead and cannot establish physical scanout timing.
 The resource runs use no pixel polling during steady playback.
 
-**Follow-up.** Repeat on the physical display, matching window size and
-refresh rate. Compare the long gaps with frame trace timestamps for mpv,
-texture readiness and GPUI presentation before changing frame scheduling.
+### Physical X11 follow-up
+
+On the laptop desktop, **GPU textures used 52% less process CPU**. Typical
+presentation intervals were nearly identical. Occasional gaps lasted two
+refreshes (33.34 ms) in both modes.
+
+| Two 10-second samples per mode | Native mpv | GPU textures |
+|---|---:|---:|
+| Decoder | vaapi-copy | vaapi |
+| Mean CPU, 100% = one logical core | 52.55% | 25.25% |
+| Mean non-skipped presentations/s | 59.95 | 59.85 |
+| 95th percentile interval in each run | 16.68 ms | 16.68 ms |
+| Intervals over 25 ms, total | 1 | 3 |
+| mpv drops / decoder drops, total | 1 / 0 | 1 / 0 |
+
+Each texture run had one long gap between app submissions (29.16 and
+25.97 ms). Both coincided with a full redraw around 9 seconds into the
+24-second clip, when it crosses the watched threshold (15 seconds left).
+Only one skipped presentation was close to that redraw. The trace gives
+no reason to suppress history updates.
+
+#### Does requesting FIFO help?
+
+FIFO queues frames in order for display. We repeated the texture test with a
+40-second clip so the measurement ended before the watched threshold. Four
+12-second runs per policy alternated in two blocks, default/FIFO/FIFO/default
+and the reverse. Only FIFO runs set `MESA_VK_WSI_PRESENT_MODE=fifo`.
+
+| Texture presentation | Default | FIFO requested |
+|---|---:|---:|
+| Mean CPU | 28.75% | 26.02% |
+| Mean non-skipped presentations/s | 59.41 | 60.00 |
+| Refreshes without a completion per run | 2, 0, 25, 1 | 0, 0, 0, 0 |
+| Skipped presentations, total | 25 | 0 |
+| App submission gaps over 25 ms, total | 2 | 0 |
+| mpv drops, total | 2 | 0 |
+
+In the worst default run, X skipped 24 presentations while the app had
+only one submission gap over 25 ms. Investigate presentation timing before
+tuning the decoder. No run had an X interval over 50 ms.
+
+**Keep the current policy.** One run accounts for 25 of 28 missed refreshes.
+We did not independently verify which present mode Mesa used or measure
+the latency of queued frames. Repeat longer runs with the selected mode
+logged and measure seek-to-visible-frame latency before changing defaults.
+
+#### Method and limits
+
+[Per-run measurements](gpu-video-physical-pacing.csv) cover the UHD 620 on
+battery, i3 with Picom, eDP-1 at 1920×1080 at 60 Hz. Each launch used an
+isolated profile, local 1080p60 H.264 pattern, null audio, a 783×369 video
+area with controls visible and frame tracing enabled. Sampling began about
+2.25 seconds into playback. The first block ran textures/native/native/textures.
+
+We observed X Present on the GPUI window for textures and the mpv child
+window for native. The CSV counts all completions in `present`, including
+`skips`. Intervals (ms) and rates use non-skipped server timestamps.
+`missed` counts intervening refreshes from the X refresh counter.
+`submit_*` measures app submissions for textures only. X completions cannot
+establish whether each frame had new content or reached the panel after
+compositing. The headless test sampled pixel changes, so the two methods
+cannot isolate the effect of switching desktops.
 
 ## Playback and seeking
 
