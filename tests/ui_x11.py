@@ -1934,20 +1934,30 @@ def run_recs_filters_case(theme, root, out_dir):
                         spans.append((start, len(flags) - 1, any(flags[start:])))
                     return spans
 
-                def chip_row():
+                def chip_row(active=None):
+                    # Move clear of the chips so hover opacity cannot hide the active fill, and
+                    # poll until the row has painted four chips with one active chip.
                     session.move_client(session.w - 20, 300)
-                    time.sleep(0.15)
-                    return chip_spans(session.capture())
+
+                    def good():
+                        spans = chip_spans(session.capture())
+                        if len(spans) != 4:
+                            return None
+                        actives = [i for i, s in enumerate(spans) if s[2]]
+                        if active is not None and actives != [active]:
+                            return None
+                        return spans if len(actives) == 1 else None
+
+                    return wait(good, timeout=4)
 
                 def click_chip(index):
                     spans = chip_row()
-                    assert len(spans) == 4, f"{label}: expected 4 chips, got {spans}"
                     session.click_client((spans[index][0] + spans[index][1]) // 2, 110)
 
                 # The signed-in home page opens on All with its two rows.
                 wait(lambda: seen(is_green) and seen(is_red), timeout=8)
-                spans = chip_row()
-                assert len(spans) == 4 and spans[0][2] and not any(s[2] for s in spans[1:]), \
+                spans = chip_row(0)
+                assert spans[0][2] and not any(s[2] for s in spans[1:]), \
                     f"{label}: All should be the active chip ({spans})"
                 shot("all")
 
@@ -1963,7 +1973,7 @@ def run_recs_filters_case(theme, root, out_dir):
                 click_chip(2)
                 wait(lambda: seen(is_blue) and not seen(is_green) and not seen(is_red), timeout=8)
                 wait(lambda: seen(is_yellow), timeout=8)
-                spans = chip_row()
+                spans = chip_row(2)
                 assert spans[2][2] and not any(s[2] for s in spans[:2] + spans[3:]), \
                     f"{label}: From Channel A should be active ({spans})"
                 shot("channel-a")
@@ -1971,14 +1981,14 @@ def run_recs_filters_case(theme, root, out_dir):
                 # A chip with a continuation token replaces the previous chip's results.
                 click_chip(3)
                 wait(lambda: seen(is_green) and not seen(is_blue) and not seen(is_yellow) and not seen(is_red), timeout=8)
-                spans = chip_row()
+                spans = chip_row(3)
                 assert spans[3][2] and not any(s[2] for s in spans[:3]), f"{label}: Related should be active ({spans})"
                 shot("related")
 
                 # All restores the unfiltered feed.
                 click_chip(0)
                 wait(lambda: seen(is_green) and seen(is_red), timeout=8)
-                spans = chip_row()
+                spans = chip_row(0)
                 assert spans[0][2] and not any(s[2] for s in spans[1:]), f"{label}: All should be active again ({spans})"
                 shot("all-restored")
             except Exception:
@@ -2512,6 +2522,14 @@ def run_side_picker_case(theme, root, out_dir):
                     return count_matching(session.capture(), session.w, session.h,
                                           lambda c: near(c, palette["ACCENT"], 6), 0, 0, x1, 48)
 
+                def picker_open(border_x):
+                    # Browsing tabs collapsed and the 24 px restore rail painted: the picker is
+                    # really open, not just the quick-jump backdrop showing.
+                    return (tab_accent(min(500, border_x - 20)) < 40 and
+                            count_matching(session.capture(), session.w, session.h,
+                                           lambda c: near(c, palette["BORDER"], 5),
+                                           20, 80, 28, session.h - 30) > 300)
+
                 time.sleep(0.8)
                 session.key("2")
                 row_y = wait(first_green_row, timeout=6) + 20
@@ -2528,7 +2546,8 @@ def run_side_picker_case(theme, root, out_dir):
                 session.key("Return")
                 panel_w = max(300, min(400, int(session.w * 0.32)))
                 border_x = session.w - panel_w
-                time.sleep(0.5)
+                wait(lambda: picker_open(border_x), timeout=6)
+                time.sleep(0.2)
                 shot("open")
                 # The video stays mounted in the left/main column while the browsing list is gone.
                 assert green_in(20, border_x - 20) > 12000, \
@@ -2561,7 +2580,8 @@ def run_side_picker_case(theme, root, out_dir):
                     session.key("space" if ch == " " else ch)
                 time.sleep(0.3)
                 session.key("Return")
-                wait(lambda: tab_accent(min(500, border_x - 20)) < 40, timeout=5)
+                wait(lambda: picker_open(border_x), timeout=6)
+                time.sleep(0.2)
                 session.key("Escape")
                 wait(lambda: tab_accent(left_w) > 80, timeout=5)
                 shot("closed-escape")
