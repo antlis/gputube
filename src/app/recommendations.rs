@@ -1,4 +1,5 @@
 use super::*;
+use super::browse::Refresh;
 use std::sync::atomic::Ordering;
 
 impl GpuTube {
@@ -163,6 +164,95 @@ impl GpuTube {
         }
     }
 
+    /// Apply YouTube's filter chips for Recommended. An answer without chips (a yt-dlp
+    /// fallback or a continuation page) keeps the row and the selection already shown.
+    pub(crate) fn apply_rec_chips(&mut self, chips: Vec<account::BrowseChip>, hint: Option<usize>) {
+        if chips.is_empty() {
+            return;
+        }
+        self.rec_chip = active_chip_index(&chips, hint);
+        self.rec_chips = chips;
+    }
+
+    /// Whether Recommended is showing the unfiltered feed (no chip or YouTube's "All").
+    pub(crate) fn recs_is_unfiltered(&self) -> bool {
+        self.rec_chip.and_then(|i| self.rec_chips.get(i)).is_none_or(|c| c.is_all())
+    }
+
+    /// Refetch Recommended: the active filter chip, or the unfiltered feed.
+    pub(crate) fn refresh_recs(&mut self, cx: &mut Context<Self>) {
+        if self.settings.recommendations && !self.settings.custom_recs && self.cfg.has_auth()
+            && let Some(index) = self.rec_chip
+            && let Some(chip) = self.rec_chips.get(index).cloned().filter(|c| !c.is_all())
+        {
+            self.fetch_recs_chip(chip, Some(index), false, cx);
+            return;
+        }
+        self.load_recs(cx);
+    }
+
+    /// Select a Recommended filter chip: old rows are cleared, the chip's feed and continuation
+    /// are fetched, and any slower answer for a previous chip is ignored.
+    pub(crate) fn select_rec_chip(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(chip) = self.rec_chips.get(index).cloned() else { return };
+        if self.rec_chip == Some(index) && !matches!(self.recs, Load::Failed(_)) {
+            return;
+        }
+        if !chip.is_all() && chip.params.is_none() && chip.token.is_none() {
+            return;
+        }
+        self.rec_chip = Some(index);
+        if chip.is_all() {
+            self.fetch_recs_unfiltered(Some(index), cx);
+        } else {
+            self.fetch_recs_chip(chip, Some(index), true, cx);
+        }
+    }
+
+    fn fetch_recs_unfiltered(&mut self, hint: Option<usize>, cx: &mut Context<Self>) {
+        self.recs_next = None;
+        self.recs_more_requested = false;
+        self.rec_feedback.clear();
+        self.recs = Load::Idle;
+        self.fetch_done(
+            cx,
+            "recs",
+            |s| &mut s.recs,
+            Some("recs".into()),
+            Refresh::Replace,
+            move |cfg, on| yt::recommendations_first(cfg, 60, on),
+            move |this, page| {
+                this.recs_next = page.next;
+                this.rec_feedback = page.feedback;
+                this.apply_rec_chips(page.chips, hint);
+            },
+        );
+    }
+
+    fn fetch_recs_chip(&mut self, chip: account::BrowseChip, hint: Option<usize>, clear: bool, cx: &mut Context<Self>) {
+        self.recs_next = None;
+        self.recs_more_requested = false;
+        self.rec_feedback.clear();
+        if clear {
+            self.recs = Load::Idle;
+        }
+        let params = chip.params;
+        let token = chip.token;
+        self.fetch_done(
+            cx,
+            "recs",
+            |s| &mut s.recs,
+            None,
+            Refresh::Replace,
+            move |cfg, on| yt::recommendations_chip(cfg, params.as_deref(), token.as_deref(), 60, on),
+            move |this, page| {
+                this.recs_next = page.next;
+                this.merge_recommendation_feedback(page.feedback);
+                this.apply_rec_chips(page.chips, hint);
+            },
+        );
+    }
+
     fn send_recommendation_feedback(&self, token: String, generation: u64, cx: &mut Context<Self>) {
         if !self.cfg.has_auth() {
             return;
@@ -182,9 +272,34 @@ impl GpuTube {
     }
 }
 
+/// Which chip is active in a server chip list: YouTube's selected chip, else the chip we asked
+/// for, else "All", else the first.
+fn active_chip_index(chips: &[account::BrowseChip], hint: Option<usize>) -> Option<usize> {
+    if chips.is_empty() {
+        return None;
+    }
+    chips.iter().position(|c| c.selected)
+        .or_else(|| hint.filter(|i| *i < chips.len()))
+        .or_else(|| chips.iter().position(|c| c.is_all()))
+        .or(Some(0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_chip_prefers_the_server_selection_then_the_requested_chip() {
+        let chip = |label: &str, selected: bool| account::BrowseChip { label: label.into(), selected, ..Default::default() };
+        let chips = [chip("All", false), chip("Music", true), chip("Gaming", false)];
+        assert_eq!(active_chip_index(&chips, Some(2)), Some(1));
+        let none_selected = [chip("All", false), chip("Music", false)];
+        assert_eq!(active_chip_index(&none_selected, Some(1)), Some(1));
+        assert_eq!(active_chip_index(&none_selected, None), Some(0));
+        let no_all = [chip("Music", false), chip("Gaming", false)];
+        assert_eq!(active_chip_index(&no_all, None), Some(0));
+        assert_eq!(active_chip_index(&[], None), None);
+    }
 
     #[test]
     fn recommendation_feedback_is_cancelled_by_account_generation_change() {

@@ -215,6 +215,10 @@ pub(crate) struct GpuTube {
     pub(crate) recs_next: Option<String>,
     /// A bottom scroll already requested the next recommendations page.
     pub(crate) recs_more_requested: bool,
+    /// YouTube's filter chips for Recommended (signed-in home feed), in server order.
+    pub(crate) rec_chips: Vec<account::BrowseChip>,
+    /// Index of the active Recommended filter chip, if the feed has chips.
+    pub(crate) rec_chip: Option<usize>,
     pub(crate) topics_changed: bool,
     /// Locally removed videos and blocked channels for Recommended.
     pub(crate) rec_filters: store::RecommendationFilters,
@@ -865,6 +869,8 @@ impl GpuTube {
             recs: Load::Idle,
             recs_next: None,
             recs_more_requested: false,
+            rec_chips: Vec::new(),
+            rec_chip: None,
             topics_changed: false,
             rec_filters: store::RecommendationFilters::default(),
             rec_filters_loading: true,

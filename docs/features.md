@@ -24,6 +24,7 @@ choose **Default** for uploads from the current channel or the anonymous mix. Yo
 stay saved on this device whichever mode you choose.
 
 - **Remove or block recommendations**: right-click a video in **Recommended** (or use its **More** button) and choose **Remove from recommended** or **Don't recommend this channel**. The change applies immediately across YouTube home, custom topics and the anonymous mix, survives restarts, and offers **Undo** in a toast. When signed in and YouTube provides feedback tokens, the same action is sent to YouTube once the Undo window expires unless undone. **Settings → Recommendations** lists removed videos and blocked channels with **Restore**, **Unblock**, **Restore all** and **Unblock all** so choices can be reversed.
+- **Filter Recommended**: the **Filter recommended** box above the list (Ctrl+F) narrows the feed by title or channel as you type; Escape clears it. When signed in, YouTube's own filter chips (for example **All**, **From this series**, **From a channel**, **Related**) appear under the box from the home-feed response, with **All** active by default. Choosing a chip replaces the list with that chip's feed and its own pagination; slow answers from an earlier chip are discarded, and **All** restores the normal feed. Chips are not shown for custom topics, the signed-out anonymous feed or fallbacks. Chips are direct-selection and work with the mouse or Tab/Shift+Tab and Enter/Space.
 
 ## Browsing
 

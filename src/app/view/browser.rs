@@ -1534,9 +1534,13 @@ impl GpuTube {
             Load::Ready(v) | Load::Loading(v) if !v.is_empty() => {}
             _ => return skeleton(Rows::Videos),
         }
-        let videos: Vec<Video> = self.anon.items().iter()
+        let base: Vec<Video> = self.anon.items().iter()
             .filter(|v| !self.recommendation_hidden(v))
             .cloned().collect();
+        let videos: Vec<Video> = base.iter().filter(|v| self.video_matches(v)).cloned().collect();
+        if videos.is_empty() && !self.list_filter.trim().is_empty() && !base.is_empty() {
+            return self.clear_filter_status("No matches.", cx);
+        }
         if videos.is_empty() && !self.anon.items().is_empty() {
             return self.status_with_action(
                 "No recommendations shown.",
@@ -1551,7 +1555,7 @@ impl GpuTube {
 
     pub(crate) fn render_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match self.tab {
-            Tab::Recommended => return self.render_recs(cx),
+            Tab::Recommended => return self.render_recs(window, cx),
             Tab::WatchLater => return self.render_watch_later(cx),
             Tab::UpNext => return self.render_up_next(window, cx),
             Tab::History => {
@@ -2447,7 +2451,41 @@ impl GpuTube {
         .into_any_element()
     }
 
-    pub(crate) fn render_recs(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_recs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let chips = (!self.rec_chips.is_empty() && self.cfg.has_auth() && !self.settings.custom_recs)
+            .then(|| self.render_rec_chips(cx));
+        let body = self.render_recs_body(cx);
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(self.filter_bar("Filter recommended", window, cx))
+            .children(chips)
+            .child(div().flex().flex_col().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    /// YouTube's filter chips for Recommended (signed-in home feed), in the order it sent.
+    fn render_rec_chips(&self, cx: &mut Context<Self>) -> AnyElement {
+        let reg = self.hint_reg();
+        div()
+            .id("rec-chips")
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(themed(BORDER))
+            .children(self.rec_chips.iter().enumerate().map(|(i, chip)| {
+                self.chip(("rec-chip", i), chip.label.clone(), self.rec_chip == Some(i))
+                    .on_click_hinted(&reg, cx, move |this, _, _, cx| this.select_rec_chip(i, cx))
+            }))
+            .into_any_element()
+    }
+
+    fn render_recs_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if !self.settings.custom_recs && !self.cfg.has_auth() && self.recs.items().is_empty() {
             return self.render_anon("recs", cx);
         }
@@ -2466,11 +2504,15 @@ impl GpuTube {
         }
         let current = self.current.as_ref().map(|c| c.id.clone());
         let watched = (self.settings.custom_recs && self.settings.hide_watched_recs).then(|| self.watched_ids());
-        let v: Vec<Video> = self.recs.items().iter()
+        let base: Vec<Video> = self.recs.items().iter()
             .filter(|r| Some(&r.id) != current.as_ref())
             .filter(|r| !watched.as_ref().is_some_and(|ids| ids.contains(r.id.as_str())))
             .filter(|r| !self.recommendation_hidden(r))
             .cloned().collect();
+        let v: Vec<Video> = base.iter().filter(|r| self.video_matches(r)).cloned().collect();
+        if v.is_empty() && !self.list_filter.trim().is_empty() && !base.is_empty() {
+            return self.clear_filter_status("No matches.", cx);
+        }
         if v.is_empty() {
             if matches!(self.recs, Load::Loading(_)) {
                 return Self::loading_more_footer("recs-more-spin", "Loading more recommendations…");

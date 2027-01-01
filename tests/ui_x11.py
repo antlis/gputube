@@ -187,7 +187,7 @@ def write_comments_fixture(root):
     }))
 
 
-def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, extra_history=0, reduce_motion=True, with_channels=False, with_live=False, tab_position="top", vertical_tabs="compact", with_comments=False, with_downloads=False, subscriptions=False, recommendations=False, watch_later_tab=False, startup_tab=None):
+def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, extra_history=0, reduce_motion=True, with_channels=False, with_live=False, tab_position="top", vertical_tabs="compact", with_comments=False, with_downloads=False, subscriptions=False, recommendations=False, watch_later_tab=False, startup_tab=None, history=True):
     cfg = root / "XDG_CONFIG_HOME/gputube"
     cfg.mkdir(parents=True)
     settings = dict(
@@ -230,7 +230,7 @@ def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, e
                    duration=120.0, views=1000 + n, short=False, live=False)
         extras.append(vid)
         history_items.append(dict(video=vid, position=30.0, finished=False, watched_at=now - 1000 - n))
-    (data / "history.json").write_text(json.dumps({"items": history_items}))
+    (data / "history.json").write_text(json.dumps({"items": history_items if history else []}))
     (data / "up_next.json").write_text(json.dumps([videos[3], videos[2], videos[0]]))
     if with_playlists or with_downloads:
         playlists = [{"id": "WL", "title": "Watch later", "videos": []}]
@@ -270,7 +270,8 @@ class Session:
                  split=0.45, extra_history=0, reduce_motion=True, with_channels=False, with_live=False,
                  tab_position="top", vertical_tabs="compact", with_comments=False, comments_cookie=True,
                  with_downloads=False, screen=SCREEN, slow_history=False, args=(), extra_env=None,
-                 subscriptions=False, recommendations=False, watch_later_tab=False, startup_tab=None, offline=False):
+                 subscriptions=False, recommendations=False, watch_later_tab=False, startup_tab=None, offline=False,
+                 signed_in=False, recs_fixture=None, recs_thumbs=None, history=True, posted=None):
         self.root = root
         self.theme = theme
         self.compact = compact
@@ -290,6 +291,11 @@ class Session:
         self.watch_later_tab = watch_later_tab
         self.startup_tab = startup_tab
         self.offline = offline
+        self.signed_in = signed_in
+        self.recs_fixture = recs_fixture
+        self.recs_thumbs = recs_thumbs
+        self.history = history
+        self.posted = posted
         self.screen = screen
         self.slow_history = slow_history
         self.args = list(args)
@@ -332,7 +338,10 @@ class Session:
         write_fixture(root, self.theme, self.compact, self.with_playlists, self.split, self.extra_history,
                       self.reduce_motion, self.with_channels, self.with_live,
                       self.tab_position, self.vertical_tabs, self.with_comments, self.with_downloads,
-                      self.subscriptions, self.recommendations, self.watch_later_tab, self.startup_tab)
+                      self.subscriptions, self.recommendations, self.watch_later_tab, self.startup_tab,
+                      self.history)
+        if self.posted is not None:
+            (root / "XDG_DATA_HOME/gputube/posted.json").write_text(json.dumps(self.posted))
         if self.offline:
             bin_dir = root / "bin"
             bin_dir.mkdir(mode=0o700)
@@ -341,6 +350,17 @@ class Session:
             fake.chmod(0o755)
             env_path = env.get("PATH", "")
             self.extra_env.setdefault("PATH", f"{bin_dir}:{env_path}")
+        if self.signed_in:
+            (root / "XDG_CONFIG_HOME/gputube/auth.json").write_text(json.dumps({"type": "browser", "value": "firefox"}))
+        if self.recs_fixture is not None:
+            path = root / "recs-fixture.json"
+            path.write_text(json.dumps(self.recs_fixture))
+            self.extra_env.setdefault("GPUTUBE_RECS_FIXTURE", str(path))
+        for vid, color in (self.recs_thumbs or ()):
+            sp.run([
+                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=c={color}:s=320x180",
+                "-frames:v", "1", str(root / "XDG_CACHE_HOME/gputube/thumbs" / f"{vid}.jpg"),
+            ], check=True)
         if self.slow_history:
             self.history_json = self.history_path.read_text()
             self.history_path.unlink()
@@ -1832,6 +1852,144 @@ def run_left_menu_case(theme, root, out_dir):
     return case
 
 
+def run_recs_filters_case(theme, root, out_dir):
+    """Signed-in Recommended: YouTube filter chips, per-chip pagination and the local filter box."""
+    palette = THEMES[theme]
+    screenshots = []
+    label = f"{theme}-recs-filters"
+    case = dict(name=label, title=f"{theme.capitalize()} Recommended filter chips and local search",
+                status="passed", duration_ms=0, screenshots=screenshots, video=None, video_preview=None)
+
+    def video(i, title, channel, duration, views):
+        return dict(id=f"r{i:010d}", title=title, channel=channel, duration=float(duration), views=views, short=False, live=False)
+
+    videos = [
+        video(1, "Partial One — a very long title about UI states and readable video rows", "Channel A", 180, 12000),
+        video(2, "Finished Two", "Channel B", 240, 50000),
+        video(3, "Partial Three", "Channel C", 300, 800),
+        video(4, "Finished Four", "Channel D", 90, 90000),
+    ]
+    recs_thumbs = [(videos[i]["id"], color) for i, color in enumerate(("0x33cc55", "0xcc3344", "0x3366cc", "0xcccc44"))]
+
+    def chips(selected):
+        return [
+            {"label": "All", "selected": selected == 0},
+            {"label": "From this series", "params": "series", "selected": selected == 1},
+            {"label": "From Channel A", "params": "channel-a", "selected": selected == 2},
+            {"label": "Related", "token": "related", "selected": selected == 3},
+        ]
+
+    fixture = {"pages": {
+        "all": {"videos": [videos[0], videos[1]], "chips": chips(0)},
+        "series": {"videos": [videos[2]], "chips": chips(1)},
+        "channel-a": {"videos": [videos[2]], "next": "channel-a-more", "chips": chips(2)},
+        "channel-a-more": {"videos": [videos[3]]},
+        "related": {"videos": [videos[0]], "chips": chips(3)},
+    }}
+    session = Session(root, theme, out_dir, True, label=label, recommendations=True,
+                      signed_in=True, recs_fixture=fixture, recs_thumbs=recs_thumbs, offline=True,
+                      history=False, posted={v["id"]: "Dec 20, 2026" for v in videos})
+    try:
+        with session:
+            try:
+                lw = int(session.w * 0.45)
+
+                def shot(name):
+                    screenshots.append(session.save(f"{label}-{name}.png"))
+
+                def is_green(c):
+                    return c[1] > 150 and c[1] > c[0] * 1.8 and c[1] > c[2] * 1.8
+
+                def is_red(c):
+                    return c[0] > 150 and c[0] > c[1] * 1.8 and c[0] > c[2] * 1.5
+
+                def is_blue(c):
+                    return c[2] > 150 and c[2] > c[0] * 1.8 and c[2] > c[1] * 1.2
+
+                def is_yellow(c):
+                    return c[0] > 150 and c[1] > 150 and c[2] < c[0] * 0.7
+
+                def seen(pred):
+                    return count_matching(session.capture(), session.w, session.h, pred, 0, 120, lw - 4, session.h) >= 600
+
+                def chip_spans(data):
+                    ys = range(96, 124)
+                    spans, start, gap, flags = [], None, 0, []
+                    for x in range(0, lw - 2):
+                        active = any(near(session.png(data, x, y), palette["ACCENT"], 6) for y in ys)
+                        hover = any(near(session.png(data, x, y), palette["HOVER"], 3) for y in ys)
+                        flags.append(active)
+                        if active or hover:
+                            if start is None:
+                                start = x
+                            gap = 0
+                        elif start is not None:
+                            gap += 1
+                            if gap > 2:
+                                end = x - gap
+                                if end - start >= 20:
+                                    spans.append((start, end, any(flags[start:end + 1])))
+                                start, gap = None, 0
+                    if start is not None and len(flags) - start >= 20:
+                        spans.append((start, len(flags) - 1, any(flags[start:])))
+                    return spans
+
+                def chip_row():
+                    session.move_client(session.w - 20, 300)
+                    time.sleep(0.15)
+                    return chip_spans(session.capture())
+
+                def click_chip(index):
+                    spans = chip_row()
+                    assert len(spans) == 4, f"{label}: expected 4 chips, got {spans}"
+                    session.click_client((spans[index][0] + spans[index][1]) // 2, 110)
+
+                # The signed-in home page opens on All with its two rows.
+                wait(lambda: seen(is_green) and seen(is_red), timeout=8)
+                spans = chip_row()
+                assert len(spans) == 4 and spans[0][2] and not any(s[2] for s in spans[1:]), \
+                    f"{label}: All should be the active chip ({spans})"
+                shot("all")
+
+                # The local filter box narrows Recommended as you type; Escape clears it.
+                session.key("ctrl+f")
+                session.type_text("Partial")
+                wait(lambda: seen(is_green) and not seen(is_red), timeout=5)
+                shot("filtered")
+                session.key("Escape")
+                wait(lambda: seen(is_green) and seen(is_red), timeout=5)
+
+                # A chip with browse params replaces the list and paginates inside the chip.
+                click_chip(2)
+                wait(lambda: seen(is_blue) and not seen(is_green) and not seen(is_red), timeout=8)
+                wait(lambda: seen(is_yellow), timeout=8)
+                spans = chip_row()
+                assert spans[2][2] and not any(s[2] for s in spans[:2] + spans[3:]), \
+                    f"{label}: From Channel A should be active ({spans})"
+                shot("channel-a")
+
+                # A chip with a continuation token replaces the previous chip's results.
+                click_chip(3)
+                wait(lambda: seen(is_green) and not seen(is_blue) and not seen(is_yellow) and not seen(is_red), timeout=8)
+                spans = chip_row()
+                assert spans[3][2] and not any(s[2] for s in spans[:3]), f"{label}: Related should be active ({spans})"
+                shot("related")
+
+                # All restores the unfiltered feed.
+                click_chip(0)
+                wait(lambda: seen(is_green) and seen(is_red), timeout=8)
+                spans = chip_row()
+                assert spans[0][2] and not any(s[2] for s in spans[1:]), f"{label}: All should be active again ({spans})"
+                shot("all-restored")
+            except Exception:
+                screenshots.append(session.save(f"{label}-failed.png"))
+                raise
+    except Exception as e:
+        case["status"] = "failed"
+        case["error"] = f"{type(e).__name__}: {e}"
+    return case
+
+
 def run_comments_case(theme, root, out_dir):
     """Comments: react, post comment/reply, sort, load more comments and expand/collapse replies."""
     palette = THEMES[theme]
@@ -2770,6 +2928,7 @@ def main():
             for name, runner in (("adaptive", run_adaptive_case), ("cinematic", run_cinematic_case),
                                  ("settings", run_settings_case), ("quick-jump", run_quick_jump_case),
                                  ("tabs", run_tabs_case), ("left-menu", run_left_menu_case),
+                                 ("recs-filters", run_recs_filters_case),
                                  ("vertical-tabs", run_vertical_tabs_case),
                                  ("side-picker", run_side_picker_case),
                                  ("downloads", run_downloads_case),

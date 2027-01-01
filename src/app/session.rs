@@ -549,6 +549,8 @@ impl GpuTube {
         self.recs = Load::Idle;
         self.recs_next = None;
         self.recs_more_requested = false;
+        self.rec_chips.clear();
+        self.rec_chip = None;
         self.status = None;
         self.status_requested = None;
         self.status_failed = None;
@@ -608,6 +610,8 @@ impl GpuTube {
         clear_failed(&mut self.playlists.groups);
         clear_failed(&mut self.recs);
         clear_failed(&mut self.watch_later);
+        self.rec_chips.clear();
+        self.rec_chip = None;
         if !matches!(self.tab, Tab::Settings | Tab::Search) {
             self.load_tab(cx);
         }
@@ -812,6 +816,8 @@ impl GpuTube {
         self.recs = Load::Idle;
         self.recs_next = None;
         self.recs_more_requested = false;
+        self.rec_chips.clear();
+        self.rec_chip = None;
         self.feed = Load::Idle;
         self.live = Load::Idle;
         self.live_at = None;

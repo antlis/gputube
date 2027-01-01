@@ -190,6 +190,28 @@ pub struct BrowsePage {
     pub next: Option<String>,
     /// Feedback tokens for recommendation actions, keyed by video id.
     pub feedback: std::collections::HashMap<String, RecommendationFeedback>,
+    /// Server-provided filter chips (e.g. the signed-in home feed), in YouTube's order.
+    pub chips: Vec<BrowseChip>,
+}
+
+/// One filter chip YouTube offers for a feed: its label, selected state and the params or
+/// continuation token that fetches that chip's feed.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BrowseChip {
+    pub label: String,
+    #[serde(default)]
+    pub params: Option<String>,
+    #[serde(default)]
+    pub token: Option<String>,
+    #[serde(default)]
+    pub selected: bool,
+}
+
+impl BrowseChip {
+    /// YouTube's "All" chip restores the unfiltered feed.
+    pub fn is_all(&self) -> bool {
+        self.label.eq_ignore_ascii_case("all")
+    }
 }
 
 /// Tokens YouTube returned for a recommended video's negative feedback actions.
@@ -514,34 +536,35 @@ impl Account {
         self.paged(self.tv, "browse", first, limit, collect_videos, |v| &v.id, on)
     }
 
-    /// One browse/list page (first request or a continuation token), with the token for the
-    /// next page. At most one page beyond `limit` is delivered so a caller can append without
-    /// counting the same page twice. Bounded if YouTube keeps returning empty continuations.
-    pub fn browse_page(&self, browse_id: Option<&str>, continuation: Option<&str>, limit: usize) -> Result<BrowsePage, String> {
-        let mut body = match (browse_id, continuation) {
-            (Some(id), None) => json!({ "browseId": id }),
-            (None, Some(token)) => json!({ "continuation": token }),
-            _ => return Err("missing browse page".into()),
-        };
+    /// One browse/list page (first request, a chip's browse params, or a continuation token),
+    /// with the token for the next page. At most one page beyond `limit` is delivered so a
+    /// caller can append without counting the same page twice. Bounded if YouTube keeps
+    /// returning empty continuations.
+    pub fn browse_page(&self, browse_id: Option<&str>, params: Option<&str>, continuation: Option<&str>, limit: usize) -> Result<BrowsePage, String> {
+        let mut body = browse_body(browse_id, params, continuation)?;
         let mut resp = self.account_post("browse", body.clone())?;
         let mut videos = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut tokens = std::collections::HashSet::new();
         let mut feedback = std::collections::HashMap::new();
+        let mut chips = Vec::new();
         if let Some(token) = continuation {
             tokens.insert(token.to_string());
         }
         for _ in 0..50 {
             collect_browse_page(&resp, &mut seen, &mut videos);
             collect_recommendation_feedback(&resp, &mut feedback);
+            if chips.is_empty() {
+                chips = browse_chips(&resp);
+            }
             let next = continuation_token(&resp).filter(|token| !token.is_empty() && tokens.insert(token.clone()));
             if videos.len() >= limit || next.is_none() {
-                return Ok(BrowsePage { videos, next, feedback });
+                return Ok(BrowsePage { videos, next, feedback, chips });
             }
             body = json!({ "continuation": next.expect("checked above") });
             resp = self.account_post("browse", body.clone())?;
         }
-        Ok(BrowsePage { videos, next: None, feedback })
+        Ok(BrowsePage { videos, next: None, feedback, chips })
     }
 
     /// Record YouTube's negative feedback for a recommended video using its feedback token.
@@ -2340,6 +2363,86 @@ fn walk(v: &Value, f: &mut impl FnMut(&str, &Value)) {
     }
 }
 
+/// The body of a browse request: a page id with optional filter params, or a continuation.
+fn browse_body(browse_id: Option<&str>, params: Option<&str>, continuation: Option<&str>) -> Result<Value, String> {
+    match (browse_id, continuation) {
+        (Some(id), None) => {
+            let mut body = json!({ "browseId": id });
+            if let Some(params) = params.filter(|p| !p.is_empty()) {
+                body["params"] = json!(params);
+            }
+            Ok(body)
+        }
+        (None, Some(token)) => Ok(json!({ "continuation": token })),
+        _ => Err("missing browse page".into()),
+    }
+}
+
+/// Filter chips from a feed's chip bar, in YouTube's order. Anything without an action is
+/// dropped unless it is YouTube's "All" chip or the chip marked selected.
+fn browse_chips(page: &Value) -> Vec<BrowseChip> {
+    let mut chips = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let container = |key: &str| matches!(key, "feedFilterChipBarRenderer" | "chipCloudRenderer" | "chipBarViewModel");
+    let collect = |node: &Value, chips: &mut Vec<BrowseChip>, seen: &mut std::collections::HashSet<(String, Option<String>, Option<String>)>| {
+        walk(node, &mut |key, chip| {
+            if !matches!(key, "chipCloudChipRenderer" | "chipViewModel") {
+                return;
+            }
+            if let Some(chip) = parse_browse_chip(chip)
+                && seen.insert((chip.label.clone(), chip.params.clone(), chip.token.clone()))
+            {
+                chips.push(chip);
+            }
+        });
+    };
+    let mut found_container = false;
+    walk(page, &mut |key, node| {
+        if container(key) {
+            found_container = true;
+            collect(node, &mut chips, &mut seen);
+        }
+    });
+    if !found_container {
+        walk(page, &mut |key, node| {
+            if key == "chipCloudChipRenderer"
+                && let Some(chip) = parse_browse_chip(node)
+                && seen.insert((chip.label.clone(), chip.params.clone(), chip.token.clone()))
+            {
+                chips.push(chip);
+            }
+        });
+    }
+    chips
+}
+
+fn parse_browse_chip(node: &Value) -> Option<BrowseChip> {
+    let label = node_text(&node["text"])
+        .or_else(|| node["accessibilityData"]["accessibilityData"]["label"].as_str().map(String::from))?
+        .trim()
+        .to_string();
+    if label.is_empty() {
+        return None;
+    }
+    let selected = node["isSelected"].as_bool().unwrap_or(false)
+        || node["style"]["styleType"].as_str().is_some_and(|style| style.eq_ignore_ascii_case("STYLE_TYPE_SELECTED"));
+    let mut params = None;
+    let mut token = None;
+    walk(node, &mut |key, value| match key {
+        "browseEndpoint" if params.is_none() => {
+            params = value["params"].as_str().filter(|p| !p.is_empty()).map(String::from);
+        }
+        "continuationCommand" if token.is_none() => {
+            token = value["token"].as_str().filter(|t| !t.is_empty()).map(String::from);
+        }
+        _ => {}
+    });
+    if params.is_none() && token.is_none() && !label.eq_ignore_ascii_case("all") && !selected {
+        return None;
+    }
+    Some(BrowseChip { label, params, token, selected })
+}
+
 /// Web lists use a command, while TV grids put the next page in their continuations.
 fn continuation_token(page: &Value) -> Option<String> {
     let mut command = None;
@@ -2509,6 +2612,54 @@ mod tests {
         }
         assert!(needs_login("like/like", &json!({})));
         assert!(needs_login("playlist/get_add_to_playlist", &json!({})));
+    }
+
+    #[test]
+    fn home_filter_chips_keep_server_labels_order_and_actions() {
+        let page = json!({
+            "contents": { "richGridRenderer": { "header": { "feedFilterChipBarRenderer": { "contents": [
+                { "chipCloudChipRenderer": { "text": { "simpleText": "All" }, "isSelected": true, "navigationEndpoint": {} } },
+                { "chipCloudChipRenderer": { "text": { "runs": [{ "text": "From this series" }] }, "navigationEndpoint": { "browseEndpoint": { "browseId": "FEwhat_to_watch", "params": "series" } } } },
+                { "chipCloudChipRenderer": { "text": { "simpleText": "Related" }, "navigationEndpoint": { "continuationCommand": { "token": "related" } } } },
+                { "chipCloudChipRenderer": { "style": { "styleType": "STYLE_TYPE_SELECTED" }, "text": { "simpleText": "For you" } } },
+                { "chipCloudChipRenderer": { "text": { "simpleText": "Dead" } } }
+            ] } } } }
+        });
+        let chips = browse_chips(&page);
+        assert_eq!(chips.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["All", "From this series", "Related", "For you"]);
+        assert!(chips[0].is_all() && chips[0].selected && chips[0].params.is_none() && chips[0].token.is_none());
+        assert_eq!(chips[1].params.as_deref(), Some("series"));
+        assert!(chips[1].token.is_none() && !chips[1].selected);
+        assert_eq!(chips[2].token.as_deref(), Some("related"));
+        assert!(chips[2].params.is_none());
+        assert!(chips[3].selected && chips[3].params.is_none() && chips[3].token.is_none());
+        assert!(browse_chips(&json!({ "contents": [] })).is_empty());
+    }
+
+    #[test]
+    fn home_filter_chips_support_chip_view_model_and_chip_bar() {
+        let page = json!({ "header": { "chipBarViewModel": { "chips": [
+            { "chipViewModel": { "text": "All", "isSelected": true } },
+            { "chipViewModel": { "text": { "content": "Gaming" }, "tapCommand": { "innertubeCommand": { "browseEndpoint": { "params": "gaming" } } } } },
+            { "chipViewModel": { "text": "No action" } }
+        ] } } });
+        let chips = browse_chips(&page);
+        assert_eq!(chips.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["All", "Gaming"]);
+        assert_eq!(chips[1].params.as_deref(), Some("gaming"));
+        // A bare chip cloud without the expected container is still recognised.
+        let bare = json!({ "contents": [{ "chipCloudRenderer": { "chips": [
+            { "chipCloudChipRenderer": { "text": { "simpleText": "All" }, "isSelected": true } },
+            { "chipCloudChipRenderer": { "text": { "simpleText": "Live" }, "navigationEndpoint": { "browseEndpoint": { "params": "live" } } } }
+        ] } }] });
+        assert_eq!(browse_chips(&bare).iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["All", "Live"]);
+    }
+
+    #[test]
+    fn browse_request_bodies_carry_chip_params_or_continuation() {
+        assert_eq!(browse_body(Some("FEwhat_to_watch"), None, None).unwrap(), json!({ "browseId": "FEwhat_to_watch" }));
+        assert_eq!(browse_body(Some("FEwhat_to_watch"), Some("p"), None).unwrap(), json!({ "browseId": "FEwhat_to_watch", "params": "p" }));
+        assert_eq!(browse_body(None, None, Some("t")).unwrap(), json!({ "continuation": "t" }));
+        assert!(browse_body(None, None, None).is_err());
     }
 
     #[test]

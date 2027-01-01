@@ -1028,7 +1028,7 @@ impl GpuTube {
             push_jump(&mut items, &mut seen, JumpItem::new("action:reopen-tab", "recent", "Reopen closed workspace tab", "Action", JumpTarget::Action(JumpAction::ReopenTab)).with_aliases("rt"));
             push_jump(&mut items, &mut seen, JumpItem::new("action:next-tab", "chevron-right", "Next workspace tab", "Action", JumpTarget::Action(JumpAction::NextTab)));
             push_jump(&mut items, &mut seen, JumpItem::new("action:prev-tab", "chevron-left", "Previous workspace tab", "Action", JumpTarget::Action(JumpAction::PrevTab)));
-            if matches!(self.tab, Tab::Subscriptions | Tab::Playlists | Tab::History | Tab::Downloads) {
+            if matches!(self.tab, Tab::Recommended | Tab::Subscriptions | Tab::Playlists | Tab::History | Tab::Downloads) {
                 push_jump(&mut items, &mut seen, JumpItem::new("action:filter", "sliders", "Filter this list", "Action", JumpTarget::Action(JumpAction::Filter)));
             }
             push_jump(&mut items, &mut seen, JumpItem::new(

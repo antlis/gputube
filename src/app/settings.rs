@@ -282,6 +282,8 @@ impl GpuTube {
         self.yt_history_asked = None;
         self.recs_next = None;
         self.recs_more_requested = false;
+        self.rec_chips.clear();
+        self.rec_chip = None;
         self.status = None;
         self.status_requested = None;
         self.status_failed = None;

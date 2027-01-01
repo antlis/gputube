@@ -5,7 +5,7 @@ enum Listing<T, R> {
     Finished(Result<R, String>),
 }
 
-enum Refresh<T> {
+pub(crate) enum Refresh<T> {
     Replace,
     Append,
     Preview(fn(&mut Vec<T>, &[T])),
@@ -112,7 +112,7 @@ impl GpuTube {
     /// `fetch`, for a fetch that also returns something: `append` adds its items to the list on
     /// screen instead of replacing it, and `done` gets what `f` returned (only when it succeeded).
     #[allow(clippy::too_many_arguments)]
-    fn fetch_done<T, R>(
+    pub(crate) fn fetch_done<T, R>(
         &mut self,
         cx: &mut Context<Self>,
         key: &'static str,
@@ -369,7 +369,7 @@ impl GpuTube {
     }
 
     pub(crate) fn retry_recs(&mut self, cx: &mut Context<Self>) {
-        self.load_recs(cx);
+        self.refresh_recs(cx);
     }
 
     pub(crate) fn retry_yt_history(&mut self, cx: &mut Context<Self>) {
@@ -432,7 +432,7 @@ impl GpuTube {
             },
             Tab::Recommended => {
                 if !matches!(self.recs, Load::Loading(_)) {
-                    self.load_recs(cx);
+                    self.refresh_recs(cx);
                 }
             }
             Tab::WatchLater => self.load_watch_later(cx),
@@ -784,6 +784,7 @@ impl GpuTube {
             Tab::Subscriptions => {
                 self.subs.open.as_ref().is_none_or(|g| g.id == FEED_ID) || self.subs.view != ChannelView::About
             }
+            Tab::Recommended => true,
             Tab::Playlists | Tab::History | Tab::Downloads => true,
             _ => false,
         };
@@ -1013,6 +1014,8 @@ impl GpuTube {
         self.recs = Load::Idle;
         self.recs_next = None;
         self.recs_more_requested = false;
+        self.rec_chips.clear();
+        self.rec_chip = None;
         self.rec_feedback.clear();
         self.load_recs(cx);
         cx.notify();
@@ -1025,6 +1028,8 @@ impl GpuTube {
         }
         self.recs_next = None;
         self.recs_more_requested = false;
+        self.rec_chips.clear();
+        self.rec_chip = None;
         self.rec_feedback.clear();
         if self.settings.custom_recs {
             let topics = yt::parse_topics(&self.settings.rec_topics);
@@ -1080,6 +1085,7 @@ impl GpuTube {
             |this, page| {
                 this.recs_next = page.next;
                 this.rec_feedback = page.feedback;
+                this.apply_rec_chips(page.chips, None);
             },
         );
     }
@@ -1112,11 +1118,14 @@ impl GpuTube {
             return;
         }
         let seen: HashSet<String> = self.recs.items().iter().map(|v| v.id.clone()).collect();
+        // Only the unfiltered home feed is cached; a chip's pages must not overwrite it.
+        let cache = self.recs_is_unfiltered().then(|| "recs".into());
+        let hint = self.rec_chip;
         self.fetch_done(
             cx,
             "recs",
             |s| &mut s.recs,
-            Some("recs".into()),
+            cache,
             Refresh::Append,
             move |cfg, on| {
                 yt::recommendations_more(cfg, &token, RECS_PAGE, &mut |v| {
@@ -1125,9 +1134,10 @@ impl GpuTube {
                     }
                 })
             },
-            |this, page| {
+            move |this, page| {
                 this.recs_next = page.next.filter(|next| Some(next) != this.recs_next.as_ref());
                 this.merge_recommendation_feedback(page.feedback);
+                this.apply_rec_chips(page.chips, hint);
                 this.recs_more_requested = false;
             },
         );
@@ -1188,7 +1198,7 @@ impl GpuTube {
             Tab::UpNext => Box::new(self.up_next.iter()),
             Tab::Recommended => {
                 if !self.settings.custom_recs && !self.cfg.has_auth() && self.recs.items().is_empty() {
-                    Box::new(self.anon.items().iter().filter(|v| !self.recommendation_hidden(v)))
+                    Box::new(self.anon.items().iter().filter(|v| !self.recommendation_hidden(v) && self.video_matches(v)))
                 } else {
                     let current = self.current.as_ref().map(|c| c.id.clone());
                     let watched = (self.settings.custom_recs && self.settings.hide_watched_recs).then(|| self.watched_ids());
@@ -1196,7 +1206,8 @@ impl GpuTube {
                         self.recs.items().iter()
                             .filter(move |r| Some(&r.id) != current.as_ref())
                             .filter(move |r| !watched.as_ref().is_some_and(|ids| ids.contains(r.id.as_str())))
-                            .filter(|r| !self.recommendation_hidden(r)),
+                            .filter(|r| !self.recommendation_hidden(r))
+                            .filter(|r| self.video_matches(r)),
                     )
                 }
             }

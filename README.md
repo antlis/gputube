@@ -56,6 +56,8 @@ list, your playlists, your history, search and a player.
 
 - **Custom recommendations** let you mix topics evenly and skip videos you've watched.
   Try **Settings → Recommendations → Custom topics**.
+- **Recommended search and filters**: filter the Recommended list as you type, and pick YouTube's own
+  filter chips when signed in.
 - **Subscriptions as a channel list**, with groups, a New uploads feed, muted channels, hidden
   words and upload notifications. Shorts and whole tabs can be switched off.
 - **Playlists done right**: a search-as-you-type Save picker, remove from a playlist, and create,
