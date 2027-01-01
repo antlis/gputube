@@ -709,6 +709,7 @@ impl GpuTube {
         self.left_collapsed = false;
         self.close_tab_overflow();
         self.search_filters_open = false;
+        self.tab_panel_open = false;
         if !self.searching {
             self.prev_tab = if self.tab == Tab::Search { Tab::Subscriptions } else { self.tab };
             self.searching = true;
@@ -722,6 +723,7 @@ impl GpuTube {
     pub(crate) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_suggestions();
         self.search_filters_open = false;
+        self.tab_panel_open = false;
         self.searching = false;
         self.tab = self.prev_tab;
         window.blur();
@@ -915,6 +917,7 @@ impl GpuTube {
         self.searching = false;
         self.close_tab_overflow();
         self.search_filters_open = false;
+        self.tab_panel_open = false;
         if tab != Tab::Settings {
             self.settings_highlight = None;
             self.settings_jump = None;

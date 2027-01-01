@@ -388,6 +388,8 @@ pub(crate) struct GpuTube {
     pub(crate) tab_overflow_return: Option<GBounds<GPixels>>,
     /// Direct-search filter panel under the search field.
     pub(crate) search_filters_open: bool,
+    /// Toggleable filter/actions panel under a tab's filter row.
+    pub(crate) tab_panel_open: bool,
     /// Live filter for the left list (channels, a channel's videos, History), and its focus.
     pub(crate) list_filter: String,
     pub(crate) filter_focus: FocusHandle,
@@ -999,6 +1001,7 @@ impl GpuTube {
             tab_overflow: false,
             tab_overflow_return: None,
             search_filters_open: false,
+            tab_panel_open: false,
             searching: false,
             list_filter: String::new(),
             filter_focus: cx.focus_handle(),
