@@ -2547,7 +2547,7 @@ impl GpuTube {
             let had_other_videos = self.recs.items().iter().any(|r| Some(&r.id) != current.as_ref());
             let had_hidden = self.recs.items().iter().any(|r| Some(&r.id) != current.as_ref() && self.recommendation_hidden(r));
             let mut actions = Vec::new();
-            if self.recs_next.is_some() && !self.settings.custom_recs && self.cfg.has_auth() {
+            if self.recs_has_more() && !self.settings.custom_recs && self.cfg.has_auth() {
                 actions.push(
                     self.chip("recs-load-more", "Load more", true)
                         .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.load_more_recs(cx))

@@ -188,6 +188,8 @@ pub struct HistoryPage {
 pub struct BrowsePage {
     pub videos: Vec<Video>,
     pub next: Option<String>,
+    /// More continuation tokens to follow after `next` (TV home shelves after its feed ends).
+    pub more: Vec<String>,
     /// Feedback tokens for recommendation actions, keyed by video id.
     pub feedback: std::collections::HashMap<String, RecommendationFeedback>,
     /// Server-provided filter chips (e.g. the signed-in home feed), in YouTube's order.
@@ -560,6 +562,7 @@ impl Account {
         let mut feedback = std::collections::HashMap::new();
         let mut chips = Vec::new();
         let mut shelves = Vec::new();
+        let mut pending = std::collections::VecDeque::new();
         let shelf_feed = browse_id.is_some() && params.is_none() && continuation.is_none();
         if let Some(token) = continuation {
             tokens.insert(token.to_string());
@@ -573,14 +576,24 @@ impl Account {
             if shelf_feed {
                 merge_shelves(&mut shelves, tv_shelves(&resp));
             }
-            let next = continuation_token(&resp).filter(|token| !token.is_empty() && tokens.insert(token.clone()));
+            let mut next = continuation_token(&resp).filter(|token| !token.is_empty() && tokens.insert(token.clone()));
+            if next.is_none() && tv_home_page(&resp) {
+                for token in tv_shelf_tokens(&resp) {
+                    if tokens.insert(token.clone()) {
+                        pending.push_back(token);
+                    }
+                }
+            }
+            if next.is_none() {
+                next = pending.pop_front();
+            }
             if videos.len() >= limit || next.is_none() {
                 let mut chips = chips;
                 if chips.is_empty() && shelf_feed && !shelves.is_empty() {
                     chips.push(BrowseChip { label: "All".into(), selected: true, ..Default::default() });
                     chips.extend(shelves);
                 }
-                return Ok(BrowsePage { videos, next, feedback, chips });
+                return Ok(BrowsePage { videos, next, feedback, chips, more: pending.into_iter().collect() });
             }
             body = json!({ "continuation": next.expect("checked above") });
             resp = self.account_post("browse", body.clone())?;
@@ -590,7 +603,7 @@ impl Account {
             chips.push(BrowseChip { label: "All".into(), selected: true, ..Default::default() });
             chips.extend(shelves);
         }
-        Ok(BrowsePage { videos, next: None, feedback, chips })
+        Ok(BrowsePage { videos, next: None, feedback, chips, more: pending.into_iter().collect() })
     }
 
     /// Record YouTube's negative feedback for a recommended video using its feedback token.
@@ -2471,15 +2484,11 @@ fn parse_browse_chip(node: &Value) -> Option<BrowseChip> {
 
 /// Web lists use a command, while TV grids put the next page in their continuations.
 fn continuation_token(page: &Value) -> Option<String> {
-    // TV home has both a feed-level continuation and one per shelf; scrolling the combined
-    // list follows the feed, not the first shelf's carousel.
-    for path in [
-        "/contents/tvBrowseRenderer/content/tvSurfaceContentRenderer/content/sectionListRenderer/continuations",
-        "/continuationContents/sectionListContinuation/continuations",
-    ] {
-        if let Some(token) = page.pointer(path).and_then(continuation_list_token) {
-            return Some(token);
-        }
+    // TV home has a feed-level continuation, plus one per shelf. The shelf tokens are only
+    // followed once the feed's own continuation is exhausted; they are never a substitute for
+    // an empty feed continuation here.
+    if let Some(feed) = tv_home_section_list(page) {
+        return feed.get("continuations").and_then(continuation_list_token);
     }
     let mut command = None;
     let mut next = None;
@@ -2489,6 +2498,33 @@ fn continuation_token(page: &Value) -> Option<String> {
         _ => {}
     });
     command.or(next)
+}
+
+fn tv_home_section_list(page: &Value) -> Option<&Value> {
+    page.pointer("/contents/tvBrowseRenderer/content/tvSurfaceContentRenderer/content/sectionListRenderer")
+        .or_else(|| page.pointer("/continuationContents/sectionListContinuation"))
+}
+
+fn tv_home_page(page: &Value) -> bool {
+    tv_home_section_list(page).is_some()
+}
+
+/// Continuation tokens of the TV home shelves in page order.
+fn tv_shelf_tokens(page: &Value) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let Some(sections) = tv_home_section_list(page).and_then(|s| s.get("contents")).and_then(Value::as_array) else {
+        return tokens;
+    };
+    for section in sections {
+        if let Some(token) = section
+            .pointer("/shelfRenderer/content/horizontalListRenderer/continuations")
+            .and_then(continuation_list_token)
+            && !tokens.contains(&token)
+        {
+            tokens.push(token);
+        }
+    }
+    tokens
 }
 
 fn continuation_list_token(list: &Value) -> Option<String> {
@@ -2762,6 +2798,30 @@ mod tests {
         let first = merged[0].shelf.as_ref().unwrap();
         assert_eq!(first.videos.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["aaaaaaaaaaa", "ccccccccccc"]);
         assert_eq!(first.next.as_deref(), Some("rec-next"));
+    }
+
+    #[test]
+    fn tv_feed_continuation_does_not_fall_back_to_a_shelf_token() {
+        let page = json!({ "continuationContents": { "sectionListContinuation": {
+            "contents": [{ "shelfRenderer": { "content": { "horizontalListRenderer": {
+                "items": [{ "tileRenderer": {
+                    "contentType": "TILE_CONTENT_TYPE_VIDEO",
+                    "contentId": "aaaaaaaaaaa",
+                    "metadata": { "tileMetadataRenderer": { "title": { "simpleText": "One" } } }
+                } }],
+                "continuations": [{ "nextContinuationData": { "continuation": "shelf-next" } }]
+            } } } }],
+            "continuations": []
+        } } });
+        assert!(tv_home_page(&page));
+        assert_eq!(continuation_token(&page), None, "an empty feed continuation must not borrow a shelf token");
+        assert_eq!(tv_shelf_tokens(&page), ["shelf-next"]);
+        let live = json!({ "continuationContents": { "sectionListContinuation": {
+            "contents": [],
+            "continuations": [{ "nextContinuationData": { "continuation": "feed-next" } }]
+        } } });
+        assert_eq!(continuation_token(&live).as_deref(), Some("feed-next"));
+        assert!(tv_shelf_tokens(&live).is_empty());
     }
 
     #[test]

@@ -548,6 +548,7 @@ impl GpuTube {
         self.yt_history_asked = None;
         self.recs = Load::Idle;
         self.recs_next = None;
+        self.recs_more.clear();
         self.recs_more_requested = false;
         self.rec_chips.clear();
         self.rec_chip = None;
@@ -815,6 +816,7 @@ impl GpuTube {
         self.yt_history = Load::Idle;
         self.recs = Load::Idle;
         self.recs_next = None;
+        self.recs_more.clear();
         self.recs_more_requested = false;
         self.rec_chips.clear();
         self.rec_chip = None;

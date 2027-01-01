@@ -184,6 +184,11 @@ impl GpuTube {
         self.rec_chip.and_then(|i| self.rec_chips.get(i)).is_some_and(|c| !c.is_all())
     }
 
+    /// Whether Recommended has another page to fetch, from `recs_next` or the TV shelf queue.
+    pub(crate) fn recs_has_more(&self) -> bool {
+        self.recs_next.is_some() || !self.recs_more.is_empty()
+    }
+
     /// Reset Recommended's chip filter back to YouTube's "All" chip.
     pub(crate) fn reset_rec_chip(&mut self, cx: &mut Context<Self>) {
         if let Some(index) = self.rec_chips.iter().position(|chip| chip.is_all()) {
@@ -244,6 +249,7 @@ impl GpuTube {
     fn show_rec_shelf(&mut self, shelf: account::BrowseShelf, hint: Option<usize>, cx: &mut Context<Self>) {
         self.rec_chip = hint;
         self.recs_next = shelf.next;
+        self.recs_more.clear();
         self.recs_more_requested = false;
         self.rec_feedback.clear();
         self.recs = Load::Ready(shelf.videos);
@@ -252,6 +258,7 @@ impl GpuTube {
 
     fn fetch_recs_unfiltered(&mut self, hint: Option<usize>, cx: &mut Context<Self>) {
         self.recs_next = None;
+        self.recs_more.clear();
         self.recs_more_requested = false;
         self.rec_feedback.clear();
         self.recs = Load::Idle;
@@ -264,6 +271,7 @@ impl GpuTube {
             move |cfg, on| yt::recommendations_first(cfg, 60, on),
             move |this, page| {
                 this.recs_next = page.next;
+                this.recs_more = page.more;
                 this.rec_feedback = page.feedback;
                 this.apply_rec_chips(page.chips, hint);
             },
@@ -272,6 +280,7 @@ impl GpuTube {
 
     fn fetch_recs_chip(&mut self, chip: account::BrowseChip, hint: Option<usize>, clear: bool, cx: &mut Context<Self>) {
         self.recs_next = None;
+        self.recs_more.clear();
         self.recs_more_requested = false;
         self.rec_feedback.clear();
         if clear {
@@ -288,6 +297,7 @@ impl GpuTube {
             move |cfg, on| yt::recommendations_chip(cfg, params.as_deref(), token.as_deref(), 60, on),
             move |this, page| {
                 this.recs_next = page.next;
+                this.recs_more = page.more;
                 this.merge_recommendation_feedback(page.feedback);
                 this.apply_rec_chips(page.chips, hint);
             },

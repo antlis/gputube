@@ -1015,6 +1015,7 @@ impl GpuTube {
         *self.generations.entry("recs").or_insert(0) += 1;
         self.recs = Load::Idle;
         self.recs_next = None;
+        self.recs_more.clear();
         self.recs_more_requested = false;
         self.rec_chips.clear();
         self.rec_chip = None;
@@ -1029,6 +1030,7 @@ impl GpuTube {
             return;
         }
         self.recs_next = None;
+        self.recs_more.clear();
         self.recs_more_requested = false;
         self.rec_chips.clear();
         self.rec_chip = None;
@@ -1086,6 +1088,7 @@ impl GpuTube {
             },
             |this, page| {
                 this.recs_next = page.next;
+                this.recs_more = page.more;
                 this.rec_feedback = page.feedback;
                 this.apply_rec_chips(page.chips, None);
             },
@@ -1094,7 +1097,7 @@ impl GpuTube {
 
     /// The last Recommendations row was laid out: fetch the next continuation once.
     pub(crate) fn recs_end_visible(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.recs_more_requested || self.recs_next.is_none() || self.settings.custom_recs
+        if self.recs_more_requested || !self.recs_has_more() || self.settings.custom_recs
             || !self.cfg.has_auth() || !matches!(self.recs, Load::Ready(_)) {
             return;
         }
@@ -1112,7 +1115,8 @@ impl GpuTube {
     }
 
     pub(crate) fn load_more_recs(&mut self, cx: &mut Context<Self>) {
-        let Some(token) = self.recs_next.clone() else {
+        let queued = self.recs_next.is_none();
+        let Some(token) = self.recs_next.clone().or_else(|| self.recs_more.first().cloned()) else {
             self.recs_more_requested = false;
             return;
         };
@@ -1124,6 +1128,7 @@ impl GpuTube {
         // Only the unfiltered home feed is cached; a chip's pages must not overwrite it.
         let cache = self.recs_is_unfiltered().then(|| "recs".into());
         let hint = self.rec_chip;
+        let done_token = token.clone();
         self.fetch_done(
             cx,
             "recs",
@@ -1138,7 +1143,18 @@ impl GpuTube {
                 })
             },
             move |this, page| {
+                if queued && this.recs_more.first() == Some(&done_token) {
+                    this.recs_more.remove(0);
+                }
                 this.recs_next = page.next.filter(|next| Some(next) != this.recs_next.as_ref());
+                if this.recs_next.is_none() {
+                    this.recs_next = this.recs_more.first().cloned();
+                    if this.recs_next.is_some() {
+                        this.recs_more.remove(0);
+                    }
+                }
+                this.recs_more.extend(page.more);
+                this.recs_more.retain(|next| Some(next) != this.recs_next.as_ref());
                 this.merge_recommendation_feedback(page.feedback);
                 this.apply_rec_chips(page.chips, hint);
                 this.recs_more_requested = false;

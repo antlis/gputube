@@ -1870,13 +1870,15 @@ def run_recs_filters_case(theme, root, out_dir):
         video(4, "Finished Four", "Channel D", 90, 90000),
     ]
     extras = [video(i, f"Extra {i}", "Channel X", 120, 1000) for i in range(5, 17)]
-    more = video(20, "Next page", "Channel Y", 200, 2000)
+    more = [video(20 + i, f"Next page {i}", "Channel Y", 200, 2000) for i in range(8)]
+    more2 = video(40, "After the queue", "Channel Z", 210, 3000)
     shelf_a = video(30, "Shelf first", "Channel S", 100, 500)
     shelf_b = video(31, "Shelf next", "Channel S", 110, 600)
     all_videos = [videos[0], videos[1], *extras]
     recs_thumbs = [(videos[i]["id"], color) for i, color in enumerate(("0x33cc55", "0xcc3344", "0x3366cc", "0xcccc44"))]
     recs_thumbs += [(v["id"], "0x33cc55" if i % 2 == 0 else "0xcc3344") for i, v in enumerate(extras)]
-    recs_thumbs += [(more["id"], "0xff00ff"), (shelf_a["id"], "0x00cccc"), (shelf_b["id"], "0xff8800")]
+    recs_thumbs += [(v["id"], "0xff00ff") for v in more]
+    recs_thumbs += [(more2["id"], "0x00cccc"), (shelf_a["id"], "0x00cccc"), (shelf_b["id"], "0xff8800")]
 
     def chips(selected):
         return [
@@ -1889,7 +1891,8 @@ def run_recs_filters_case(theme, root, out_dir):
 
     fixture = {"pages": {
         "all": {"videos": all_videos, "next": "all-more", "chips": chips(0)},
-        "all-more": {"videos": [more], "chips": chips(0)},
+        "all-more": {"videos": more, "more": ["all-more-2"], "chips": chips(0)},
+        "all-more-2": {"videos": [more2]},
         "series": {"videos": [videos[2]], "chips": chips(1)},
         "channel-a": {"videos": [videos[2]], "next": "channel-a-more", "chips": chips(2)},
         "channel-a-more": {"videos": [videos[3]]},
@@ -1898,7 +1901,7 @@ def run_recs_filters_case(theme, root, out_dir):
     }}
     session = Session(root, theme, out_dir, True, label=label, recommendations=True,
                       signed_in=True, recs_fixture=fixture, recs_thumbs=recs_thumbs, offline=True,
-                      history=False, posted={v["id"]: "Dec 20, 2026" for v in videos + extras + [more, shelf_a, shelf_b]})
+                      history=False, posted={v["id"]: "Dec 20, 2026" for v in videos + extras + more + [more2, shelf_a, shelf_b]})
     try:
         with session:
             try:
@@ -2040,6 +2043,9 @@ def run_recs_filters_case(theme, root, out_dir):
                 sp.run(["xdotool", "mousemove", str(session.x + 200), str(session.y + 500),
                         "click", "--repeat", "50", "--delay", "10", "5"], env=session.env, check=True, timeout=10)
                 wait(lambda: seen(is_magenta), timeout=8)
+                sp.run(["xdotool", "mousemove", str(session.x + 200), str(session.y + 500),
+                        "click", "--repeat", "60", "--delay", "10", "5"], env=session.env, check=True, timeout=10)
+                wait(lambda: seen(is_cyan), timeout=8)
                 shot("all-restored")
             except Exception:
                 screenshots.append(session.save(f"{label}-failed.png"))

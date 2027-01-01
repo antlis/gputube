@@ -986,6 +986,8 @@ pub fn history_more(cfg: &Config, account: Option<Arc<Account>>, token: &str, li
 #[derive(Clone, Debug, Default)]
 pub struct RecommendationPage {
     pub next: Option<String>,
+    /// More continuation tokens to follow after `next` (TV home shelves after its feed ends).
+    pub more: Vec<String>,
     pub feedback: std::collections::HashMap<String, crate::backend::account::RecommendationFeedback>,
     pub chips: Vec<crate::backend::account::BrowseChip>,
 }
@@ -1005,7 +1007,7 @@ pub fn recommendations_first(cfg: &Config, limit: usize, on: &mut dyn FnMut(Vide
                 on(video);
             }
             timing(&format!("innertube recommendations ({count})"), start);
-            Ok(RecommendationPage { next: page.next, feedback: page.feedback, chips: page.chips })
+            Ok(RecommendationPage { next: page.next, more: page.more, feedback: page.feedback, chips: page.chips })
         }
         Err(e) if e == crate::backend::account::SIGNED_OUT => Err(e),
         other => {
@@ -1030,7 +1032,7 @@ pub fn recommendations_more(cfg: &Config, token: &str, limit: usize, on: &mut dy
         on(video);
     }
     timing(&format!("innertube recommendations more ({count})"), start);
-    Ok(RecommendationPage { next: page.next, feedback: page.feedback, chips: page.chips })
+    Ok(RecommendationPage { next: page.next, more: page.more, feedback: page.feedback, chips: page.chips })
 }
 
 /// One page of a Recommended filter chip: browse params or the chip's continuation token.
@@ -1048,7 +1050,7 @@ pub fn recommendations_chip(cfg: &Config, params: Option<&str>, token: Option<&s
         on(video);
     }
     timing(&format!("innertube recommendations filter ({count})"), start);
-    Ok(RecommendationPage { next: page.next, feedback: page.feedback, chips: page.chips })
+    Ok(RecommendationPage { next: page.next, more: page.more, feedback: page.feedback, chips: page.chips })
 }
 
 /// Debug/UI-test fixture: `GPUTUBE_RECS_FIXTURE` points to a JSON map of pages keyed by
@@ -1077,6 +1079,12 @@ fn debug_recs_page(params: Option<&str>, token: Option<&str>, limit: usize, on: 
     }
     Some(Ok(RecommendationPage {
         next: page["next"].as_str().filter(|s| !s.is_empty()).map(String::from),
+        more: page["more"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|value| value.as_str().filter(|s| !s.is_empty()).map(String::from))
+            .collect(),
         feedback: std::collections::HashMap::new(),
         chips,
     }))

@@ -213,6 +213,8 @@ pub(crate) struct GpuTube {
     pub(crate) recs: Load<Video>,
     /// InnerTube continuation token for the next recommendations page, if any.
     pub(crate) recs_next: Option<String>,
+    /// Further recommendations continuation tokens (TV home shelves after the feed ends).
+    pub(crate) recs_more: Vec<String>,
     /// A bottom scroll already requested the next recommendations page.
     pub(crate) recs_more_requested: bool,
     /// YouTube's filter chips for Recommended (signed-in home feed), in server order.
@@ -868,6 +870,7 @@ impl GpuTube {
             playlists: Browser::new(),
             recs: Load::Idle,
             recs_next: None,
+            recs_more: Vec::new(),
             recs_more_requested: false,
             rec_chips: Vec::new(),
             rec_chip: None,
