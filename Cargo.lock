@@ -2507,7 +2507,7 @@ dependencies = [
 
 [[package]]
 name = "gputube"
-version = "0.66.0"
+version = "0.67.0"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
