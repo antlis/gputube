@@ -217,6 +217,8 @@ pub(crate) struct GpuTube {
     pub(crate) recs_more: Vec<String>,
     /// A bottom scroll already requested the next recommendations page.
     pub(crate) recs_more_requested: bool,
+    /// The last load-more page added only duplicates; fetch its next token in after_load.
+    pub(crate) recs_continue: bool,
     /// YouTube's filter chips for Recommended (signed-in home feed), in server order.
     pub(crate) rec_chips: Vec<account::BrowseChip>,
     /// Index of the active Recommended filter chip, if the feed has chips.
@@ -872,6 +874,7 @@ impl GpuTube {
             recs_next: None,
             recs_more: Vec::new(),
             recs_more_requested: false,
+            recs_continue: false,
             rec_chips: Vec::new(),
             rec_chip: None,
             topics_changed: false,

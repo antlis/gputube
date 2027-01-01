@@ -576,14 +576,14 @@ impl Account {
             if shelf_feed {
                 merge_shelves(&mut shelves, tv_shelves(&resp));
             }
-            let mut next = continuation_token(&resp).filter(|token| !token.is_empty() && tokens.insert(token.clone()));
-            if next.is_none() && tv_home_page(&resp) {
+            if tv_home_page(&resp) {
                 for token in tv_shelf_tokens(&resp) {
                     if tokens.insert(token.clone()) {
                         pending.push_back(token);
                     }
                 }
             }
+            let mut next = continuation_token(&resp).filter(|token| !token.is_empty() && tokens.insert(token.clone()));
             if next.is_none() {
                 next = pending.pop_front();
             }
@@ -2516,8 +2516,12 @@ fn tv_shelf_tokens(page: &Value) -> Vec<String> {
         return tokens;
     };
     for section in sections {
-        if let Some(token) = section
-            .pointer("/shelfRenderer/content/horizontalListRenderer/continuations")
+        let Some(shelf) = section.get("shelfRenderer") else { continue };
+        if collect_videos(shelf).is_empty() {
+            continue;
+        }
+        if let Some(token) = shelf
+            .pointer("/content/horizontalListRenderer/continuations")
             .and_then(continuation_list_token)
             && !tokens.contains(&token)
         {

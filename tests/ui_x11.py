@@ -1891,7 +1891,9 @@ def run_recs_filters_case(theme, root, out_dir):
 
     fixture = {"pages": {
         "all": {"videos": all_videos, "next": "all-more", "chips": chips(0)},
-        "all-more": {"videos": more, "more": ["all-more-2"], "chips": chips(0)},
+        "all-more": {"videos": more, "more": ["all-more-dup"], "chips": chips(0)},
+        # A page whose videos are all already shown still advances to the next token.
+        "all-more-dup": {"videos": [videos[0], videos[1]], "more": ["all-more-2"]},
         "all-more-2": {"videos": [more2]},
         "series": {"videos": [videos[2]], "chips": chips(1)},
         "channel-a": {"videos": [videos[2]], "next": "channel-a-more", "chips": chips(2)},

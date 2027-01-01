@@ -290,7 +290,12 @@ impl GpuTube {
             }
             "subs.videos" => self.canonicalize_open_channel(cx),
             // A failed or finished refresh must not leave the next-page request latched on.
-            "recs" if !matches!(self.recs, Load::Loading(_)) => self.recs_more_requested = false,
+            "recs" if !matches!(self.recs, Load::Loading(_)) => {
+                self.recs_more_requested = false;
+                if std::mem::take(&mut self.recs_continue) && self.tab == Tab::Recommended {
+                    self.load_more_recs(cx);
+                }
+            }
             _ => {}
         }
     }
@@ -1125,6 +1130,8 @@ impl GpuTube {
             return;
         }
         let seen: HashSet<String> = self.recs.items().iter().map(|v| v.id.clone()).collect();
+        let before = self.recs.items().len();
+        self.recs_continue = false;
         // Only the unfiltered home feed is cached; a chip's pages must not overwrite it.
         let cache = self.recs_is_unfiltered().then(|| "recs".into());
         let hint = self.rec_chip;
@@ -1153,11 +1160,20 @@ impl GpuTube {
                         this.recs_more.remove(0);
                     }
                 }
-                this.recs_more.extend(page.more);
-                this.recs_more.retain(|next| Some(next) != this.recs_next.as_ref());
+                for next in page.more {
+                    if Some(&next) != this.recs_next.as_ref() && !this.recs_more.contains(&next) {
+                        this.recs_more.push(next);
+                    }
+                }
+                if let Some(next) = &this.recs_next {
+                    this.recs_more.retain(|queued| queued != next);
+                }
                 this.merge_recommendation_feedback(page.feedback);
                 this.apply_rec_chips(page.chips, hint);
                 this.recs_more_requested = false;
+                // Every video on this page was already in the list (overlapping TV shelves):
+                // keep fetching while tokens remain so one scroll still reaches new rows.
+                this.recs_continue = this.recs.items().len() == before && this.recs_has_more();
             },
         );
     }
