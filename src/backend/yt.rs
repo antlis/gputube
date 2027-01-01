@@ -982,18 +982,24 @@ pub fn history_more(cfg: &Config, account: Option<Arc<Account>>, token: &str, li
     Ok(page.next)
 }
 
-/// A page of recommendations plus YouTube's continuation and per-video feedback tokens.
+/// A page of recommendations plus YouTube's continuation, feedback tokens and filter chips.
 #[derive(Clone, Debug, Default)]
 pub struct RecommendationPage {
     pub next: Option<String>,
+    /// More continuation tokens to follow after `next` (TV home shelves after its feed ends).
+    pub more: Vec<String>,
     pub feedback: std::collections::HashMap<String, crate::backend::account::RecommendationFeedback>,
+    pub chips: Vec<crate::backend::account::BrowseChip>,
 }
 
 /// The signed-in home feed's first page, with its continuation token for later scrolls. Falls
 /// back to yt-dlp's `:ytrec` (which has no continuation) if InnerTube has nothing usable.
 pub fn recommendations_first(cfg: &Config, limit: usize, on: &mut dyn FnMut(Video)) -> Result<RecommendationPage, String> {
+    if let Some(result) = debug_recs_page(None, None, limit, on) {
+        return result;
+    }
     let start = std::time::Instant::now();
-    let result = crate::backend::account::with_shared(cfg, |a| a.browse_page(Some("FEwhat_to_watch"), None, limit));
+    let result = crate::backend::account::with_shared(cfg, |a| a.browse_page(Some("FEwhat_to_watch"), None, None, limit));
     match result {
         Ok(page) if !page.videos.is_empty() => {
             let count = page.videos.len();
@@ -1001,7 +1007,7 @@ pub fn recommendations_first(cfg: &Config, limit: usize, on: &mut dyn FnMut(Vide
                 on(video);
             }
             timing(&format!("innertube recommendations ({count})"), start);
-            Ok(RecommendationPage { next: page.next, feedback: page.feedback })
+            Ok(RecommendationPage { next: page.next, more: page.more, feedback: page.feedback, chips: page.chips })
         }
         Err(e) if e == crate::backend::account::SIGNED_OUT => Err(e),
         other => {
@@ -1016,14 +1022,77 @@ pub fn recommendations_first(cfg: &Config, limit: usize, on: &mut dyn FnMut(Vide
 /// One later page of the signed-in home feed from the token `recommendations_first` or an
 /// earlier call returned.
 pub fn recommendations_more(cfg: &Config, token: &str, limit: usize, on: &mut dyn FnMut(Video)) -> Result<RecommendationPage, String> {
+    if let Some(result) = debug_recs_page(None, Some(token), limit, on) {
+        return result;
+    }
     let start = std::time::Instant::now();
-    let page = crate::backend::account::with_shared(cfg, |a| a.browse_page(None, Some(token), limit))?;
+    let page = crate::backend::account::with_shared(cfg, |a| a.browse_page(None, None, Some(token), limit))?;
     let count = page.videos.len();
     for video in page.videos {
         on(video);
     }
     timing(&format!("innertube recommendations more ({count})"), start);
-    Ok(RecommendationPage { next: page.next, feedback: page.feedback })
+    Ok(RecommendationPage { next: page.next, more: page.more, feedback: page.feedback, chips: page.chips })
+}
+
+/// One page of a Recommended filter chip: browse params or the chip's continuation token.
+pub fn recommendations_chip(cfg: &Config, params: Option<&str>, token: Option<&str>, limit: usize, on: &mut dyn FnMut(Video)) -> Result<RecommendationPage, String> {
+    if let Some(result) = debug_recs_page(params, token, limit, on) {
+        return result;
+    }
+    if params.is_none() && token.is_none() {
+        return Err("missing recommendations filter".into());
+    }
+    let start = std::time::Instant::now();
+    let page = crate::backend::account::with_shared(cfg, |a| a.browse_page(params.map(|_| "FEwhat_to_watch"), params, token, limit))?;
+    let count = page.videos.len();
+    for video in page.videos {
+        on(video);
+    }
+    timing(&format!("innertube recommendations filter ({count})"), start);
+    Ok(RecommendationPage { next: page.next, more: page.more, feedback: page.feedback, chips: page.chips })
+}
+
+/// Debug/UI-test fixture: `GPUTUBE_RECS_FIXTURE` points to a JSON map of pages keyed by
+/// "all", a chip's browse params, or a continuation token, each with videos/next/chips.
+#[cfg(debug_assertions)]
+fn debug_recs_page(params: Option<&str>, token: Option<&str>, limit: usize, on: &mut dyn FnMut(Video)) -> Option<Result<RecommendationPage, String>> {
+    let path = std::env::var_os("GPUTUBE_RECS_FIXTURE")?;
+    let read = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let Some(fixture) = read else {
+        return Some(Err("recommendations fixture is unreadable".into()));
+    };
+    let key = token.filter(|t| !t.is_empty()).or(params.filter(|p| !p.is_empty())).unwrap_or("all");
+    let Some(page) = fixture["pages"].get(key) else {
+        return Some(Err(format!("recommendations fixture has no page for {key:?}")));
+    };
+    let videos: Vec<Video> = match serde_json::from_value(page["videos"].clone()) {
+        Ok(v) => v,
+        Err(e) => return Some(Err(format!("recommendations fixture: {e}"))),
+    };
+    let chips: Vec<crate::backend::account::BrowseChip> = match serde_json::from_value(page.get("chips").cloned().unwrap_or_else(|| serde_json::json!([]))) {
+        Ok(c) => c,
+        Err(e) => return Some(Err(format!("recommendations fixture: {e}"))),
+    };
+    for video in videos.into_iter().take(limit) {
+        on(video);
+    }
+    Some(Ok(RecommendationPage {
+        next: page["next"].as_str().filter(|s| !s.is_empty()).map(String::from),
+        more: page["more"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|value| value.as_str().filter(|s| !s.is_empty()).map(String::from))
+            .collect(),
+        feedback: std::collections::HashMap::new(),
+        chips,
+    }))
+}
+
+#[cfg(not(debug_assertions))]
+fn debug_recs_page(_params: Option<&str>, _token: Option<&str>, _limit: usize, _on: &mut dyn FnMut(Video)) -> Option<Result<RecommendationPage, String>> {
+    None
 }
 
 /// Send YouTube's own negative recommendation feedback for a token from `RecommendationPage`.

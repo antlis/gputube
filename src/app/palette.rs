@@ -389,11 +389,8 @@ fn push_jump(items: &mut Vec<JumpItem>, seen: &mut HashSet<String>, item: JumpIt
 
 fn lower_key(lower: Lower) -> (&'static str, &'static str, &'static str) {
     match lower {
-        Lower::Recommended => ("recommended", "Recommended", "new"),
         Lower::Description => ("description", "Description", "chapters"),
-        Lower::UpNext => ("up-next", "Up next", "queue"),
         Lower::Comments => ("comments", "Comments", "cc"),
-        Lower::WatchLater => ("watch-later", "Watch later", "watch-later"),
     }
 }
 
@@ -821,20 +818,25 @@ impl GpuTube {
         if self.settings.quick_jump_tabs {
             for tab in self.tab_list() {
                 let (label, icon) = match tab {
-                    Tab::Subscriptions if !auth && !self.local_data() => ("Home", "globe"),
+                    Tab::Recommended => ("Recommended", "new"),
                     Tab::Subscriptions => ("Subscriptions", "subscribe"),
                     Tab::Playlists => ("Playlists", "save"),
                     Tab::History => ("History", "recent"),
                     Tab::Downloads => ("Downloads", "download"),
+                    Tab::WatchLater => ("Watch later", "watch-later"),
+                    Tab::UpNext => ("Up next", "queue"),
                     Tab::Search => ("Search", "search"),
                     Tab::Settings if !auth && !self.local_data() => ("Sign in", "settings"),
                     Tab::Settings => ("Settings", "settings"),
                 };
                 let aliases = match tab {
+                    Tab::Recommended => "rec",
                     Tab::Subscriptions => "subs",
                     Tab::Playlists => "pl",
                     Tab::History => "hist",
                     Tab::Downloads => "dl",
+                    Tab::WatchLater => "wtl",
+                    Tab::UpNext => "q",
                     Tab::Search => "srch",
                     Tab::Settings => "set",
                 };
@@ -891,11 +893,8 @@ impl GpuTube {
             for lower in self.lower_tabs() {
                 let (key, label, icon) = lower_key(lower);
                 let aliases = match lower {
-                    Lower::WatchLater => "wtl",
-                    Lower::Recommended => "rec",
                     Lower::Description => "desc",
                     Lower::Comments => "cmt",
-                    Lower::UpNext => "q",
                 };
                 push_jump(&mut items, &mut seen, JumpItem::new(format!("panel:{key}"), icon, label, "Panel", JumpTarget::Lower(lower)).with_aliases(aliases));
             }
@@ -1029,7 +1028,7 @@ impl GpuTube {
             push_jump(&mut items, &mut seen, JumpItem::new("action:reopen-tab", "recent", "Reopen closed workspace tab", "Action", JumpTarget::Action(JumpAction::ReopenTab)).with_aliases("rt"));
             push_jump(&mut items, &mut seen, JumpItem::new("action:next-tab", "chevron-right", "Next workspace tab", "Action", JumpTarget::Action(JumpAction::NextTab)));
             push_jump(&mut items, &mut seen, JumpItem::new("action:prev-tab", "chevron-left", "Previous workspace tab", "Action", JumpTarget::Action(JumpAction::PrevTab)));
-            if matches!(self.tab, Tab::Subscriptions | Tab::Playlists | Tab::History | Tab::Downloads) {
+            if matches!(self.tab, Tab::Recommended | Tab::Subscriptions | Tab::Playlists | Tab::History | Tab::Downloads) {
                 push_jump(&mut items, &mut seen, JumpItem::new("action:filter", "sliders", "Filter this list", "Action", JumpTarget::Action(JumpAction::Filter)));
             }
             push_jump(&mut items, &mut seen, JumpItem::new(

@@ -187,18 +187,22 @@ def write_comments_fixture(root):
     }))
 
 
-def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, extra_history=0, reduce_motion=True, with_channels=False, with_live=False, tab_position="top", vertical_tabs="compact", with_comments=False, with_downloads=False):
+def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, extra_history=0, reduce_motion=True, with_channels=False, with_live=False, tab_position="top", vertical_tabs="compact", with_comments=False, with_downloads=False, subscriptions=False, recommendations=False, watch_later_tab=False, startup_tab=None, history=True):
     cfg = root / "XDG_CONFIG_HOME/gputube"
     cfg.mkdir(parents=True)
-    (cfg / "settings.json").write_text(json.dumps(dict(
-        welcome_seen=True, local_only=True, subscriptions=False, playlists=with_playlists or with_downloads, history=True,
+    settings = dict(
+        welcome_seen=True, local_only=True, subscriptions=subscriptions, playlists=with_playlists or with_downloads, history=True,
         compact_rows=compact, quick_jump_live=with_live,
-        downloads_tab=with_downloads, recommendations=False, prefetch=False, window_buttons=True,
+        downloads_tab=with_downloads, recommendations=recommendations, prefetch=False, window_buttons=True,
         light_theme=theme == "light", vim=True, shorts=True, continue_height=128.0 if compact else 168.0,
         player=0.45, split=split, mpv_args="--ao=null --vo=null", video_controls=False,
         notifications=False, reduce_motion=reduce_motion,
         tab_position=tab_position, vertical_tabs=vertical_tabs, comments=with_comments,
-    )))
+        watch_later_tab=watch_later_tab,
+    )
+    if startup_tab:
+        settings["startup_tab"] = startup_tab
+    (cfg / "settings.json").write_text(json.dumps(settings))
     data = root / "XDG_DATA_HOME/gputube"
     data.mkdir(parents=True)
     now = int(time.time())
@@ -226,7 +230,7 @@ def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, e
                    duration=120.0, views=1000 + n, short=False, live=False)
         extras.append(vid)
         history_items.append(dict(video=vid, position=30.0, finished=False, watched_at=now - 1000 - n))
-    (data / "history.json").write_text(json.dumps({"items": history_items}))
+    (data / "history.json").write_text(json.dumps({"items": history_items if history else []}))
     (data / "up_next.json").write_text(json.dumps([videos[3], videos[2], videos[0]]))
     if with_playlists or with_downloads:
         playlists = [{"id": "WL", "title": "Watch later", "videos": []}]
@@ -265,7 +269,9 @@ class Session:
     def __init__(self, root, theme, out_dir, compact=True, with_playlists=False, label=None,
                  split=0.45, extra_history=0, reduce_motion=True, with_channels=False, with_live=False,
                  tab_position="top", vertical_tabs="compact", with_comments=False, comments_cookie=True,
-                 with_downloads=False, screen=SCREEN, slow_history=False, args=(), extra_env=None):
+                 with_downloads=False, screen=SCREEN, slow_history=False, args=(), extra_env=None,
+                 subscriptions=False, recommendations=False, watch_later_tab=False, startup_tab=None, offline=False,
+                 signed_in=False, recs_fixture=None, recs_thumbs=None, history=True, posted=None):
         self.root = root
         self.theme = theme
         self.compact = compact
@@ -280,6 +286,16 @@ class Session:
         self.with_comments = with_comments
         self.comments_cookie = comments_cookie
         self.with_downloads = with_downloads
+        self.subscriptions = subscriptions
+        self.recommendations = recommendations
+        self.watch_later_tab = watch_later_tab
+        self.startup_tab = startup_tab
+        self.offline = offline
+        self.signed_in = signed_in
+        self.recs_fixture = recs_fixture
+        self.recs_thumbs = recs_thumbs
+        self.history = history
+        self.posted = posted
         self.screen = screen
         self.slow_history = slow_history
         self.args = list(args)
@@ -321,7 +337,30 @@ class Session:
             env[name] = str(root / name)
         write_fixture(root, self.theme, self.compact, self.with_playlists, self.split, self.extra_history,
                       self.reduce_motion, self.with_channels, self.with_live,
-                      self.tab_position, self.vertical_tabs, self.with_comments, self.with_downloads)
+                      self.tab_position, self.vertical_tabs, self.with_comments, self.with_downloads,
+                      self.subscriptions, self.recommendations, self.watch_later_tab, self.startup_tab,
+                      self.history)
+        if self.posted is not None:
+            (root / "XDG_DATA_HOME/gputube/posted.json").write_text(json.dumps(self.posted))
+        if self.offline:
+            bin_dir = root / "bin"
+            bin_dir.mkdir(mode=0o700)
+            fake = bin_dir / "yt-dlp"
+            fake.write_text("#!/bin/sh\nexit 1\n")
+            fake.chmod(0o755)
+            env_path = env.get("PATH", "")
+            self.extra_env.setdefault("PATH", f"{bin_dir}:{env_path}")
+        if self.signed_in:
+            (root / "XDG_CONFIG_HOME/gputube/auth.json").write_text(json.dumps({"type": "browser", "value": "firefox"}))
+        if self.recs_fixture is not None:
+            path = root / "recs-fixture.json"
+            path.write_text(json.dumps(self.recs_fixture))
+            self.extra_env.setdefault("GPUTUBE_RECS_FIXTURE", str(path))
+        for vid, color in (self.recs_thumbs or ()):
+            sp.run([
+                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=c={color}:s=320x180",
+                "-frames:v", "1", str(root / "XDG_CACHE_HOME/gputube/thumbs" / f"{vid}.jpg"),
+            ], check=True)
         if self.slow_history:
             self.history_json = self.history_path.read_text()
             self.history_path.unlink()
@@ -706,12 +745,15 @@ def exercise_theme(session, theme, palette, screenshots, compact):
                 lambda c: c[0] > 150 and abs(c[0] - c[1]) < 15 and c[0] - c[2] > 80,
                 0, 0, left_w, session.h)
     assert full, f"{theme}: bright History thumbnail not found"
+    session.key("2")  # Up next
 
     def dim_found():
         d = session.capture()
+        # Only the top of Up next: History's yellow row stays out of this band, so a frame
+        # captured before the tab redraws cannot be mistaken for the queue.
         b = bbox(d, session.w, session.h,
                  lambda c: abs(c[0] - c[1]) <= 20 and c[0] - c[2] >= 25 and 70 <= c[0] <= 245,
-                 left_w, 80, session.w, session.h)
+                 0, 55, left_w, 230)
         return (d, b) if b else None
 
     data, dim = wait(dim_found)
@@ -729,9 +771,12 @@ def exercise_theme(session, theme, palette, screenshots, compact):
     watched_y = (dim[1] + dim[3]) // 2
     title_px = count_matching(
         data, session.w, session.h, lambda c: near(c, palette["TEXT"], 25),
-        dim[2] + 8, watched_y - 24, session.w - 8, watched_y + 24,
+        dim[2] + 8, watched_y - 24, left_w - 8, watched_y + 24,
     )
     assert title_px >= 20, f"{theme}: watched title should stay legible ({title_px} px)"
+    session.key("1")  # back to History
+    time.sleep(0.4)
+    data = session.capture()
 
     # 3. Hovered row; the selected row keeps its own state.
     yellow_y = (full[1] + full[3]) // 2
@@ -1084,23 +1129,28 @@ def run_adaptive_case(theme, root, out_dir):
                 time.sleep(0.3)
                 screenshots.append(session.save(f"{session.label}-history.png"))
 
-                # Search filters open directly, apply one option and reset without cycling.
+                # Search filters open directly from the funnel, apply one option and reset.
                 session.key("slash")
                 time.sleep(0.35)
-                session.click_client(38, 55)
+                session.click_client(left_w - 23, 21)  # Filters
                 wait(lambda: count_matching(session.capture(), session.w, session.h,
                                             lambda c: near(c, palette["ACCENT"], 5),
-                                            8, 70, left_w - 2, 300) >= 1800, timeout=4)
+                                            8, 40, left_w - 2, 260) >= 1800, timeout=4)
                 screenshots.append(session.save(f"{session.label}-filters-open.png"))
-                session.click_client(206, 89)  # Upload date
+                session.click_client(190, 60)  # Upload date
+                session.move_client(left_w - 20, session.h - 40)
                 wait(lambda: count_matching(session.capture(), session.w, session.h,
-                                            lambda c: near(c, palette["HOVER"], 3),
-                                            80, 42, 220, 69) >= 120, timeout=4)
+                                            lambda c: near(c, palette["ACCENT"], 5),
+                                            150, 48, 235, 72) >= 300, timeout=4)
+                assert count_matching(session.capture(), session.w, session.h,
+                                      lambda c: near(c, palette["ACCENT"], 5),
+                                      75, 48, 145, 72) < 100, \
+                    f"{theme}-adaptive: previous sort stayed selected"
                 screenshots.append(session.save(f"{session.label}-filter-applied.png"))
-                session.click_client(130, 55)  # Reset filters
+                session.click_client(left_w - 23, 21)  # Reset filters (closes the panel)
                 wait(lambda: count_matching(session.capture(), session.w, session.h,
-                                            lambda c: near(c, palette["HOVER"], 3),
-                                            80, 42, 220, 69) < 30, timeout=4)
+                                            lambda c: near(c, palette["ACCENT"], 5),
+                                            8, 40, left_w - 2, 260) < 100, timeout=4)
                 screenshots.append(session.save(f"{session.label}-filter-reset.png"))
                 session.key("Escape")
                 time.sleep(0.3)
@@ -1323,22 +1373,28 @@ def run_settings_case(theme, root, out_dir):
                                             0, session.h - 70, left_w, session.h - 4) >= 5000, timeout=5)
                 screenshots.append(session.save(f"{session.label}-end.png"))
 
-                # Motion is enabled for this fixture: filter panel fades in and closes normally.
+                # Motion is enabled for this fixture: the funnel opens the filter panel, a choice
+                # applies without closing it, and Escape closes the panel then leaves search.
                 session.key("slash")
                 time.sleep(0.3)
-                session.click_client(38, 55)
+                session.click_client(left_w - 23, 21)  # Filters
                 wait(lambda: count_matching(session.capture(), session.w, session.h,
                                             lambda c: near(c, palette["ACCENT"], 5),
                                             8, 70, left_w - 2, 300) >= 1800, timeout=4)
                 time.sleep(0.3)
                 screenshots.append(session.save(f"{session.label}-filters.png"))
-                session.click_client(206, 89)  # apply Upload date, closing the panel
+                session.click_client(190, 60)  # apply Upload date
+                session.move_client(left_w - 20, session.h - 40)
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["ACCENT"], 5),
+                                            150, 48, 235, 72) >= 300, timeout=4)
+                session.key("Escape")  # close the filter panel
                 time.sleep(0.25)
-                session.key("Escape")
+                session.key("Escape")  # leave search
                 time.sleep(0.3)
 
-                # Settings is the second header tab with no extra tabs.
-                session.key("2")
+                # Settings is the third header tab with no extra tabs (History, Up next, Settings).
+                session.key("3")
                 wait(lambda: count_matching(session.capture(), session.w, session.h,
                                             lambda c: near(c, palette["ACCENT"], 5),
                                             4, 98, 82, 124) >= 300, timeout=8)
@@ -1750,6 +1806,258 @@ def run_tabs_case(theme, root, out_dir):
     return case
 
 
+def run_left_menu_case(theme, root, out_dir):
+    """Left menu tabs carry Recommended, Watch later and Up next; Startup tab chooses the default."""
+    palette = THEMES[theme]
+    screenshots = []
+    label = f"{theme}-left-menu"
+    case = dict(name=label, title=f"{theme.capitalize()} left menu tabs and Startup tab setting",
+                status="passed", duration_ms=0, screenshots=screenshots, video=None, video_preview=None)
+    session = Session(root, theme, out_dir, True, with_playlists=True, with_channels=True, label=label,
+                      split=0.62, screen=(1600, 900), subscriptions=True, recommendations=True,
+                      watch_later_tab=True, startup_tab="up_next", offline=True)
+    try:
+        with session:
+            try:
+                left_w = int(session.w * 0.62)
+                time.sleep(0.8)
+                # The fixture's Startup tab is Up next: its first row (the yellow queued video) is
+                # at the top of the left column, unlike History's green first row.
+                box = wait(lambda: bbox(session.capture(), session.w, session.h,
+                                        lambda c: abs(c[0] - c[1]) <= 20 and c[0] - c[2] >= 25 and 70 <= c[0] <= 245,
+                                        0, 60, left_w, 210), timeout=8)
+                assert box and box[4] >= 800, f"{label}: Up next did not open from Startup tab ({box})"
+                screenshots.append(session.save(f"{label}-menu.png"))
+
+                # Tabs in order: Recommended(1), Subscriptions(2), Playlists(3), History(4),
+                # Watch later(5), Up next(6), Settings(7).
+                session.key("5")
+                time.sleep(0.4)
+                screenshots.append(session.save(f"{label}-watch-later.png"))
+                session.key("7")
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["ACCENT"], 5),
+                                            4, 98, 82, 124) >= 300, timeout=8)
+                time.sleep(0.25)
+                screenshots.append(session.save(f"{label}-startup-setting.png"))
+                pill = bbox(session.capture(), session.w, session.h,
+                            lambda c: near(c, palette["ACCENT"], 5), 0, 128, left_w, 225)
+                assert pill and pill[4] >= 200, f"{label}: selected Startup tab option missing ({pill})"
+            except Exception:
+                screenshots.append(session.save(f"{label}-failed.png"))
+                raise
+    except Exception as e:
+        case["status"] = "failed"
+        case["error"] = f"{type(e).__name__}: {e}"
+    return case
+
+
+def run_recs_filters_case(theme, root, out_dir):
+    """Signed-in Recommended: YouTube filter chips, per-chip pagination and the local filter box."""
+    palette = THEMES[theme]
+    screenshots = []
+    label = f"{theme}-recs-filters"
+    case = dict(name=label, title=f"{theme.capitalize()} Recommended filter chips and local search",
+                status="passed", duration_ms=0, screenshots=screenshots, video=None, video_preview=None)
+
+    def video(i, title, channel, duration, views):
+        return dict(id=f"r{i:010d}", title=title, channel=channel, duration=float(duration), views=views, short=False, live=False)
+
+    videos = [
+        video(1, "Partial One — a very long title about UI states and readable video rows", "Channel A", 180, 12000),
+        video(2, "Finished Two", "Channel B", 240, 50000),
+        video(3, "Partial Three", "Channel C", 300, 800),
+        video(4, "Finished Four", "Channel D", 90, 90000),
+    ]
+    extras = [video(i, f"Extra {i}", "Channel X", 120, 1000) for i in range(5, 17)]
+    more = [video(20 + i, f"Next page {i}", "Channel Y", 200, 2000) for i in range(8)]
+    more2 = video(40, "After the queue", "Channel Z", 210, 3000)
+    shelf_a = video(30, "Shelf first", "Channel S", 100, 500)
+    shelf_b = video(31, "Shelf next", "Channel S", 110, 600)
+    all_videos = [videos[0], videos[1], *extras]
+    recs_thumbs = [(videos[i]["id"], color) for i, color in enumerate(("0x33cc55", "0xcc3344", "0x3366cc", "0xcccc44"))]
+    recs_thumbs += [(v["id"], "0x33cc55" if i % 2 == 0 else "0xcc3344") for i, v in enumerate(extras)]
+    recs_thumbs += [(v["id"], "0xff00ff") for v in more]
+    recs_thumbs += [(more2["id"], "0x00cccc"), (shelf_a["id"], "0x00cccc"), (shelf_b["id"], "0xff8800")]
+
+    def chips(selected):
+        return [
+            {"label": "All", "selected": selected == 0},
+            {"label": "From this series", "params": "series", "selected": selected == 1},
+            {"label": "From Channel A", "params": "channel-a", "selected": selected == 2},
+            {"label": "Related", "token": "related", "selected": selected == 3},
+            {"label": "Shelf", "shelf": {"videos": [shelf_a], "next": "shelf-more"}, "selected": selected == 4},
+        ]
+
+    fixture = {"pages": {
+        "all": {"videos": all_videos, "next": "all-more", "chips": chips(0)},
+        "all-more": {"videos": more, "more": ["all-more-dup"], "chips": chips(0)},
+        # A page whose videos are all already shown still advances to the next token.
+        "all-more-dup": {"videos": [videos[0], videos[1]], "more": ["all-more-2"]},
+        "all-more-2": {"videos": [more2]},
+        "series": {"videos": [videos[2]], "chips": chips(1)},
+        "channel-a": {"videos": [videos[2]], "next": "channel-a-more", "chips": chips(2)},
+        "channel-a-more": {"videos": [videos[3]]},
+        "related": {"videos": [videos[0]], "chips": chips(3)},
+        "shelf-more": {"videos": [shelf_b]},
+    }}
+    session = Session(root, theme, out_dir, True, label=label, recommendations=True,
+                      signed_in=True, recs_fixture=fixture, recs_thumbs=recs_thumbs, offline=True,
+                      history=False, posted={v["id"]: "Dec 20, 2026" for v in videos + extras + more + [more2, shelf_a, shelf_b]})
+    try:
+        with session:
+            try:
+                lw = int(session.w * 0.45)
+
+                def shot(name):
+                    screenshots.append(session.save(f"{label}-{name}.png"))
+
+                def is_green(c):
+                    return c[1] > 150 and c[1] > c[0] * 1.8 and c[1] > c[2] * 1.8
+
+                def is_red(c):
+                    return c[0] > 150 and c[0] > c[1] * 1.8 and c[0] > c[2] * 1.5
+
+                def is_blue(c):
+                    return c[2] > 150 and c[2] > c[0] * 1.8 and c[2] > c[1] * 1.2
+
+                def is_yellow(c):
+                    return c[0] > 150 and c[1] > 150 and c[2] < c[0] * 0.7
+
+                def is_magenta(c):
+                    return c[0] > 150 and c[2] > 150 and c[1] < 80
+
+                def is_cyan(c):
+                    return c[1] > 150 and c[2] > 150 and c[0] < 80
+
+                def is_orange(c):
+                    return c[0] > 200 and 80 < c[1] < 180 and c[2] < 80
+
+                def seen(pred):
+                    return count_matching(session.capture(), session.w, session.h, pred, 0, 120, lw - 4, session.h) >= 600
+
+                def chip_spans(data):
+                    ys = range(96, 124)
+                    spans, start, gap, flags = [], None, 0, []
+                    for x in range(0, lw - 2):
+                        active = any(near(session.png(data, x, y), palette["ACCENT"], 6) for y in ys)
+                        hover = any(near(session.png(data, x, y), palette["HOVER"], 3) for y in ys)
+                        flags.append(active)
+                        if active or hover:
+                            if start is None:
+                                start = x
+                            gap = 0
+                        elif start is not None:
+                            gap += 1
+                            if gap > 2:
+                                end = x - gap
+                                if end - start >= 20:
+                                    spans.append((start, end, any(flags[start:end + 1])))
+                                start, gap = None, 0
+                    if start is not None and len(flags) - start >= 20:
+                        spans.append((start, len(flags) - 1, any(flags[start:])))
+                    return spans
+
+                def chip_row(active=None):
+                    # Move clear of the chips so hover opacity cannot hide the active fill, and
+                    # poll until the row has painted four chips with one active chip.
+                    session.move_client(session.w - 20, 300)
+
+                    def good():
+                        spans = chip_spans(session.capture())
+                        if len(spans) != 5:
+                            return None
+                        actives = [i for i, s in enumerate(spans) if s[2]]
+                        if active is not None and actives != [active]:
+                            return None
+                        return spans if len(actives) == 1 else None
+
+                    return wait(good, timeout=4)
+
+                def click_chip(index):
+                    spans = chip_row()
+                    session.click_client((spans[index][0] + spans[index][1]) // 2, 110)
+
+                def open_chips():
+                    session.click_client(lw - 27, 65)
+                    return chip_row(0)
+
+                def close_chips():
+                    session.click_client(lw - 27, 65)
+                    wait(lambda: len(chip_spans(session.capture())) == 0, timeout=4)
+
+                # The signed-in home page opens on All with its two rows and closed chips panel.
+                wait(lambda: seen(is_green) and seen(is_red), timeout=8)
+                assert len(chip_spans(session.capture())) == 0, f"{label}: chips panel should start closed"
+                spans = open_chips()
+                assert spans[0][2] and not any(s[2] for s in spans[1:]), \
+                    f"{label}: All should be the active chip ({spans})"
+                shot("all")
+
+                # The local filter box narrows Recommended as you type; its × clears it.
+                session.key("ctrl+f")
+                session.type_text("Partial")
+                wait(lambda: seen(is_green) and not seen(is_red), timeout=5)
+                shot("filtered")
+                session.click_client(lw - 62, 65)
+                wait(lambda: seen(is_green) and seen(is_red), timeout=5)
+                # Escape clears it too (and closes the panel).
+                session.key("ctrl+f")
+                session.type_text("Finished")
+                wait(lambda: seen(is_red) and not seen(is_green), timeout=5)
+                session.key("Escape")
+                wait(lambda: seen(is_green) and seen(is_red), timeout=5)
+                open_chips()
+
+                # A chip with browse params replaces the list and paginates inside the chip.
+                click_chip(2)
+                wait(lambda: seen(is_blue) and not seen(is_green) and not seen(is_red), timeout=8)
+                wait(lambda: seen(is_yellow), timeout=8)
+                spans = chip_row(2)
+                assert spans[2][2] and not any(s[2] for s in spans[:2] + spans[3:]), \
+                    f"{label}: From Channel A should be active ({spans})"
+                shot("channel-a")
+
+                # A chip with a continuation token replaces the previous chip's results.
+                click_chip(3)
+                wait(lambda: seen(is_green) and not seen(is_blue) and not seen(is_yellow) and not seen(is_red), timeout=8)
+                spans = chip_row(3)
+                assert spans[3][2] and not any(s[2] for s in spans[:3] + spans[4:]), f"{label}: Related should be active ({spans})"
+                shot("related")
+
+                # A TV-style shelf chip shows its loaded shelf videos and continues its own token.
+                click_chip(4)
+                wait(lambda: seen(is_cyan) and seen(is_orange), timeout=8)
+                spans = chip_row(4)
+                assert spans[4][2] and not any(s[2] for s in spans[:4]), f"{label}: Shelf should be active ({spans})"
+                shot("shelf")
+
+                # The reset cross clears the selected chip back to All and closes the panel.
+                session.click_client(lw - 27, 65)
+                wait(lambda: seen(is_green) and seen(is_red), timeout=8)
+                spans = open_chips()
+                assert spans[0][2] and not any(s[2] for s in spans[1:]), f"{label}: reset should return to All ({spans})"
+                close_chips()
+
+                # All restores the unfiltered feed; scrolling to the bottom loads its next page.
+                wait(lambda: seen(is_green) and seen(is_red), timeout=8)
+                assert not seen(is_magenta), f"{label}: next page loaded before scrolling"
+                sp.run(["xdotool", "mousemove", str(session.x + 200), str(session.y + 500),
+                        "click", "--repeat", "50", "--delay", "10", "5"], env=session.env, check=True, timeout=10)
+                wait(lambda: seen(is_magenta), timeout=8)
+                sp.run(["xdotool", "mousemove", str(session.x + 200), str(session.y + 500),
+                        "click", "--repeat", "60", "--delay", "10", "5"], env=session.env, check=True, timeout=10)
+                wait(lambda: seen(is_cyan), timeout=8)
+                shot("all-restored")
+            except Exception:
+                screenshots.append(session.save(f"{label}-failed.png"))
+                raise
+    except Exception as e:
+        case["status"] = "failed"
+        case["error"] = f"{type(e).__name__}: {e}"
+    return case
+
+
 def run_comments_case(theme, root, out_dir):
     """Comments: react, post comment/reply, sort, load more comments and expand/collapse replies."""
     palette = THEMES[theme]
@@ -1793,8 +2101,8 @@ def run_comments_case(theme, root, out_dir):
                 row_y = (b[1] + b[3]) // 2
                 session.click_client(60, row_y)
                 time.sleep(0.8)
-                # Header tabs are History and Settings; lower tabs are Description, Comments, Up next.
-                session.key("4")
+                # Header tabs are History, Up next and Settings; lower tabs are Description and Comments.
+                session.key("5")
                 base = wait(lambda: body_accent() if header_accent() > 300 and body_accent() > 200 else None, timeout=8)
                 time.sleep(0.25)
                 shot("initial")
@@ -1873,7 +2181,10 @@ def run_comments_case(theme, root, out_dir):
 
                 # Expanding again restores both already-loaded replies without losing the thread.
                 session.click_client(681, Y(677))
-                wait(lambda: body_accent() > after_more + 300, timeout=5)
+                # The third thread may scroll below the fold, so check the reply creator badge.
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["ACCENT"], 5),
+                                            left_w + 100, Y(660), session.w - 40, Y(705)) >= 150, timeout=5)
                 shot("reopened-replies")
 
                 # Newest sort replaces the list with the fixture's newest comment and moves the
@@ -1917,7 +2228,7 @@ def run_comments_readonly_case(theme, root, out_dir):
                 b = wait(selected_row, timeout=8)
                 session.click_client(60, (b[1] + b[3]) // 2)
                 time.sleep(0.8)
-                session.key("4")
+                session.key("5")
                 wait(lambda: count_matching(session.capture(), session.w, session.h,
                                             lambda c: near(c, palette["ACCENT"], 5),
                                             left_w + 10, Y(525), session.w - 5, session.h - 10) > 200, timeout=8)
@@ -2029,6 +2340,46 @@ def run_downloads_case(theme, root, out_dir):
                     # Download audio only, Remove from list, then Delete downloaded file.
                     click_menu_row(5)
 
+                def open_actions():
+                    # The compact bar keeps actions in a toggle panel; find the chips by color.
+                    # Park the pointer clear of the panel so hover tooltips don't cover it.
+                    session.move_client(session.w - 20, 40)
+                    time.sleep(0.15)
+
+                    def chips(data):
+                        covered = [any(near(session.png(data, x, y), palette["HOVER"], 3) for y in range(96, 128))
+                                   for x in range(0, lw - 2)]
+                        spans, start, gap = [], None, 0
+                        for x, on in enumerate(covered):
+                            if on:
+                                if start is None:
+                                    start = x
+                                gap = 0
+                            elif start is not None:
+                                gap += 1
+                                if gap > 2:
+                                    if x - gap - start >= 20:
+                                        spans.append((start, x - gap - 1))
+                                    start, gap = None, 0
+                        if start is not None and len(covered) - start >= 20:
+                            spans.append((start, len(covered) - 1))
+                        return [((a + b) // 2, 112) for a, b in spans]
+
+                    def panel_open():
+                        return near(session.png(session.capture(), lw - 20, 100), palette["PANEL"], 2)
+
+                    if not panel_open():
+                        session.click_client(lw - 27, 64)
+                        session.move_client(session.w - 20, 40)
+                        wait(panel_open, timeout=4)
+                    time.sleep(0.15)
+                    return chips(session.capture())
+
+                def click_action(index):
+                    points = open_actions()
+                    assert len(points) > index, f"{label}: download action {index} missing ({points})"
+                    session.click_client(*points[index])
+
                 time.sleep(0.8)
                 lw = int(session.w * 0.45)
                 session.right_click(150, 153)  # Download Playlist in the playlist context menu
@@ -2095,19 +2446,19 @@ def run_downloads_case(theme, root, out_dir):
                 session.ctrl_click_client(150, 110)
                 time.sleep(0.4)
                 screenshots.append(session.save(f"{label}-selected.png"))
-                session.click_client(lw - 176, 76)  # Remove 1 from list
+                click_action(0)  # Remove 1 from list
                 wait(lambda: len(library_entries()) == 1, timeout=4)
                 assert len(downloaded_files()) == 2, f"{label}: Remove from list deleted a file"
                 screenshots.append(session.save(f"{label}-removed-from-list.png"))
 
                 # Clear list is non-destructive: Esc cancels, Clear list removes entries but keeps files.
-                session.click_client(lw - 169, 76)  # Clear list
+                click_action(0)  # Clear list
                 wait(modal_visible, timeout=4)
                 assert len(downloaded_files()) == 2, f"{label}: Clear list removed a file before confirmation"
                 session.key("Escape")
                 wait(lambda: not modal_visible(), timeout=4)
                 assert len(library_entries()) == 1, f"{label}: Esc cleared the download list"
-                session.click_client(lw - 169, 76)  # Clear list
+                click_action(0)  # Clear list
                 wait(modal_visible, timeout=4)
                 screenshots.append(session.save(f"{label}-clear-list-prompt.png"))
                 confirm_dialog()
@@ -2132,7 +2483,7 @@ def run_downloads_case(theme, root, out_dir):
                 time.sleep(0.4)
                 session.ctrl_click_client(150, 110)
                 time.sleep(0.4)
-                session.click_client(lw - 60, 76)  # Delete 1 file
+                click_action(1)  # Delete 1 file
                 wait(modal_visible, timeout=4)
                 assert len(downloaded_audio()) == 1, f"{label}: selection delete removed file before confirmation"
                 confirm_dialog()
@@ -2176,7 +2527,7 @@ def run_downloads_case(theme, root, out_dir):
                 wait(lambda: len(downloaded_audio()) == 1 and len(library_entries()) == 1, timeout=4)
 
                 # Delete all files removes the remaining download after confirmation.
-                session.click_client(lw - 68, 76)  # Delete all files
+                click_action(1)  # Delete all files
                 wait(modal_visible, timeout=4)
                 assert len(downloaded_audio()) == 1, f"{label}: Delete all files removed file before confirmation"
                 confirm_dialog()
@@ -2229,6 +2580,14 @@ def run_side_picker_case(theme, root, out_dir):
                     return count_matching(session.capture(), session.w, session.h,
                                           lambda c: near(c, palette["ACCENT"], 6), 0, 0, x1, 48)
 
+                def picker_open(border_x):
+                    # Browsing tabs collapsed and the 24 px restore rail painted: the picker is
+                    # really open, not just the quick-jump backdrop showing.
+                    return (tab_accent(min(500, border_x - 20)) < 40 and
+                            count_matching(session.capture(), session.w, session.h,
+                                           lambda c: near(c, palette["BORDER"], 5),
+                                           20, 80, 28, session.h - 30) > 300)
+
                 time.sleep(0.8)
                 session.key("2")
                 row_y = wait(first_green_row, timeout=6) + 20
@@ -2245,7 +2604,8 @@ def run_side_picker_case(theme, root, out_dir):
                 session.key("Return")
                 panel_w = max(300, min(400, int(session.w * 0.32)))
                 border_x = session.w - panel_w
-                time.sleep(0.5)
+                wait(lambda: picker_open(border_x), timeout=6)
+                time.sleep(0.2)
                 shot("open")
                 # The video stays mounted in the left/main column while the browsing list is gone.
                 assert green_in(20, border_x - 20) > 12000, \
@@ -2264,11 +2624,10 @@ def run_side_picker_case(theme, root, out_dir):
                 assert rail > 300, f"{label}: collapsed browsing-rail border missing ({rail} px)"
 
                 # Clicking the collapsed rail brings the browsing tabs back and closes the picker.
-                session.click_client(12, session.h // 2)
-                time.sleep(0.5)
-                shot("closed")
                 left_w = int(session.w * 0.45)
-                assert tab_accent(left_w) > 80, f"{label}: browsing tabs should return after rail click"
+                session.click_client(12, session.h // 2)
+                wait(lambda: tab_accent(left_w) > 80, timeout=5)
+                shot("closed")
                 assert green_in(left_w + 20, session.w) > 12000, \
                     f"{label}: video should remain visible after closing the picker"
 
@@ -2279,13 +2638,11 @@ def run_side_picker_case(theme, root, out_dir):
                     session.key("space" if ch == " " else ch)
                 time.sleep(0.3)
                 session.key("Return")
-                time.sleep(0.5)
-                assert tab_accent(min(500, border_x - 20)) < 40, \
-                    f"{label}: reopened picker should hide browsing tabs"
+                wait(lambda: picker_open(border_x), timeout=6)
+                time.sleep(0.2)
                 session.key("Escape")
-                time.sleep(0.5)
+                wait(lambda: tab_accent(left_w) > 80, timeout=5)
                 shot("closed-escape")
-                assert tab_accent(left_w) > 80, f"{label}: Escape should restore browsing tabs"
             except Exception:
                 screenshots.append(session.save(f"{label}-failed.png"))
                 raise
@@ -2381,7 +2738,7 @@ def run_accent_case(theme, root, out_dir):
         with session:
             try:
                 time.sleep(0.8)
-                session.key("2")
+                session.key("3")
                 wait(lambda: count_matching(session.capture(), session.w, session.h,
                                             lambda c: near(c, palette["ACCENT"], 5),
                                             4, 98, 82, 124) >= 300, timeout=8)
@@ -2442,7 +2799,7 @@ def run_accent_narrow_case(theme, root, out_dir):
         with session:
             try:
                 time.sleep(0.8)
-                session.key("2")
+                session.key("3")
                 time.sleep(0.6)
                 left_w = int(session.w * 0.24)
                 session.key("ctrl+k")
@@ -2545,7 +2902,7 @@ def run_startup_case(theme, root, out_dir):
     try:
         with session:
             try:
-                session.key("2")
+                session.key("3")
                 wait(lambda: startup_marker_ms(root, "first paint") is not None, timeout=5)
                 wait(lambda: startup_marker_ms(root, "first keyboard input") is not None, timeout=5)
                 wait(lambda: count_matching(session.capture(), session.w, session.h,
@@ -2590,7 +2947,7 @@ def run_startup_launch_case(theme, root, out_dir):
     try:
         with session:
             try:
-                session.key("2")
+                session.key("3")
                 wait(lambda: startup_marker_ms(root, "first paint") is not None, timeout=10)
                 wait(lambda: startup_marker_ms(root, "first keyboard input") is not None, timeout=10)
                 session.release_history()
@@ -2648,7 +3005,9 @@ def main():
         for theme in ("dark", "light"):
             for name, runner in (("adaptive", run_adaptive_case), ("cinematic", run_cinematic_case),
                                  ("settings", run_settings_case), ("quick-jump", run_quick_jump_case),
-                                 ("tabs", run_tabs_case), ("vertical-tabs", run_vertical_tabs_case),
+                                 ("tabs", run_tabs_case), ("left-menu", run_left_menu_case),
+                                 ("recs-filters", run_recs_filters_case),
+                                 ("vertical-tabs", run_vertical_tabs_case),
                                  ("side-picker", run_side_picker_case),
                                  ("downloads", run_downloads_case),
                                  ("comments", run_comments_case),

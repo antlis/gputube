@@ -107,6 +107,25 @@ impl GpuTube {
                         (false, false) => d.child(self.list_filter.clone()),
                     }),
             )
+            .when(!empty, |d| {
+                d.child(
+                    div()
+                        .id("clear-list-filter")
+                        .flex_none()
+                        .cursor_pointer()
+                        .rounded_sm()
+                        .p(px(2.))
+                        .hover(|d| d.bg(themed(BORDER)))
+                        .child(svg().path(icons::path("close")).size(px(12.)).text_color(themed(MUTED)))
+                        .tooltip(tip_left("Clear filter"))
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
+                            this.list_filter.clear();
+                            this.vim_cursor = 0;
+                            window.focus(&this.filter_focus);
+                            cx.notify();
+                        }),
+                )
+            })
             .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
                 window.focus(&this.filter_focus);
                 cx.notify();
@@ -171,6 +190,7 @@ impl GpuTube {
         window: &Window,
         cx: &mut Context<Self>,
         panel: gpui::Div,
+        on_reset: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> gpui::Div {
         let reg = self.hint_reg();
         div()
@@ -212,9 +232,8 @@ impl GpuTube {
                                 .hover(|d| d.bg(themed(HOVER)))
                                 .child(svg().path(icons::path("close")).size(px(16.)).text_color(themed(MUTED)))
                                 .tooltip(tip_left("Reset filters"))
-                                .on_click_hinted(&reg, cx, |this, _, _, cx| {
-                                    this.active_group = None;
-                                    this.playlist_owner = None;
+                                .on_click_hinted(&reg, cx, move |this, _, _, cx| {
+                                    on_reset(this, cx);
                                     this.tab_panel_open = false;
                                     cx.notify();
                                 }),
@@ -384,7 +403,10 @@ impl GpuTube {
                     .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.delete_group(name.clone(), cx)),
             );
         }
-        self.tab_panel_bar("Filter channels", "filter", "Channel groups", has_active, window, cx, bar)
+        self.tab_panel_bar("Filter channels", "filter", "Channel groups", has_active, window, cx, bar, |this, _| {
+            this.active_group = None;
+            this.playlist_owner = None;
+        })
     }
 
     /// In a channel's header: which groups the channel belongs to (click to toggle).
@@ -480,7 +502,7 @@ impl GpuTube {
                         .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.request_clean_all_downloads(cx)),
                 )
             });
-        let bar = self.tab_panel_bar("Filter downloads", "more", "Actions", false, window, cx, actions);
+        let bar = self.tab_panel_bar("Filter downloads", "more", "Actions", false, window, cx, actions, |_, _| {});
         div()
             .flex()
             .flex_col()
@@ -758,11 +780,7 @@ impl GpuTube {
     /// The Watch later tab: fetched the first time it is shown.
     pub(crate) fn render_watch_later(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if matches!(self.watch_later, Load::Idle) {
-            if self.local_data() {
-                self.watch_later = Load::Ready(self.local_playlists.watch_later());
-            } else {
-                self.fetch(cx, "watch-later", |s| &mut s.watch_later, Some("watch-later".into()), |cfg, on| yt::group_videos(cfg, ":ytwatchlater", on));
-            }
+            self.load_watch_later(cx);
         }
         let watch_later_failed = match &self.watch_later {
             Load::Failed(e) => Some(e.clone()),
@@ -775,7 +793,7 @@ impl GpuTube {
             return p;
         }
         let v = self.watch_later.items();
-        let list = self.video_list("watch-later", v, None, None, cx);
+        let list = self.video_list("watch-later", v, Some(0), None, cx);
         if !self.cfg.has_auth() && !self.local_data() {
             return list;
         }
@@ -794,6 +812,33 @@ impl GpuTube {
             )
             .child(div().flex().flex_col().flex_1().min_h_0().child(list))
             .into_any_element()
+    }
+
+    /// The Up next queue in the left column.
+    pub(crate) fn render_up_next(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.up_next.is_empty() {
+            return self.status("Nothing queued. Hover a video and press + to add it.");
+        }
+        let list = self.video_list("up-next", &self.up_next.clone(), Some(0), None, cx);
+        let n = self.up_next.len();
+        let save = (self.cfg.has_auth() || self.local_data()).then(|| self.playlist_name_chip("Save as playlist", true, window, cx));
+        let cast = self.cast_available().then(|| {
+            self.chip("up-next-cast", format!("Cast all {n}"), true).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                let videos = this.up_next.clone();
+                this.cast_list(None, videos, cx);
+            })
+        });
+        if save.is_some() || cast.is_some() {
+            div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(div().flex().flex_none().gap_2().px_3().py_1().children(save).children(cast))
+                .child(div().flex().flex_col().flex_1().min_h_0().child(list))
+                .into_any_element()
+        } else {
+            list
+        }
     }
 
     /// `watched`: dim the thumbnail only, leaving text and progress legible.
@@ -1511,9 +1556,13 @@ impl GpuTube {
             Load::Ready(v) | Load::Loading(v) if !v.is_empty() => {}
             _ => return skeleton(Rows::Videos),
         }
-        let videos: Vec<Video> = self.anon.items().iter()
+        let base: Vec<Video> = self.anon.items().iter()
             .filter(|v| !self.recommendation_hidden(v))
             .cloned().collect();
+        let videos: Vec<Video> = base.iter().filter(|v| self.video_matches(v)).cloned().collect();
+        if videos.is_empty() && !self.list_filter.trim().is_empty() && !base.is_empty() {
+            return self.clear_filter_status("No matches.", cx);
+        }
         if videos.is_empty() && !self.anon.items().is_empty() {
             return self.status_with_action(
                 "No recommendations shown.",
@@ -1528,6 +1577,9 @@ impl GpuTube {
 
     pub(crate) fn render_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match self.tab {
+            Tab::Recommended => return self.render_recs(window, cx),
+            Tab::WatchLater => return self.render_watch_later(cx),
+            Tab::UpNext => return self.render_up_next(window, cx),
             Tab::History => {
                 let body = self.render_history(cx);
                 return div()
@@ -1909,7 +1961,7 @@ impl GpuTube {
                         .children(play_button)
                         .children(cast_button)
                         .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
-                            this.close_open(tab);
+                            this.close_open(tab, cx);
                             cx.notify();
                         }),
                 )
@@ -1977,7 +2029,10 @@ impl GpuTube {
                         .child(self.playlist_name_chip("+ Playlist", false, window, cx))
                 }
             });
-            self.tab_panel_bar("Filter playlists", "filter", "Playlist options", self.playlist_owner.is_some(), window, cx, panel)
+            self.tab_panel_bar("Filter playlists", "filter", "Playlist options", self.playlist_owner.is_some(), window, cx, panel, |this, _| {
+                this.active_group = None;
+                this.playlist_owner = None;
+            })
         };
         // Subscriptions: the channel list, or what is live now (one click from the top).
         if tab == Tab::Subscriptions {
@@ -2421,7 +2476,42 @@ impl GpuTube {
         .into_any_element()
     }
 
-    pub(crate) fn render_recs(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_recs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let has_chips = !self.rec_chips.is_empty() && self.cfg.has_auth() && !self.settings.custom_recs;
+        let bar = if has_chips {
+            let panel = self.render_rec_chips(cx);
+            let reset = self.recs_has_active_chip();
+            self.tab_panel_bar("Filter recommended", "filter", "Recommended filters", reset, window, cx, panel, |this, cx| {
+                this.reset_rec_chip(cx)
+            })
+        } else {
+            self.filter_bar("Filter recommended", window, cx)
+        };
+        let body = self.render_recs_body(cx);
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(bar)
+            .child(div().flex().flex_col().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    /// YouTube's filter chips for Recommended (signed-in home feed), in the order it sent.
+    fn render_rec_chips(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let reg = self.hint_reg();
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .children(self.rec_chips.iter().enumerate().map(|(i, chip)| {
+                self.chip(("rec-chip", i), chip.label.clone(), self.rec_chip == Some(i))
+                    .on_click_hinted(&reg, cx, move |this, _, _, cx| this.select_rec_chip(i, cx))
+            }))
+    }
+
+    fn render_recs_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if !self.settings.custom_recs && !self.cfg.has_auth() && self.recs.items().is_empty() {
             return self.render_anon("recs", cx);
         }
@@ -2440,11 +2530,15 @@ impl GpuTube {
         }
         let current = self.current.as_ref().map(|c| c.id.clone());
         let watched = (self.settings.custom_recs && self.settings.hide_watched_recs).then(|| self.watched_ids());
-        let v: Vec<Video> = self.recs.items().iter()
+        let base: Vec<Video> = self.recs.items().iter()
             .filter(|r| Some(&r.id) != current.as_ref())
             .filter(|r| !watched.as_ref().is_some_and(|ids| ids.contains(r.id.as_str())))
             .filter(|r| !self.recommendation_hidden(r))
             .cloned().collect();
+        let v: Vec<Video> = base.iter().filter(|r| self.video_matches(r)).cloned().collect();
+        if v.is_empty() && !self.list_filter.trim().is_empty() && !base.is_empty() {
+            return self.clear_filter_status("No matches.", cx);
+        }
         if v.is_empty() {
             if matches!(self.recs, Load::Loading(_)) {
                 return Self::loading_more_footer("recs-more-spin", "Loading more recommendations…");
@@ -2453,7 +2547,7 @@ impl GpuTube {
             let had_other_videos = self.recs.items().iter().any(|r| Some(&r.id) != current.as_ref());
             let had_hidden = self.recs.items().iter().any(|r| Some(&r.id) != current.as_ref() && self.recommendation_hidden(r));
             let mut actions = Vec::new();
-            if self.recs_next.is_some() && !self.settings.custom_recs && self.cfg.has_auth() {
+            if self.recs_has_more() && !self.settings.custom_recs && self.cfg.has_auth() {
                 actions.push(
                     self.chip("recs-load-more", "Load more", true)
                         .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.load_more_recs(cx))
@@ -2482,7 +2576,7 @@ impl GpuTube {
                 self.status_with_actions(message, actions)
             };
         }
-        let list = self.video_list("recs", &v, None, None, cx);
+        let list = self.video_list("recs", &v, Some(0), None, cx);
         div()
             .flex()
             .flex_col()

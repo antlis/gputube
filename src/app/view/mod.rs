@@ -479,50 +479,22 @@ impl Render for GpuTube {
         } else {
             right
         };
-        let show_recs = self.settings.recommendations;
         let show_comments = self.comments_on();
         let show_desc = self.description_on();
-        let show_later = self.watch_later_on();
-        let has_lower = show_recs || !self.up_next.is_empty() || show_comments || show_desc || show_later;
+        let has_lower = show_comments || show_desc;
         let right = if self.cinematic && !self.cinematic_queue_open {
-            // Cinematic: playback owns the column and the queue stays one click away.
+            // Cinematic: playback owns the column and the lower pane stays one click away.
             right.child(player.flex_1()).child(self.render_cinematic_strip(cx))
-        } else if (has_lower || self.cinematic) && !self.player_full {
+        } else if has_lower && !self.player_full {
             let lower = match self.lower {
-                Lower::Description if show_desc => Lower::Description,
                 Lower::Comments if show_comments => Lower::Comments,
-                Lower::WatchLater if show_later => Lower::WatchLater,
-                Lower::Comments | Lower::WatchLater | Lower::Recommended | Lower::Description if show_recs => Lower::Recommended,
-                _ => Lower::UpNext,
+                Lower::Description if show_desc => Lower::Description,
+                _ if show_desc => Lower::Description,
+                _ => Lower::Comments,
             };
             let body = match lower {
                 Lower::Description => self.render_description(cx),
                 Lower::Comments => self.render_comments(window, cx),
-                Lower::WatchLater => self.render_watch_later(cx),
-                Lower::Recommended => self.render_recs(cx),
-                Lower::UpNext if self.up_next.is_empty() => self.status("Nothing queued. Hover a video and press + to add it."),
-                Lower::UpNext => {
-                    let list = self.video_list("up-next", &self.up_next.clone(), None, None, cx);
-                    let n = self.up_next.len();
-                    let save = (self.cfg.has_auth() || self.local_data()).then(|| self.playlist_name_chip("Save as playlist", true, window, cx));
-                    let cast = self.cast_available().then(|| {
-                        self.chip("up-next-cast", format!("Cast all {n}"), true).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
-                            let videos = this.up_next.clone();
-                            this.cast_list(None, videos, cx);
-                        })
-                    });
-                    if save.is_some() || cast.is_some() {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .size_full()
-                            .child(div().flex().flex_none().gap_2().px_3().py_1().children(save).children(cast))
-                            .child(div().flex().flex_col().flex_1().min_h_0().child(list))
-                            .into_any_element()
-                    } else {
-                        list
-                    }
-                }
             };
             right
                 .child(
@@ -540,25 +512,9 @@ impl Render for GpuTube {
                         .px_2()
                         .border_b_1()
                         .border_color(themed(BORDER))
-                        .when(show_recs, |d| {
-                            d.child(
-                                tab_button("Recommended", lower == Lower::Recommended).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
-                                    this.show_lower(Lower::Recommended, cx);
-                                }),
-                            )
-                        })
                         .when(show_desc, |d| {
                             d.child(tab_button("Description", lower == Lower::Description).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
                                 this.show_lower(Lower::Description, cx);
-                            }))
-                        })
-                        .when(show_later, |d| {
-                            let label = match &self.watch_later {
-                                Load::Ready(v) if !v.is_empty() => format!("Watch later ({})", v.len()),
-                                _ => "Watch later".to_string(),
-                            };
-                            d.child(tab_button(label, lower == Lower::WatchLater).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
-                                this.show_lower(Lower::WatchLater, cx);
                             }))
                         })
                         .when(show_comments, |d| {
@@ -566,18 +522,9 @@ impl Render for GpuTube {
                                 this.show_lower(Lower::Comments, cx);
                             }))
                         })
-                        .child(
-                            tab_button(
-                                if self.up_next.is_empty() { "Up next".to_string() } else { format!("Up next ({})", self.up_next.len()) },
-                                lower == Lower::UpNext,
-                            )
-                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
-                                this.show_lower(Lower::UpNext, cx);
-                            }),
-                        )
                         .when(self.cinematic, |d| {
                             d.child(div().flex_1()).child(
-                                self.chip("cinematic-collapse", "Collapse queue", false)
+                                self.chip("cinematic-collapse", "Collapse panel", false)
                                     .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_cinematic_queue(cx)),
                             )
                         }),

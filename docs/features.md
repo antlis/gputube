@@ -4,7 +4,7 @@ Everything the app can do today. For installing it see [install.md](install.md);
 
 ## Custom recommendations
 
-Pick the subjects you want to explore in the **Recommended** tab under the player.
+Pick the subjects you want to explore in the **Recommended** tab in the left menu.
 You can build a feed without signing in.
 
 1. Open **Settings → Recommendations** and select **Custom topics**.
@@ -24,15 +24,24 @@ choose **Default** for uploads from the current channel or the anonymous mix. Yo
 stay saved on this device whichever mode you choose.
 
 - **Remove or block recommendations**: right-click a video in **Recommended** (or use its **More** button) and choose **Remove from recommended** or **Don't recommend this channel**. The change applies immediately across YouTube home, custom topics and the anonymous mix, survives restarts, and offers **Undo** in a toast. When signed in and YouTube provides feedback tokens, the same action is sent to YouTube once the Undo window expires unless undone. **Settings → Recommendations** lists removed videos and blocked channels with **Restore**, **Unblock**, **Restore all** and **Unblock all** so choices can be reversed.
+- **Filter Recommended**: the **Filter recommended** box above the list (Ctrl+F) narrows the feed by title or channel as you type; Escape clears it. When signed in, YouTube's own filter chips (for example **All**, **From this series**, **From a channel**, **Related**) appear under the box from the home-feed response, with **All** active by default. Choosing a chip replaces the list with that chip's feed and its own pagination; slow answers from an earlier chip are discarded, and **All** restores the normal feed. Chips are not shown for custom topics, the signed-out anonymous feed or fallbacks. Chips are direct-selection and work with the mouse or Tab/Shift+Tab and Enter/Space.
 
 ## Browsing
+
+- **Left menu tabs**: the left column's tab row holds **Recommended**, **Subscriptions**,
+  **Playlists**, **History**, **Downloads**, **Watch later** and **Up next** in that order
+  (each shown when enabled and available; **Recommended** leads and is the default). **Up next**
+  is always in the menu; **Watch later** needs a login or Local only and is off by default
+  (Settings → Browsing). **Description** and **Comments** stay under the player.
+  **Settings → General → Startup tab** chooses which left-menu tab is selected at launch; a
+  hidden or unavailable choice falls back to the first visible tab.
 
 - **Workspace tabs**: open a second tab with **Ctrl+T** (opens a fresh Home / Subscriptions page) or **Open in new tab** in any video's right-click/More menu, or hold Ctrl/Cmd and click a video row. The tab strip appears as soon as a second default-top tab exists, is always visible when placed on another side, stays visible after changing tab placement even back to Top with one tab, and can be hidden entirely with **Tab position → Hidden** (shortcuts and Ctrl+K switching still work). **Ctrl+W** closes the active tab (in Vim mode use **Ctrl+Shift+W** to keep Ctrl+W for resizing), **Ctrl+Shift+T** reopens recently closed tabs, and **Ctrl+Tab / Ctrl+Shift+Tab** or **Ctrl+1–9** switch. Each tab remembers its left page, channel/playlist, search, filter, scroll position, lower-pane tab and open video; the shared embedded player resumes that tab's video at its saved position, while account, Up next, downloads and caches stay app-wide. Settings → Appearance → **Tab position** places the strip at **Top**, **Bottom**, **Left** or **Right**; **Vertical tabs** switches between **Icons** (narrow initials rail), **Expanded** (wide names) and **Reveal on hover** (a slim edge that opens on hover). Truncated tab titles show the full video/page name on hover, close with the × in
   horizontal/expanded strips or middle-click in compact mode, horizontal strips add an **All tabs** popover for many tabs, and
   Ctrl+K includes open workspace tabs and New/Close/Reopen/Next/Previous tab commands. The
   **Reveal on hover** vertical rail expands and collapses smoothly when **Animations** is on.
 
-- **Quick jump (Ctrl+K)**: a fuzzy command palette for moving around without hunting through tabs. Start typing a channel, playlist, recent or queued video, tab, player panel, Settings page or command (Search, Filter, Cinematic, Autoplay, Keyboard shortcuts, Refresh, Hide/Show columns); arrow keys or Tab (also Ctrl+N/P or PgUp/PgDn) choose a row, Enter opens it, and Esc closes the palette back to where focus was. Results rank title matches above details, titles can match out of order (for example `hme` for Home), and multiple words all have to match. Prefix a query with `@` for channels, `#` for playlists, `:` for Settings, `>` for commands/actions, or `/` to search YouTube; typed aliases such as `wtl` (Watch later), `cy` (Cinematic) and `app` (Appearance) rank first, and an empty palette puts recent and frequent jumps first. When local matches are thin (or after `/`), quick jump searches YouTube in the background for matching channels, videos and playlists, grouped under Channels / Videos / Playlists with loading and error feedback; answers are cached briefly and selection stays put while results arrive. When a video is open, its actions are included: **Copy link**, **Copy link at current time**, **Open in browser**, **Save to Watch later**, **Save to playlist**, **Add/Remove from Up next**, **Download**, **Play in separate window**, and **Like/Dislike** (when account status is available). Paste a YouTube video, playlist or channel link (or `yt:<id>` / `id:<id>`) to show it at the top; video links also offer **Add to Up next**, **Save to Watch later**, **Save to a playlist…** and **Open in browser**. Settings → **Quick jump** controls which categories (tabs, channels, playlists, videos, player panels, Settings pages, current-video actions, commands, pasted links, live YouTube search) are included. Individual Settings toggles, choices, text fields and actions are also results: picking one opens its page, scrolls to the row and highlights it.
+- **Quick jump (Ctrl+K)**: a fuzzy command palette for moving around without hunting through tabs. Start typing a channel, playlist, recent or queued video, tab, Description or Comments panel, Settings page or command (Search, Filter, Cinematic, Autoplay, Keyboard shortcuts, Refresh, Hide/Show columns); arrow keys or Tab (also Ctrl+N/P or PgUp/PgDn) choose a row, Enter opens it, and Esc closes the palette back to where focus was. Results rank title matches above details, titles can match out of order (for example `hme` for Home), and multiple words all have to match. Prefix a query with `@` for channels, `#` for playlists, `:` for Settings, `>` for commands/actions, or `/` to search YouTube; typed aliases such as `wtl` (Watch later), `cy` (Cinematic) and `app` (Appearance) rank first, and an empty palette puts recent and frequent jumps first. When local matches are thin (or after `/`), quick jump searches YouTube in the background for matching channels, videos and playlists, grouped under Channels / Videos / Playlists with loading and error feedback; answers are cached briefly and selection stays put while results arrive. When a video is open, its actions are included: **Copy link**, **Copy link at current time**, **Open in browser**, **Save to Watch later**, **Save to playlist**, **Add/Remove from Up next**, **Download**, **Play in separate window**, and **Like/Dislike** (when account status is available). Paste a YouTube video, playlist or channel link (or `yt:<id>` / `id:<id>`) to show it at the top; video links also offer **Add to Up next**, **Save to Watch later**, **Save to a playlist…** and **Open in browser**. Settings → **Quick jump** controls which categories (tabs, channels, playlists, videos, player panels, Settings pages, current-video actions, commands, pasted links, live YouTube search) are included. Individual Settings toggles, choices, text fields and actions are also results: picking one opens its page, scrolls to the row and highlights it.
 
 - **Scrollbars** under Settings → Appearance controls visibility across lists, panels, and menus.
   **On hover** (default) shows a bar while the pointer is over a scrollable area.
@@ -326,8 +335,8 @@ stay saved on this device whichever mode you choose.
   selected row, tabs and lower-pane controls wrap instead of clipping. Collapsing the left or
   right column leaves a 24 px restore rail with a chevron (`B` / `⇧B` also restores it).
 - **Cinematic viewing mode**: press `z` or the film button in the header to narrow the left
-  column to 28%, give the player the right column and fold the queue into an **Expand queue**
-  strip at the bottom; `E` expands or collapses that queue while in Cinematic. **Restore layout**
+  column to 28%, give the player the right column and fold the lower pane into an **Expand panel**
+  strip at the bottom; `E` expands or collapses it while in Cinematic. **Restore layout**
   (or `z` again) returns the previous split, tab, focus ring and list scroll position. It never
   writes the Cinematic sizes to settings or interrupts playback.
 - **Player actions**: the channel details and **Subscribe** pill sit on the left of one wrapping
@@ -363,9 +372,9 @@ stay saved on this device whichever mode you choose.
   controls and hotkeys*) if you want mpv's `osc`, wheel volume, `s` for screenshots and so on.
 - Click the video to pause, double-click for fullscreen. The app's own shortcuts work with the
   pointer over the video too, since mpv's key bindings are off by default.
-- **Watch later tab** under the player (off by default, Settings → Browsing): your Watch
-  later list, loaded when you open the tab; **Remove from history / playlist** and **Watch
-  later** actions stay in each row's **⋯ More** menu.
+- **Watch later** (left menu, off by default, Settings → Browsing): your Watch later list,
+  loaded when you open the tab; **Remove from history / playlist** and **Watch later** actions
+  stay in each row's **⋯ More** menu.
 
 ## Account actions
 
@@ -391,7 +400,7 @@ restarts the current video in place. The footer repeats that no app restart is n
 
 | Page | Options |
 | --- | --- |
-| General | Subscriptions, Playlists, History, **Tab counters**, **Shorts** |
+| General | Subscriptions, Playlists, History, **Startup tab** (Recommended, Subscriptions, Playlists, History, Downloads, Watch later, Up next), **Tab counters**, **Shorts** |
 | Appearance | **Accent color** (Red, Pink, Purple, Blue, Teal, Green, Amber), **Scrollbars** (Hidden, On hover, Always visible), **Compact video rows** (off gives 84 px Comfortable rows), **Window buttons** (Linux), **Light theme**, **Reduce motion** |
 | Playback | Max quality (480p–4K), autoplay, **audio only**, prefer hardware-friendly codecs (skip AV1), hardware decoding, Load videos ahead, hover controls on the video, mpv's own controls and hotkeys, **Skip sponsored segments** and its categories, **mpv source**, extra mpv options, default speed, subtitles (on/off, languages, auto-generated captions, size) |
 | Controls | Back / forward, Subscribe, Save to playlist, Watch later, Like, Dislike, Volume, Subtitles (under-player button), plus Cast, Share, Share at current time, Open in browser and Download as entries in the video's right-click menu, and the Cast command |

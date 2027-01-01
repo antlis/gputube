@@ -188,8 +188,43 @@ pub struct HistoryPage {
 pub struct BrowsePage {
     pub videos: Vec<Video>,
     pub next: Option<String>,
+    /// More continuation tokens to follow after `next` (TV home shelves after its feed ends).
+    pub more: Vec<String>,
     /// Feedback tokens for recommendation actions, keyed by video id.
     pub feedback: std::collections::HashMap<String, RecommendationFeedback>,
+    /// Server-provided filter chips (e.g. the signed-in home feed), in YouTube's order.
+    pub chips: Vec<BrowseChip>,
+}
+
+/// One filter chip YouTube offers for a feed: its label, selected state and the params or
+/// continuation token that fetches that chip's feed.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BrowseChip {
+    pub label: String,
+    #[serde(default)]
+    pub params: Option<String>,
+    #[serde(default)]
+    pub token: Option<String>,
+    #[serde(default)]
+    pub selected: bool,
+    /// A TV home shelf used as a chip: its already-loaded videos and its own continuation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shelf: Option<BrowseShelf>,
+}
+
+/// The videos of one TV home shelf and the token for its next page.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BrowseShelf {
+    pub videos: Vec<Video>,
+    #[serde(default)]
+    pub next: Option<String>,
+}
+
+impl BrowseChip {
+    /// YouTube's "All" chip restores the unfiltered feed.
+    pub fn is_all(&self) -> bool {
+        self.label.eq_ignore_ascii_case("all")
+    }
 }
 
 /// Tokens YouTube returned for a recommended video's negative feedback actions.
@@ -514,34 +549,61 @@ impl Account {
         self.paged(self.tv, "browse", first, limit, collect_videos, |v| &v.id, on)
     }
 
-    /// One browse/list page (first request or a continuation token), with the token for the
-    /// next page. At most one page beyond `limit` is delivered so a caller can append without
-    /// counting the same page twice. Bounded if YouTube keeps returning empty continuations.
-    pub fn browse_page(&self, browse_id: Option<&str>, continuation: Option<&str>, limit: usize) -> Result<BrowsePage, String> {
-        let mut body = match (browse_id, continuation) {
-            (Some(id), None) => json!({ "browseId": id }),
-            (None, Some(token)) => json!({ "continuation": token }),
-            _ => return Err("missing browse page".into()),
-        };
+    /// One browse/list page (first request, a chip's browse params, or a continuation token),
+    /// with the token for the next page. At most one page beyond `limit` is delivered so a
+    /// caller can append without counting the same page twice. Bounded if YouTube keeps
+    /// returning empty continuations.
+    pub fn browse_page(&self, browse_id: Option<&str>, params: Option<&str>, continuation: Option<&str>, limit: usize) -> Result<BrowsePage, String> {
+        let mut body = browse_body(browse_id, params, continuation)?;
         let mut resp = self.account_post("browse", body.clone())?;
         let mut videos = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut tokens = std::collections::HashSet::new();
         let mut feedback = std::collections::HashMap::new();
+        let mut chips = Vec::new();
+        let mut shelves = Vec::new();
+        let mut pending = std::collections::VecDeque::new();
+        let shelf_feed = browse_id.is_some() && params.is_none() && continuation.is_none();
         if let Some(token) = continuation {
             tokens.insert(token.to_string());
         }
         for _ in 0..50 {
             collect_browse_page(&resp, &mut seen, &mut videos);
             collect_recommendation_feedback(&resp, &mut feedback);
-            let next = continuation_token(&resp).filter(|token| !token.is_empty() && tokens.insert(token.clone()));
+            if chips.is_empty() {
+                chips = browse_chips(&resp);
+            }
+            if shelf_feed {
+                merge_shelves(&mut shelves, tv_shelves(&resp));
+            }
+            if tv_home_page(&resp) {
+                for token in tv_shelf_tokens(&resp) {
+                    if tokens.insert(token.clone()) {
+                        pending.push_back(token);
+                    }
+                }
+            }
+            let mut next = continuation_token(&resp).filter(|token| !token.is_empty() && tokens.insert(token.clone()));
+            if next.is_none() {
+                next = pending.pop_front();
+            }
             if videos.len() >= limit || next.is_none() {
-                return Ok(BrowsePage { videos, next, feedback });
+                let mut chips = chips;
+                if chips.is_empty() && shelf_feed && !shelves.is_empty() {
+                    chips.push(BrowseChip { label: "All".into(), selected: true, ..Default::default() });
+                    chips.extend(shelves);
+                }
+                return Ok(BrowsePage { videos, next, feedback, chips, more: pending.into_iter().collect() });
             }
             body = json!({ "continuation": next.expect("checked above") });
             resp = self.account_post("browse", body.clone())?;
         }
-        Ok(BrowsePage { videos, next: None, feedback })
+        let mut chips = chips;
+        if chips.is_empty() && shelf_feed && !shelves.is_empty() {
+            chips.push(BrowseChip { label: "All".into(), selected: true, ..Default::default() });
+            chips.extend(shelves);
+        }
+        Ok(BrowsePage { videos, next: None, feedback, chips, more: pending.into_iter().collect() })
     }
 
     /// Record YouTube's negative feedback for a recommended video using its feedback token.
@@ -2340,8 +2402,94 @@ fn walk(v: &Value, f: &mut impl FnMut(&str, &Value)) {
     }
 }
 
+/// The body of a browse request: a page id with optional filter params, or a continuation.
+fn browse_body(browse_id: Option<&str>, params: Option<&str>, continuation: Option<&str>) -> Result<Value, String> {
+    match (browse_id, continuation) {
+        (Some(id), None) => {
+            let mut body = json!({ "browseId": id });
+            if let Some(params) = params.filter(|p| !p.is_empty()) {
+                body["params"] = json!(params);
+            }
+            Ok(body)
+        }
+        (None, Some(token)) => Ok(json!({ "continuation": token })),
+        _ => Err("missing browse page".into()),
+    }
+}
+
+/// Filter chips from a feed's chip bar, in YouTube's order. Anything without an action is
+/// dropped unless it is YouTube's "All" chip or the chip marked selected.
+fn browse_chips(page: &Value) -> Vec<BrowseChip> {
+    let mut chips = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let container = |key: &str| matches!(key, "feedFilterChipBarRenderer" | "chipCloudRenderer" | "chipBarViewModel");
+    let collect = |node: &Value, chips: &mut Vec<BrowseChip>, seen: &mut std::collections::HashSet<(String, Option<String>, Option<String>)>| {
+        walk(node, &mut |key, chip| {
+            if !matches!(key, "chipCloudChipRenderer" | "chipViewModel") {
+                return;
+            }
+            if let Some(chip) = parse_browse_chip(chip)
+                && seen.insert((chip.label.clone(), chip.params.clone(), chip.token.clone()))
+            {
+                chips.push(chip);
+            }
+        });
+    };
+    let mut found_container = false;
+    walk(page, &mut |key, node| {
+        if container(key) {
+            found_container = true;
+            collect(node, &mut chips, &mut seen);
+        }
+    });
+    if !found_container {
+        walk(page, &mut |key, node| {
+            if key == "chipCloudChipRenderer"
+                && let Some(chip) = parse_browse_chip(node)
+                && seen.insert((chip.label.clone(), chip.params.clone(), chip.token.clone()))
+            {
+                chips.push(chip);
+            }
+        });
+    }
+    chips
+}
+
+fn parse_browse_chip(node: &Value) -> Option<BrowseChip> {
+    let label = node_text(&node["text"])
+        .or_else(|| node["accessibilityData"]["accessibilityData"]["label"].as_str().map(String::from))?
+        .trim()
+        .to_string();
+    if label.is_empty() {
+        return None;
+    }
+    let selected = node["isSelected"].as_bool().unwrap_or(false)
+        || node["style"]["styleType"].as_str().is_some_and(|style| style.eq_ignore_ascii_case("STYLE_TYPE_SELECTED"));
+    let mut params = None;
+    let mut token = None;
+    walk(node, &mut |key, value| match key {
+        "browseEndpoint" if params.is_none() => {
+            params = value["params"].as_str().filter(|p| !p.is_empty()).map(String::from);
+        }
+        "continuationCommand" if token.is_none() => {
+            token = value["token"].as_str().filter(|t| !t.is_empty()).map(String::from);
+        }
+        _ => {}
+    });
+    if params.is_none() && token.is_none() && !label.eq_ignore_ascii_case("all") && !selected {
+        return None;
+    }
+    Some(BrowseChip { label, params, token, selected, shelf: None })
+}
+
 /// Web lists use a command, while TV grids put the next page in their continuations.
 fn continuation_token(page: &Value) -> Option<String> {
+    // TV home has a feed-level continuation, plus one per shelf. The shelf tokens are only
+    // followed once the feed's own continuation is exhausted; they are never a substitute for
+    // an empty feed continuation here.
+    if let Some(feed) = tv_home_section_list(page) {
+        return feed.get("continuations").and_then(continuation_list_token);
+    }
     let mut command = None;
     let mut next = None;
     walk(page, &mut |key, v| match key {
@@ -2350,6 +2498,89 @@ fn continuation_token(page: &Value) -> Option<String> {
         _ => {}
     });
     command.or(next)
+}
+
+fn tv_home_section_list(page: &Value) -> Option<&Value> {
+    page.pointer("/contents/tvBrowseRenderer/content/tvSurfaceContentRenderer/content/sectionListRenderer")
+        .or_else(|| page.pointer("/continuationContents/sectionListContinuation"))
+}
+
+fn tv_home_page(page: &Value) -> bool {
+    tv_home_section_list(page).is_some()
+}
+
+/// Continuation tokens of the TV home shelves in page order.
+fn tv_shelf_tokens(page: &Value) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let Some(sections) = tv_home_section_list(page).and_then(|s| s.get("contents")).and_then(Value::as_array) else {
+        return tokens;
+    };
+    for section in sections {
+        let Some(shelf) = section.get("shelfRenderer") else { continue };
+        if collect_videos(shelf).is_empty() {
+            continue;
+        }
+        if let Some(token) = shelf
+            .pointer("/content/horizontalListRenderer/continuations")
+            .and_then(continuation_list_token)
+            && !tokens.contains(&token)
+        {
+            tokens.push(token);
+        }
+    }
+    tokens
+}
+
+fn continuation_list_token(list: &Value) -> Option<String> {
+    list.as_array()?.iter().find_map(|entry| {
+        entry
+            .pointer("/nextContinuationData/continuation")
+            .and_then(Value::as_str)
+            .filter(|token| !token.is_empty())
+            .map(String::from)
+    })
+}
+
+/// Named TV home shelves ("Recommended", "Recently uploaded", ...) as chips, in order.
+fn tv_shelves(page: &Value) -> Vec<BrowseChip> {
+    let mut shelves: Vec<BrowseChip> = Vec::new();
+    walk(page, &mut |key, node| {
+        if key != "shelfRenderer" {
+            return;
+        }
+        let label = node
+            .pointer("/headerRenderer/shelfHeaderRenderer/avatarLockup/avatarLockupRenderer/title")
+            .or_else(|| node.pointer("/headerRenderer/shelfHeaderRenderer/title"))
+            .and_then(node_text)
+            .map(|label| label.trim().to_string())
+            .filter(|label| !label.is_empty());
+        let Some(label) = label else { return };
+        let videos = collect_videos(node);
+        if videos.is_empty() {
+            return;
+        }
+        let next = node.pointer("/content/horizontalListRenderer/continuations").and_then(continuation_list_token);
+        merge_shelves(&mut shelves, vec![BrowseChip { label, shelf: Some(BrowseShelf { videos, next }), ..Default::default() }]);
+    });
+    shelves
+}
+
+fn merge_shelves(shelves: &mut Vec<BrowseChip>, incoming: Vec<BrowseChip>) {
+    for chip in incoming {
+        let Some(new_shelf) = chip.shelf.clone() else { continue };
+        if let Some(existing) = shelves.iter_mut().find(|c| c.label.eq_ignore_ascii_case(&chip.label)) {
+            if let Some(shelf) = &mut existing.shelf {
+                for video in new_shelf.videos {
+                    if !shelf.videos.iter().any(|v| v.id == video.id) {
+                        shelf.videos.push(video);
+                    }
+                }
+                shelf.next = new_shelf.next.or(shelf.next.take());
+            }
+        } else {
+            shelves.push(chip);
+        }
+    }
 }
 
 /// The subscription page's sort chip: the token of the first order other than the one shown.
@@ -2509,6 +2740,118 @@ mod tests {
         }
         assert!(needs_login("like/like", &json!({})));
         assert!(needs_login("playlist/get_add_to_playlist", &json!({})));
+    }
+
+    #[test]
+    fn home_filter_chips_keep_server_labels_order_and_actions() {
+        let page = json!({
+            "contents": { "richGridRenderer": { "header": { "feedFilterChipBarRenderer": { "contents": [
+                { "chipCloudChipRenderer": { "text": { "simpleText": "All" }, "isSelected": true, "navigationEndpoint": {} } },
+                { "chipCloudChipRenderer": { "text": { "runs": [{ "text": "From this series" }] }, "navigationEndpoint": { "browseEndpoint": { "browseId": "FEwhat_to_watch", "params": "series" } } } },
+                { "chipCloudChipRenderer": { "text": { "simpleText": "Related" }, "navigationEndpoint": { "continuationCommand": { "token": "related" } } } },
+                { "chipCloudChipRenderer": { "style": { "styleType": "STYLE_TYPE_SELECTED" }, "text": { "simpleText": "For you" } } },
+                { "chipCloudChipRenderer": { "text": { "simpleText": "Dead" } } }
+            ] } } } }
+        });
+        let chips = browse_chips(&page);
+        assert_eq!(chips.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["All", "From this series", "Related", "For you"]);
+        assert!(chips[0].is_all() && chips[0].selected && chips[0].params.is_none() && chips[0].token.is_none());
+        assert_eq!(chips[1].params.as_deref(), Some("series"));
+        assert!(chips[1].token.is_none() && !chips[1].selected);
+        assert_eq!(chips[2].token.as_deref(), Some("related"));
+        assert!(chips[2].params.is_none());
+        assert!(chips[3].selected && chips[3].params.is_none() && chips[3].token.is_none());
+        assert!(browse_chips(&json!({ "contents": [] })).is_empty());
+    }
+
+    #[test]
+    fn tv_home_shelves_become_server_filter_chips() {
+        let tile = |id: &str| json!({ "tileRenderer": {
+            "contentType": "TILE_CONTENT_TYPE_VIDEO",
+            "contentId": id,
+            "metadata": { "tileMetadataRenderer": { "title": { "simpleText": format!("Video {id}") } } }
+        } });
+        let shelf = |title: &str, id: &str, next: &str| json!({ "shelfRenderer": {
+            "headerRenderer": { "shelfHeaderRenderer": { "avatarLockup": { "avatarLockupRenderer": {
+                "title": { "runs": [{ "text": title }] }
+            } } } },
+            "content": { "horizontalListRenderer": {
+                "items": [tile(id)],
+                "continuations": [{ "nextContinuationData": { "continuation": next } }]
+            } }
+        } });
+        let page = json!({ "contents": { "tvBrowseRenderer": { "content": { "tvSurfaceContentRenderer": { "content": { "sectionListRenderer": {
+            "contents": [shelf("Recommended", "aaaaaaaaaaa", "rec-next"), shelf("Recently uploaded", "bbbbbbbbbbb", "up-next")],
+            "continuations": [{ "nextContinuationData": { "continuation": "home-next" } }]
+        } } } } } } });
+        // The feed continuation is followed before a shelf's own continuation.
+        assert_eq!(continuation_token(&page).as_deref(), Some("home-next"));
+        let shelves = tv_shelves(&page);
+        assert_eq!(shelves.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["Recommended", "Recently uploaded"]);
+        assert!(shelves[0].params.is_none() && shelves[0].token.is_none());
+        let first = shelves[0].shelf.as_ref().unwrap();
+        assert_eq!(first.videos[0].id, "aaaaaaaaaaa");
+        assert_eq!(first.next.as_deref(), Some("rec-next"));
+        // A later home page adds to the same named shelf without dropping its continuation.
+        let mut merged = shelves;
+        merge_shelves(&mut merged, tv_shelves(&json!({ "shelfRenderer": {
+            "headerRenderer": { "shelfHeaderRenderer": { "title": { "simpleText": "Recommended" } } },
+            "content": { "horizontalListRenderer": { "items": [tile("ccccccccccc")] } }
+        } })));
+        assert_eq!(merged.len(), 2);
+        let first = merged[0].shelf.as_ref().unwrap();
+        assert_eq!(first.videos.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["aaaaaaaaaaa", "ccccccccccc"]);
+        assert_eq!(first.next.as_deref(), Some("rec-next"));
+    }
+
+    #[test]
+    fn tv_feed_continuation_does_not_fall_back_to_a_shelf_token() {
+        let page = json!({ "continuationContents": { "sectionListContinuation": {
+            "contents": [{ "shelfRenderer": { "content": { "horizontalListRenderer": {
+                "items": [{ "tileRenderer": {
+                    "contentType": "TILE_CONTENT_TYPE_VIDEO",
+                    "contentId": "aaaaaaaaaaa",
+                    "metadata": { "tileMetadataRenderer": { "title": { "simpleText": "One" } } }
+                } }],
+                "continuations": [{ "nextContinuationData": { "continuation": "shelf-next" } }]
+            } } } }],
+            "continuations": []
+        } } });
+        assert!(tv_home_page(&page));
+        assert_eq!(continuation_token(&page), None, "an empty feed continuation must not borrow a shelf token");
+        assert_eq!(tv_shelf_tokens(&page), ["shelf-next"]);
+        let live = json!({ "continuationContents": { "sectionListContinuation": {
+            "contents": [],
+            "continuations": [{ "nextContinuationData": { "continuation": "feed-next" } }]
+        } } });
+        assert_eq!(continuation_token(&live).as_deref(), Some("feed-next"));
+        assert!(tv_shelf_tokens(&live).is_empty());
+    }
+
+    #[test]
+    fn home_filter_chips_support_chip_view_model_and_chip_bar() {
+        let page = json!({ "header": { "chipBarViewModel": { "chips": [
+            { "chipViewModel": { "text": "All", "isSelected": true } },
+            { "chipViewModel": { "text": { "content": "Gaming" }, "tapCommand": { "innertubeCommand": { "browseEndpoint": { "params": "gaming" } } } } },
+            { "chipViewModel": { "text": "No action" } }
+        ] } } });
+        let chips = browse_chips(&page);
+        assert_eq!(chips.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["All", "Gaming"]);
+        assert_eq!(chips[1].params.as_deref(), Some("gaming"));
+        // A bare chip cloud without the expected container is still recognised.
+        let bare = json!({ "contents": [{ "chipCloudRenderer": { "chips": [
+            { "chipCloudChipRenderer": { "text": { "simpleText": "All" }, "isSelected": true } },
+            { "chipCloudChipRenderer": { "text": { "simpleText": "Live" }, "navigationEndpoint": { "browseEndpoint": { "params": "live" } } } }
+        ] } }] });
+        assert_eq!(browse_chips(&bare).iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["All", "Live"]);
+    }
+
+    #[test]
+    fn browse_request_bodies_carry_chip_params_or_continuation() {
+        assert_eq!(browse_body(Some("FEwhat_to_watch"), None, None).unwrap(), json!({ "browseId": "FEwhat_to_watch" }));
+        assert_eq!(browse_body(Some("FEwhat_to_watch"), Some("p"), None).unwrap(), json!({ "browseId": "FEwhat_to_watch", "params": "p" }));
+        assert_eq!(browse_body(None, None, Some("t")).unwrap(), json!({ "continuation": "t" }));
+        assert!(browse_body(None, None, None).is_err());
     }
 
     #[test]

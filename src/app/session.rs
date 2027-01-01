@@ -548,7 +548,10 @@ impl GpuTube {
         self.yt_history_asked = None;
         self.recs = Load::Idle;
         self.recs_next = None;
+        self.recs_more.clear();
         self.recs_more_requested = false;
+        self.rec_chips.clear();
+        self.rec_chip = None;
         self.status = None;
         self.status_requested = None;
         self.status_failed = None;
@@ -608,6 +611,8 @@ impl GpuTube {
         clear_failed(&mut self.playlists.groups);
         clear_failed(&mut self.recs);
         clear_failed(&mut self.watch_later);
+        self.rec_chips.clear();
+        self.rec_chip = None;
         if !matches!(self.tab, Tab::Settings | Tab::Search) {
             self.load_tab(cx);
         }
@@ -791,7 +796,7 @@ impl GpuTube {
         self.current = None;
         self.state = None;
         self.ended = None;
-        self.lower = Lower::Recommended;
+        self.lower = Lower::Description;
         self.comments_for = None;
         self.clear_comments_state();
         self.device_login.attempt += 1;
@@ -811,7 +816,10 @@ impl GpuTube {
         self.yt_history = Load::Idle;
         self.recs = Load::Idle;
         self.recs_next = None;
+        self.recs_more.clear();
         self.recs_more_requested = false;
+        self.rec_chips.clear();
+        self.rec_chip = None;
         self.feed = Load::Idle;
         self.live = Load::Idle;
         self.live_at = None;
@@ -824,12 +832,12 @@ impl GpuTube {
             self.load_local_subs(cx);
             self.refresh_local_playlists();
         } else {
-            self.tab = match self.tab {
-                Tab::Playlists => Tab::Subscriptions,
-                t => t,
-            };
             // The logged-out home, so the left list is ready behind the connect screen.
             self.load_anon(cx);
+        }
+        let tabs = self.tab_list();
+        if !tabs.contains(&self.tab) {
+            self.tab = tabs[0];
         }
         self.settings.welcome_seen = false;
         self.settings.save();
@@ -1329,11 +1337,6 @@ impl GpuTube {
     /// Watch later as a group, for the remove button on its rows.
     pub(crate) fn watch_later_group() -> Group {
         Group { id: "WL".into(), title: "Watch later".into(), url: ":ytwatchlater".into(), thumb: None, subscribers: None, privacy: None }
-    }
-
-    /// The Watch later tab is on and the account or Local only can supply it.
-    pub(crate) fn watch_later_on(&self) -> bool {
-        self.settings.watch_later_tab && (self.cfg.has_auth() || self.local_data())
     }
 
     pub(crate) fn open_in_browser(&mut self, cx: &mut Context<Self>) {

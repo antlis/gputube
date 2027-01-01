@@ -1,15 +1,49 @@
 use super::*;
 
-/// First header tab shown at startup: the same visible-tab order as `tab_list`, before the app
-/// exists. Signed out and not Local only always starts on the anonymous home.
-pub(crate) fn startup_tab(st: &Settings, local_only: bool, has_auth: bool, downloads_on: bool) -> Tab {
-    if !has_auth && !local_only {
-        return Tab::Subscriptions;
+/// Left-column tabs in the order shown. Account lists only appear when the account or
+/// Local only can fill them; Up next is always there.
+fn tab_list_for(st: &Settings, local_only: bool, has_auth: bool, downloads: bool) -> Vec<Tab> {
+    let account = has_auth || local_only;
+    let mut tabs = Vec::new();
+    if st.recommendations {
+        tabs.push(Tab::Recommended);
     }
-    [(st.subscriptions, Tab::Subscriptions), (st.playlists, Tab::Playlists), (st.history, Tab::History), (downloads_on, Tab::Downloads)]
-        .into_iter()
-        .find_map(|(on, tab)| on.then_some(tab))
-        .unwrap_or(Tab::Settings)
+    let lists = if account {
+        [
+            (st.subscriptions, Tab::Subscriptions),
+            (st.playlists, Tab::Playlists),
+            (st.history, Tab::History),
+            (downloads, Tab::Downloads),
+            (st.watch_later_tab, Tab::WatchLater),
+        ]
+    } else {
+        [
+            (false, Tab::Subscriptions),
+            (false, Tab::Playlists),
+            (st.history, Tab::History),
+            (downloads, Tab::Downloads),
+            (false, Tab::WatchLater),
+        ]
+    };
+    tabs.extend(lists.into_iter().filter_map(|(on, tab)| on.then_some(tab)));
+    tabs.push(Tab::UpNext);
+    tabs.push(Tab::Settings);
+    tabs
+}
+
+/// First header tab shown at startup: the chosen default when it is visible, else the first visible tab.
+pub(crate) fn startup_tab(st: &Settings, local_only: bool, has_auth: bool, downloads: bool) -> Tab {
+    let wanted = match st.startup_tab {
+        StartupTab::Recommended => Tab::Recommended,
+        StartupTab::Subscriptions => Tab::Subscriptions,
+        StartupTab::Playlists => Tab::Playlists,
+        StartupTab::History => Tab::History,
+        StartupTab::Downloads => Tab::Downloads,
+        StartupTab::WatchLater => Tab::WatchLater,
+        StartupTab::UpNext => Tab::UpNext,
+    };
+    let tabs = tab_list_for(st, local_only, has_auth, downloads);
+    tabs.iter().copied().find(|tab| *tab == wanted).unwrap_or_else(|| tabs.first().copied().unwrap_or(Tab::Settings))
 }
 
 const CINEMATIC_SPLIT: f32 = 0.28;
@@ -86,14 +120,9 @@ fn header_tab_width(label: &str) -> f32 {
     (label.chars().count() as f32 * 7.4 + 24.).max(42.)
 }
 
-/// Pick the lower tab to show among `tabs`; empty lists still have Up next to land on.
+/// Pick the lower tab to show among `tabs`: the current one when still shown, else the first.
 fn shown_lower(current: Lower, tabs: &[Lower]) -> Lower {
-    match current {
-        Lower::Comments | Lower::WatchLater | Lower::Recommended | Lower::Description if !tabs.contains(&current) => {
-            tabs.first().copied().unwrap_or(Lower::UpNext)
-        }
-        tab => tab,
-    }
+    if tabs.contains(&current) { current } else { tabs.first().copied().unwrap_or(Lower::Description) }
 }
 
 impl GpuTube {
@@ -262,7 +291,7 @@ impl GpuTube {
     }
 
     pub(crate) fn toggle_cinematic_queue(&mut self, cx: &mut Context<Self>) {
-        if self.cinematic {
+        if self.cinematic && !self.lower_tabs().is_empty() {
             self.cinematic_queue_open = !self.cinematic_queue_open;
             self.sync_embed();
             cx.notify();
@@ -281,21 +310,33 @@ impl GpuTube {
             .filter(|tab| !auth || *tab != Tab::Settings)
             .map(|tab| {
                 let (n, more) = match tab {
+                    Tab::Recommended => {
+                        let recs = if !self.settings.custom_recs && !auth && self.recs.items().is_empty() {
+                            self.anon.items()
+                        } else {
+                            self.recs.items()
+                        };
+                        (recs.iter().filter(|v| !self.recommendation_hidden(v)).count(), false)
+                    }
                     Tab::Subscriptions if auth || self.local_data() => (self.subs.groups.items().len(), false),
                     Tab::Playlists if auth || self.local_data() => (self.playlists.groups.items().len(), false),
                     Tab::History if self.history_local() => (self.history.items.len(), false),
                     Tab::History => (self.yt_history.items().len(), self.yt_history_next.is_some()),
                     Tab::Downloads => (self.downloads.pending_count(), false),
+                    Tab::WatchLater => (self.watch_later.items().len(), false),
+                    Tab::UpNext => (self.up_next.len(), false),
                     _ => (0, false),
                 };
                 let label = match (tab, auth) {
-                    (Tab::Subscriptions, false) if !self.local_data() => "Home".to_string(),
+                    (Tab::Recommended, _) => "Recommended".to_string(),
                     (Tab::Settings, false) if !self.local_data() => "Sign in".to_string(),
                     (Tab::Subscriptions, _) => "Subscriptions".to_string(),
                     (Tab::Settings, _) => "Settings".to_string(),
                     (Tab::Playlists, _) => "Playlists".to_string(),
                     (Tab::History, _) => "History".to_string(),
                     (Tab::Downloads, _) => "Downloads".to_string(),
+                    (Tab::WatchLater, _) => "Watch later".to_string(),
+                    (Tab::UpNext, _) => "Up next".to_string(),
                     (Tab::Search, _) => "Search".to_string(),
                 };
                 let label = if tab == Tab::Downloads && n > 0 {
@@ -344,18 +385,14 @@ impl GpuTube {
         (visible, hidden, narrow)
     }
 
-    /// Folded queue strip shown in Cinematic while the lower pane is collapsed.
+    /// Folded lower-pane strip shown in Cinematic while the lower pane is collapsed.
     pub(crate) fn render_cinematic_strip(&self, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let tabs = self.lower_tabs();
-        let shown = self.shown_lower(&tabs);
-        let label = match shown {
-            Lower::Description => "Description".to_string(),
-            Lower::Comments => "Comments".to_string(),
-            Lower::WatchLater => "Watch later".to_string(),
-            Lower::Recommended => "Recommended".to_string(),
-            Lower::UpNext if self.up_next.is_empty() => "Up next".to_string(),
-            Lower::UpNext => format!("Up next ({})", self.up_next.len()),
+        let label = match self.shown_lower(&tabs) {
+            Lower::Description => "Description",
+            Lower::Comments => "Comments",
         };
+        let title = if tabs.is_empty() { "CINEMATIC".to_string() } else { format!("CINEMATIC · {label}") };
         div()
             .id("cinematic-strip")
             .flex_none()
@@ -366,12 +403,14 @@ impl GpuTube {
             .px_3()
             .border_t_1()
             .border_color(themed(BORDER))
-            .child(div().text_xs().text_color(themed(MUTED)).child(format!("CINEMATIC · {label}")))
+            .child(div().text_xs().text_color(themed(MUTED)).child(title))
             .child(div().flex_1())
-            .child(
-                self.chip("cinematic-expand", "Expand queue", false)
-                    .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_cinematic_queue(cx)),
-            )
+            .when(!tabs.is_empty(), |d| {
+                d.child(
+                    self.chip("cinematic-expand", "Expand panel", false)
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_cinematic_queue(cx)),
+                )
+            })
             .child(
                 self.chip("cinematic-restore", "Restore layout", true)
                     .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| this.toggle_cinematic_mode(window, cx)),
@@ -400,7 +439,7 @@ impl GpuTube {
             self.toggle_cinematic_queue(cx);
             return;
         }
-        if self.lower_full || self.settings.recommendations || !self.up_next.is_empty() {
+        if self.lower_full || self.description_on() || self.comments_on() {
             self.lower_full = !self.lower_full;
             self.player_full = false;
             self.sync_embed();
@@ -423,19 +462,12 @@ impl GpuTube {
     /// The lower pane's tabs as shown, in the order its tab bar draws them.
     pub(crate) fn lower_tabs(&self) -> Vec<Lower> {
         let mut tabs = Vec::new();
-        if self.settings.recommendations {
-            tabs.push(Lower::Recommended);
-        }
         if self.description_on() {
             tabs.push(Lower::Description);
-        }
-        if self.watch_later_on() {
-            tabs.push(Lower::WatchLater);
         }
         if self.comments_on() {
             tabs.push(Lower::Comments);
         }
-        tabs.push(Lower::UpNext);
         tabs
     }
 
@@ -464,14 +496,6 @@ impl GpuTube {
 
     pub(crate) fn show_lower(&mut self, tab: Lower, cx: &mut Context<Self>) {
         self.lower = tab;
-        if tab == Lower::WatchLater {
-            if self.local_data() {
-                self.watch_later = Load::Ready(self.local_playlists.watch_later());
-            } else if !matches!(self.watch_later, Load::Idle) {
-                // Pick up changes made elsewhere; the list shown stays until the new one arrives.
-                self.fetch(cx, "watch-later", |s| &mut s.watch_later, Some("watch-later".into()), |cfg, on| yt::group_videos(cfg, ":ytwatchlater", on));
-            }
-        }
         self.cycle_lower = true;
         self.player_full = false;
         self.right_collapsed = false;
@@ -491,22 +515,12 @@ impl GpuTube {
 
     /// Header tabs in order, as shown.
     pub(crate) fn tab_list(&self) -> Vec<Tab> {
-        let st = &self.settings;
-        if !self.cfg.has_auth() && !self.local_data() {
-            // No account tabs: the anonymous home (Subscriptions), local History, Downloads and Settings.
-            let mut tabs = vec![Tab::Subscriptions];
-            if st.history {
-                tabs.push(Tab::History);
-            }
-            tabs.extend(self.downloads_on().then_some(Tab::Downloads));
-            tabs.push(Tab::Settings);
-            return tabs;
+        let mut tabs = tab_list_for(&self.settings, self.local_data(), self.cfg.has_auth(), self.downloads_on());
+        // A channel opened from a video while signed out lives in the Subscriptions page.
+        if !self.cfg.has_auth() && !self.local_data() && self.subs.open.is_some() && !tabs.contains(&Tab::Subscriptions) {
+            let after_recs = usize::from(tabs.first() == Some(&Tab::Recommended));
+            tabs.insert(after_recs, Tab::Subscriptions);
         }
-        let mut tabs: Vec<Tab> = [(st.subscriptions, Tab::Subscriptions), (st.playlists, Tab::Playlists), (st.history, Tab::History), (self.downloads_on(), Tab::Downloads)]
-            .into_iter()
-            .filter_map(|(on, t)| on.then_some(t))
-            .collect();
-        tabs.push(Tab::Settings);
         tabs
     }
 
@@ -560,9 +574,35 @@ mod tests {
 
     #[test]
     fn shown_lower_handles_empty_and_missing_tabs() {
-        assert!(shown_lower(Lower::Recommended, &[]) == Lower::UpNext);
-        assert!(shown_lower(Lower::Description, &[Lower::UpNext]) == Lower::UpNext);
-        assert!(shown_lower(Lower::UpNext, &[Lower::Comments, Lower::UpNext]) == Lower::UpNext);
+        assert!(shown_lower(Lower::Comments, &[]) == Lower::Description);
+        assert!(shown_lower(Lower::Description, &[Lower::Comments]) == Lower::Comments);
+        assert!(shown_lower(Lower::Comments, &[Lower::Description, Lower::Comments]) == Lower::Comments);
+    }
+
+    #[test]
+    fn left_tabs_follow_the_menu_order_and_startup_falls_back_to_the_first_visible() {
+        let mut st = Settings::default();
+        assert_eq!(
+            tab_list_for(&st, false, true, true),
+            vec![Tab::Recommended, Tab::Subscriptions, Tab::Playlists, Tab::History, Tab::Downloads, Tab::UpNext, Tab::Settings]
+        );
+        assert_eq!(startup_tab(&st, false, true, true), Tab::Recommended);
+        st.watch_later_tab = true;
+        assert_eq!(
+            tab_list_for(&st, false, true, true),
+            vec![Tab::Recommended, Tab::Subscriptions, Tab::Playlists, Tab::History, Tab::Downloads, Tab::WatchLater, Tab::UpNext, Tab::Settings]
+        );
+        // A hidden or unavailable default falls back to the first visible tab.
+        st.startup_tab = StartupTab::WatchLater;
+        assert_eq!(startup_tab(&st, false, true, false), Tab::WatchLater);
+        st.watch_later_tab = false;
+        assert_eq!(startup_tab(&st, false, true, false), Tab::Recommended);
+        st.recommendations = false;
+        assert_eq!(startup_tab(&st, false, true, false), Tab::Subscriptions);
+        st.startup_tab = StartupTab::History;
+        assert_eq!(startup_tab(&st, false, true, false), Tab::History);
+        // Signed out without Local only, account tabs are hidden.
+        assert_eq!(tab_list_for(&st, false, false, false), vec![Tab::History, Tab::UpNext, Tab::Settings]);
     }
 
     #[test]

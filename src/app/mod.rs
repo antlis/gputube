@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use crate::backend::store::{ChannelFlags, ChannelGroup, Config, History, Seen, Settings};
+use crate::backend::store::{ChannelFlags, ChannelGroup, Config, History, Seen, Settings, StartupTab};
 use crate::backend::yt::{Comment, Group, Video, fmt_count, fmt_duration};
 use crate::backend::storyboard::{self, Storyboard};
 use crate::backend::{account, cast, cli, dearrow, http, import, links, oauth, player, prefetch, proxy, store, thumbs, tools, yt};
@@ -213,8 +213,16 @@ pub(crate) struct GpuTube {
     pub(crate) recs: Load<Video>,
     /// InnerTube continuation token for the next recommendations page, if any.
     pub(crate) recs_next: Option<String>,
+    /// Further recommendations continuation tokens (TV home shelves after the feed ends).
+    pub(crate) recs_more: Vec<String>,
     /// A bottom scroll already requested the next recommendations page.
     pub(crate) recs_more_requested: bool,
+    /// The last load-more page added only duplicates; fetch its next token in after_load.
+    pub(crate) recs_continue: bool,
+    /// YouTube's filter chips for Recommended (signed-in home feed), in server order.
+    pub(crate) rec_chips: Vec<account::BrowseChip>,
+    /// Index of the active Recommended filter chip, if the feed has chips.
+    pub(crate) rec_chip: Option<usize>,
     pub(crate) topics_changed: bool,
     /// Locally removed videos and blocked channels for Recommended.
     pub(crate) rec_filters: store::RecommendationFilters,
@@ -864,7 +872,11 @@ impl GpuTube {
             playlists: Browser::new(),
             recs: Load::Idle,
             recs_next: None,
+            recs_more: Vec::new(),
             recs_more_requested: false,
+            recs_continue: false,
+            rec_chips: Vec::new(),
+            rec_chip: None,
             topics_changed: false,
             rec_filters: store::RecommendationFilters::default(),
             rec_filters_loading: true,
@@ -935,7 +947,7 @@ impl GpuTube {
             picker_focus: cx.focus_handle(),
             root_focus,
             up_next: Vec::new(),
-            lower: Lower::Recommended,
+            lower: Lower::Description,
             show_keys: false,
             confirm_unsub: None,
             lower_full: false,
