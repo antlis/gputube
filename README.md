@@ -54,6 +54,7 @@ list, your playlists, your history, search and a player.
 
 ## What it does today
 
+- **Video left, menu right by default**: the player and Description/Comments sit on the left, menu tabs and lists on the right; **Settings → Appearance → Column layout** switches back to the previous menu-left layout.
 - **Custom recommendations** let you mix topics evenly and skip videos you've watched.
   Try **Settings → Recommendations → Custom topics**.
 - **Recommended search and filters**: filter the Recommended list as you type, and pick YouTube's own

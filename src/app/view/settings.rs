@@ -205,8 +205,15 @@ impl GpuTube {
                         let scrollbars = this.settings.scrollbars;
                         let tab_position = this.settings.tab_position;
                         let tabs = (this.settings.tab_position, this.settings.vertical_tabs);
+                        let column_layout = this.settings.column_layout;
                         set(&mut this.settings, i);
                         this.settings.save();
+                        if column_layout != this.settings.column_layout {
+                            this.layout_anim = None;
+                            this.sync_embed();
+                            cx.notify();
+                            return;
+                        }
                         if rendering != this.settings.video_rendering {
                             this.change_renderer(cx);
                             return;
@@ -1423,6 +1430,19 @@ impl GpuTube {
                 ),
             ));
         }
+        if show("Column layout", "column layout columns position swap left right video player menu tabs list order", Appearance) {
+            use store::ColumnLayout::*;
+            const LAYOUTS: [(&str, store::ColumnLayout); 2] = [("Video left", VideoLeft), ("Video right", VideoRight)];
+            sections[0].1.insert(0, keyed_setting_row(
+                choice_setting_key("Column layout"),
+                self.choice_row(
+                    "Column layout",
+                    LAYOUTS.iter().map(|(label, layout)| (label.to_string(), self.settings.column_layout == *layout)).collect(),
+                    |s, i| s.column_layout = LAYOUTS[i].1,
+                    cx,
+                ),
+            ));
+        }
         if show("Startup tab", "startup default tab left menu first tab launch open recommended subscriptions playlists history downloads watch later up next", General) {
             use store::StartupTab;
             const TABS: [(&str, StartupTab); 7] = [
@@ -1903,6 +1923,7 @@ mod tests {
         assert_eq!(option_page("SHOW", "Scrollbars"), Some(Appearance));
         assert_eq!(option_page("SHOW", "Tab position"), Some(Appearance));
         assert_eq!(option_page("SHOW", "Vertical tabs"), Some(Appearance));
+        assert_eq!(option_page("SHOW", "Column layout"), Some(Appearance));
         assert_eq!(option_page("SHOW", "Recommendations"), Some(Recommendations));
         for (label, _, _) in &QUICK_JUMP_TOGGLES {
             assert_eq!(option_page("QUICK JUMP", label), Some(QuickJump), "{label}");

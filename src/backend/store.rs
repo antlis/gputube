@@ -818,6 +818,24 @@ pub enum StartupTab {
     UpNext,
 }
 
+/// Which physical side holds the video player; the menu/list column takes the other side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColumnLayout {
+    /// Player and lower pane on the left, header tabs and menu list on the right (default).
+    #[default]
+    VideoLeft,
+    /// Header tabs and menu list on the left, player and lower pane on the right.
+    VideoRight,
+}
+
+impl ColumnLayout {
+    /// Whether the menu/list column is on the physical left (the previous layout).
+    pub fn menu_left(self) -> bool {
+        matches!(self, Self::VideoRight)
+    }
+}
+
 /// In-app preferences, written by gputube itself (~/.config/gputube/settings.json).
 /// Kept apart from config.toml so saving never rewrites the user's hand-edited file.
 #[derive(Clone, Serialize, Deserialize)]
@@ -825,6 +843,8 @@ pub enum StartupTab {
 pub struct Settings {
     /// Tab selected in the left column at startup (falls back to the first visible tab).
     pub startup_tab: StartupTab,
+    /// Which side the video player column sits on; the menu/list column takes the other.
+    pub column_layout: ColumnLayout,
     pub subscriptions: bool,
     pub playlists: bool,
     pub history: bool,
@@ -976,6 +996,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             startup_tab: StartupTab::default(),
+            column_layout: ColumnLayout::default(),
             subscriptions: true,
             playlists: true,
             history: true,
@@ -1199,6 +1220,18 @@ mod tests {
         assert_eq!(parsed.startup_tab, StartupTab::WatchLater);
         let legacy: Settings = serde_json::from_str(r#"{"vim":true}"#).unwrap();
         assert_eq!(legacy.startup_tab, StartupTab::Recommended);
+    }
+
+    #[test]
+    fn column_layout_round_trips_and_defaults_to_video_left() {
+        assert_eq!(Settings::default().column_layout, ColumnLayout::VideoLeft);
+        assert!(!ColumnLayout::VideoLeft.menu_left() && ColumnLayout::VideoRight.menu_left());
+        let parsed: Settings = serde_json::from_str(r#"{"column_layout":"video_right"}"#).unwrap();
+        assert_eq!(parsed.column_layout, ColumnLayout::VideoRight);
+        let saved = serde_json::to_string(&parsed).unwrap();
+        assert!(saved.contains(r#""column_layout":"video_right""#));
+        let legacy: Settings = serde_json::from_str(r#"{"vim":true}"#).unwrap();
+        assert_eq!(legacy.column_layout, ColumnLayout::VideoLeft);
     }
 
     #[test]

@@ -28,7 +28,7 @@ stay saved on this device whichever mode you choose.
 
 ## Browsing
 
-- **Left menu tabs**: the left column's tab row holds **Recommended**, **Subscriptions**,
+- **Left menu tabs**: the menu column's tab row (on the right by default) holds **Recommended**, **Subscriptions**,
   **Playlists**, **History**, **Downloads**, **Watch later** and **Up next** in that order
   (each shown when enabled and available; **Recommended** leads and is the default). **Up next**
   is always in the menu; **Watch later** needs a login or Local only and is off by default
@@ -101,7 +101,7 @@ stay saved on this device whichever mode you choose.
   outside a text field to play the link on the clipboard. Understands `watch?v=`, `youtu.be/`,
   `/shorts/`, `/live/` and `/embed/` links, with a start time from `t=` (`90`, `1m30s`). Channel
   links (`/@handle`, `/channel/UC…`, `/c/…`, `/user/…`) and playlist links (`/playlist?list=`)
-  open that channel or playlist in the left column.
+  open that channel or playlist in the menu column.
 - **Cast**: a button (and **T**) sends the playing video to another device by running a command you
   set up per target in `config.toml`, for example a TV box running mpv ([see below](integrations.md#cast-targets)).
 - **Subtitles**: subtitles are off by default. A CC button next to the player's other buttons
@@ -139,9 +139,10 @@ stay saved on this device whichever mode you choose.
 ## Playlists done right
 
 - **Save to playlist** opens a picker **with search**: type a few letters, press
-  Enter. On wide windows it docks in a right-hand column beside the video while the browsing
-  column collapses, so the video and its description/comments/recommendations stay visible; on
-  narrow windows it overlays the right column. It lists the playlists you can add to (what
+  Enter. On wide windows it takes the menu column's place on whichever side it sits (left or
+  right according to **Column layout**), keeping the player column's width and position
+  unchanged, so the video and its description/comments stay put; its × button or Escape
+  restores the menu. On narrow windows it overlays the player column. It lists the playlists you can add to (what
   YouTube's own Save menu offers) and Watch later, not the ones you only saved from other
   people; those stay in the Playlists tab. In Local only mode it lists your local playlists and
   Watch later instead.
@@ -242,9 +243,9 @@ stay saved on this device whichever mode you choose.
   mode), also while the pointer is over the video. Remembered between runs.
 - **In this video** in the player controls is a picker with **Chapters** and **Transcript** tabs
    for videos that have chapters: click one to jump there while keeping the picker open; the
-   current chapter is highlighted and kept in view. On wide windows it docks in a right-hand
-   column beside the video while the browsing column collapses (narrow windows overlay the right
-   column). Chapter rows show the title above its time. Chapter titles and times can be selected
+   current chapter is highlighted and kept in view. On wide windows it takes the menu column's
+   place on whichever side it sits without changing the player column's width or position (narrow
+   windows overlay the player column); its × button or Escape restores the menu. Chapter rows show the title above its time. Chapter titles and times can be selected
    and copied with Ctrl+C.
 - **Description tab** under the player (Settings → Browsing turns it off): the video's
   description, fetched when you open the tab. Timestamps in it (`12:34`, `1:02:03`) jump the
@@ -330,12 +331,17 @@ stay saved on this device whichever mode you choose.
   so without cookie login those controls are hidden and the tab notes that cookie login is needed.
   Signed-out and yt-dlp fallback cases show top-level comments where available, and failed
   pages/replies offer Retry.
+- **Column layout**: the video player and its Description/Comments pane are on the left, and the
+  menu tabs and lists on the right, by default. **Settings → Appearance → Column layout** switches
+  between **Video left** (default) and **Video right** (the previous menu-left layout) and saves
+  the choice for later launches.
 - **Responsive layout**: header tabs that don't fit move behind a `⋯` **More** chooser while
   the active tab stays visible; narrow headers shorten counts and hide secondary icons. The
-  selected row, tabs and lower-pane controls wrap instead of clipping. Collapsing the left or
-  right column leaves a 24 px restore rail with a chevron (`B` / `⇧B` also restores it).
-- **Cinematic viewing mode**: press `z` or the film button in the header to narrow the left
-  column to 28%, give the player the right column and fold the lower pane into an **Expand panel**
+  selected row, tabs and lower-pane controls wrap instead of clipping. Collapsing the physical
+  left or right column leaves a 24 px restore rail with a chevron (`B` / `⇧B` also restores it);
+  window buttons stay at the top-right in either column layout.
+- **Cinematic viewing mode**: press `z` or the film button in the header to narrow the menu
+  column to 28%, give the player the larger share and fold the lower pane into an **Expand panel**
   strip at the bottom; `E` expands or collapses it while in Cinematic. **Restore layout**
   (or `z` again) returns the previous split, tab, focus ring and list scroll position. It never
   writes the Cinematic sizes to settings or interrupts playback.
@@ -347,9 +353,9 @@ stay saved on this device whichever mode you choose.
   current time live in the video's right-click menu instead. Controls wrap as units in a narrow
   player column, and the title scales up in Cinematic.
 - **Resizable player**: drag the divider between the video and the lower pane anywhere, up to
-  the top; `E` gives the lower pane the whole right column and back; `⇧E` does the same for the player. The left column collapses too
-  (`B`, or drag its divider to the edge), and so does the right one (`⇧B`, or drag the divider
-  to the right edge).
+  the top; `E` gives the lower pane the whole player column and back; `⇧E` does the same for the
+  player. Either column can be collapsed (`B` hides the physical left column, `⇧B` the right one,
+  or drag the divider to its edge) and restored from its chevron rail.
 - **Hover controls**: move the pointer over the video and a YouTube-style bar appears: a seek
   line, then play/pause, previous/next, mute and volume and the time on the left, and ±10 s,
   subtitles (CC: filled while they show, like V), settings gear, picture-in-picture and
@@ -414,8 +420,8 @@ restarts the current video in place. The footer repeats that no app restart is n
 
 At the very bottom of the page, a **GitHub** button opens the project's page and the installed version is shown next to it. Labels, descriptions, status lines and shortcuts on the Settings page (and the welcome/login screens) can be selected with the mouse and copied with Ctrl+C.
 
-Window layout (column width, player height, Continue watching height) is set by dragging and
-remembered.
+Window layout (column width and side, player height, Continue watching height) is set by
+dragging or Settings → Appearance → Column layout, and remembered.
 
 
 ## Keyboard

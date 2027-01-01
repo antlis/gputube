@@ -17,7 +17,7 @@ impl GpuTube {
             links::Link::Time(secs) => self.seek_link(secs, cx),
             links::Link::Tag(tag) => {
                 self.query = tag;
-                self.left_collapsed = false;
+                self.menu_collapsed = false;
                 self.run_search(cx);
             }
             links::Link::Handle(handle) => self.open_link(yt::YtLink::Channel { url: format!("https://www.youtube.com/{handle}") }, cx),

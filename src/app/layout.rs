@@ -56,10 +56,9 @@ const SIDE_PICKER_MIN_W: f32 = 720.;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct LayoutMetrics {
     pub(crate) content_w: f32,
-    pub(crate) left_w: f32,
+    pub(crate) menu_w: f32,
+    pub(crate) player_w: f32,
     pub(crate) divider_w: f32,
-    pub(crate) right_w: f32,
-    pub(crate) picker_w: f32,
 }
 
 impl LayoutMetrics {
@@ -67,10 +66,9 @@ impl LayoutMetrics {
         let mix = |a: f32, b: f32| a + (b - a) * t;
         Self {
             content_w: other.content_w,
-            left_w: mix(self.left_w, other.left_w),
+            menu_w: mix(self.menu_w, other.menu_w),
             divider_w: mix(self.divider_w, other.divider_w),
-            right_w: mix(self.right_w, other.right_w),
-            picker_w: mix(self.picker_w, other.picker_w),
+            player_w: mix(self.player_w, other.player_w),
         }
     }
 }
@@ -125,55 +123,97 @@ fn shown_lower(current: Lower, tabs: &[Lower]) -> Lower {
     if tabs.contains(&current) { current } else { tabs.first().copied().unwrap_or(Lower::Description) }
 }
 
+/// Pane widths for the content area, independent of which physical side each pane takes.
+fn target_metrics(content_w: f32, menu_fraction: f32, menu_collapsed: bool, player_collapsed: bool, side_picker: bool) -> LayoutMetrics {
+    // A side picker takes the menu column's place at the same width, so the player never shifts.
+    if side_picker {
+        let menu_w = content_w * menu_fraction;
+        let divider_w = 5_f32.min((content_w - menu_w).max(0.));
+        return LayoutMetrics {
+            content_w,
+            menu_w,
+            divider_w,
+            player_w: (content_w - menu_w - divider_w).max(0.),
+        };
+    }
+    if menu_collapsed && player_collapsed {
+        let menu_w = COLLAPSED_RAIL_W.min(content_w);
+        let player_w = COLLAPSED_RAIL_W.min((content_w - menu_w).max(0.));
+        return LayoutMetrics { content_w, menu_w, player_w, divider_w: 0. };
+    }
+    if menu_collapsed {
+        let menu_w = COLLAPSED_RAIL_W.min(content_w);
+        return LayoutMetrics { content_w, menu_w, player_w: (content_w - menu_w).max(0.), divider_w: 0. };
+    }
+    if player_collapsed {
+        let player_w = COLLAPSED_RAIL_W.min(content_w);
+        return LayoutMetrics { content_w, menu_w: (content_w - player_w).max(0.), player_w, divider_w: 0. };
+    }
+    let menu_w = content_w * menu_fraction;
+    let divider_w = 5_f32.min((content_w - menu_w).max(0.));
+    LayoutMetrics {
+        content_w,
+        menu_w,
+        divider_w,
+        player_w: (content_w - menu_w - divider_w).max(0.),
+    }
+}
+
 impl GpuTube {
     pub(crate) fn side_picker_fits(content_w: f32) -> bool {
         content_w >= SIDE_PICKER_MIN_W
     }
 
-    pub(crate) fn side_picker_width(content_w: f32) -> f32 {
-        (content_w * 0.32).clamp(300., 400.).min(content_w)
+    pub(crate) fn target_layout_metrics(&self, content_w: f32, side_picker: bool) -> LayoutMetrics {
+        target_metrics(content_w, self.menu_fraction(), self.menu_collapsed, self.player_collapsed, side_picker)
     }
 
-    pub(crate) fn target_layout_metrics(&self, content_w: f32, side_picker: bool) -> LayoutMetrics {
-        if side_picker {
-            let picker_w = Self::side_picker_width(content_w);
-            let left_w = COLLAPSED_RAIL_W.min(content_w);
-            return LayoutMetrics {
-                content_w,
-                left_w,
-                divider_w: 0.,
-                right_w: (content_w - left_w - picker_w).max(0.),
-                picker_w,
-            };
+    /// Whether the menu/list column is on the physical left (the Video right layout).
+    pub(crate) fn menu_is_left(&self) -> bool {
+        self.settings.column_layout.menu_left()
+    }
+
+    /// Whether the physical left column is currently collapsed.
+    pub(crate) fn physical_left_collapsed(&self) -> bool {
+        if self.menu_is_left() { self.menu_collapsed } else { self.player_collapsed }
+    }
+
+    /// Whether the physical right column is currently collapsed.
+    pub(crate) fn physical_right_collapsed(&self) -> bool {
+        if self.menu_is_left() { self.player_collapsed } else { self.menu_collapsed }
+    }
+
+    /// Horizontal span `(left, right)` of the menu/list column inside the content area.
+    pub(crate) fn menu_column_span(&self, content_x: f32, content_w: f32) -> (f32, f32) {
+        if self.menu_collapsed || self.player_collapsed || self.picker_side {
+            return (content_x, content_x + content_w);
         }
-        if self.left_collapsed && self.right_collapsed {
-            let left_w = COLLAPSED_RAIL_W.min(content_w);
-            let right_w = COLLAPSED_RAIL_W.min((content_w - left_w).max(0.));
-            return LayoutMetrics { content_w, left_w, divider_w: 0., right_w, picker_w: 0. };
+        let menu_w = content_w * self.menu_fraction();
+        if self.menu_is_left() {
+            (content_x, content_x + menu_w)
+        } else {
+            (content_x + content_w - menu_w, content_x + content_w)
         }
-        if self.left_collapsed {
-            let left_w = COLLAPSED_RAIL_W.min(content_w);
-            return LayoutMetrics { content_w, left_w, divider_w: 0., right_w: (content_w - left_w).max(0.), picker_w: 0. };
+    }
+
+    /// X coordinate of the physical column divider, or the window edge when a column is hidden.
+    pub(crate) fn column_divider_x(&self, content_x: f32, content_w: f32) -> f32 {
+        if self.physical_left_collapsed() {
+            return content_x;
         }
-        if self.right_collapsed {
-            let right_w = COLLAPSED_RAIL_W.min(content_w);
-            return LayoutMetrics { content_w, left_w: (content_w - right_w).max(0.), divider_w: 0., right_w, picker_w: 0. };
+        if self.physical_right_collapsed() {
+            return content_x + content_w;
         }
-        let left_w = content_w * self.column_fraction();
-        let divider_w = 5_f32.min((content_w - left_w).max(0.));
-        LayoutMetrics {
-            content_w,
-            left_w,
-            divider_w,
-            right_w: (content_w - left_w - divider_w).max(0.),
-            picker_w: 0.,
+        if self.menu_is_left() {
+            content_x + content_w * self.menu_fraction()
+        } else {
+            content_x + content_w * (1. - self.menu_fraction())
         }
     }
 
     pub(crate) fn animate_layout_metrics(&mut self, window: &Window, target: LayoutMetrics) -> LayoutMetrics {
         if !self.settings.animations || self.settings.reduce_motion || self.dragging.is_some() {
             let was_animating = self.layout_anim.take().is_some();
-            self.closing_picker = None;
             self.last_layout = target;
             if was_animating {
                 window.request_animation_frame();
@@ -183,7 +223,6 @@ impl GpuTube {
         let resized = self.last_layout.content_w > 0. && (self.last_layout.content_w - target.content_w).abs() > 0.5;
         if self.last_layout.content_w <= 0. || resized {
             let was_animating = self.layout_anim.take().is_some();
-            self.closing_picker = None;
             self.last_layout = target;
             if was_animating {
                 window.request_animation_frame();
@@ -199,7 +238,6 @@ impl GpuTube {
         let Some(anim) = &self.layout_anim else { return target };
         if now.saturating_duration_since(anim.start).as_secs_f32() >= LAYOUT_ANIM_MS as f32 / 1000. {
             self.layout_anim = None;
-            self.closing_picker = None;
             // One settled frame releases the transition clip on the native video window.
             window.request_animation_frame();
             return target;
@@ -208,12 +246,12 @@ impl GpuTube {
         anim.visual(now)
     }
 
-    /// Column split currently in effect (Cinematic keeps the user's saved split untouched).
-    pub(crate) fn column_fraction(&self) -> f32 {
+    /// Menu/list column width fraction currently in effect (Cinematic keeps the user's saved split untouched).
+    pub(crate) fn menu_fraction(&self) -> f32 {
         if self.cinematic { CINEMATIC_SPLIT } else { self.settings.split }
     }
 
-    /// Player share of the right column when the lower pane is expanded.
+    /// Player share of the player column when the lower pane is expanded.
     pub(crate) fn player_fraction(&self) -> f32 {
         if self.cinematic { CINEMATIC_PLAYER } else { self.settings.player }
     }
@@ -225,8 +263,8 @@ impl GpuTube {
         self.settings.player = saved.player;
         self.lower_full = saved.lower_full;
         self.player_full = saved.player_full;
-        self.left_collapsed = saved.left_collapsed;
-        self.right_collapsed = saved.right_collapsed;
+        self.menu_collapsed = saved.menu_collapsed;
+        self.player_collapsed = saved.player_collapsed;
         self.tab = saved.tab;
         self.lower = saved.lower;
         self.kb_focus = saved.kb_focus;
@@ -261,8 +299,8 @@ impl GpuTube {
                 player: self.settings.player,
                 lower_full: self.lower_full,
                 player_full: self.player_full,
-                left_collapsed: self.left_collapsed,
-                right_collapsed: self.right_collapsed,
+                menu_collapsed: self.menu_collapsed,
+                player_collapsed: self.player_collapsed,
                 tab: self.tab,
                 lower: self.lower,
                 kb_focus: self.kb_focus,
@@ -274,8 +312,8 @@ impl GpuTube {
             });
             self.cinematic = true;
             self.cinematic_queue_open = false;
-            self.left_collapsed = false;
-            self.right_collapsed = false;
+            self.menu_collapsed = false;
+            self.player_collapsed = false;
             self.lower_full = false;
             self.player_full = false;
             self.notice = Some("Cinematic mode — z or Restore layout returns".into());
@@ -299,11 +337,11 @@ impl GpuTube {
     }
 
     /// Header tabs split into the ones that fit and the overflow chooser's entries.
-    pub(crate) fn header_tabs_layout(&self, left_px: f32) -> (Vec<(String, Tab)>, Vec<(String, Tab)>, bool) {
+    pub(crate) fn header_tabs_layout(&self, menu_px: f32) -> (Vec<(String, Tab)>, Vec<(String, Tab)>, bool) {
         let st = &self.settings;
         let auth = self.cfg.has_auth();
-        let narrow = left_px < 340.;
-        let compact_labels = left_px < 430.;
+        let narrow = menu_px < 340.;
+        let compact_labels = menu_px < 430.;
         let all: Vec<(String, Tab)> = self
             .tab_list()
             .into_iter()
@@ -349,8 +387,10 @@ impl GpuTube {
                 (label, tab)
             })
             .collect();
-        let icon_space = if narrow { 3. * 30. + 22. } else { 4. * 30. + 34. };
-        let avail = (left_px - icon_space).max(48.);
+        // With the menu column on the right, window controls share the header row.
+        let controls_space = if st.window_buttons && !cfg!(windows) && !self.menu_is_left() { 3. * 30. } else { 0. };
+        let icon_space = if narrow { 3. * 30. + 22. } else { 4. * 30. + 34. } + controls_space;
+        let avail = (menu_px - icon_space).max(48.);
         let total: f32 = all.iter().map(|(label, _)| header_tab_width(label)).sum();
         if total <= avail {
             return (all, Vec::new(), narrow);
@@ -417,22 +457,32 @@ impl GpuTube {
             )
     }
 
-    /// At most one column is hidden: hiding one brings the other back.
+    /// Hide or show whichever column sits physically on the left.
     pub(crate) fn toggle_left_collapsed(&mut self, cx: &mut Context<Self>) {
-        self.left_collapsed = !self.left_collapsed;
-        self.right_collapsed = false;
-        self.sync_embed();
-        cx.notify();
+        if self.menu_is_left() { self.toggle_menu_collapsed(cx); } else { self.toggle_player_collapsed(cx); }
     }
 
+    /// Hide or show whichever column sits physically on the right.
     pub(crate) fn toggle_right_collapsed(&mut self, cx: &mut Context<Self>) {
-        self.right_collapsed = !self.right_collapsed;
-        self.left_collapsed = false;
+        if self.menu_is_left() { self.toggle_player_collapsed(cx); } else { self.toggle_menu_collapsed(cx); }
+    }
+
+    /// At most one column is hidden: hiding one brings the other back.
+    pub(crate) fn toggle_menu_collapsed(&mut self, cx: &mut Context<Self>) {
+        self.menu_collapsed = !self.menu_collapsed;
+        self.player_collapsed = false;
         self.sync_embed();
         cx.notify();
     }
 
-    /// Give the lower pane the whole right column, or take it back. Nothing to do without a lower pane.
+    pub(crate) fn toggle_player_collapsed(&mut self, cx: &mut Context<Self>) {
+        self.player_collapsed = !self.player_collapsed;
+        self.menu_collapsed = false;
+        self.sync_embed();
+        cx.notify();
+    }
+
+    /// Give the lower pane the whole player column, or take it back. Nothing to do without a lower pane.
     pub(crate) fn toggle_lower_full(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let _ = window;
         if self.cinematic {
@@ -447,7 +497,7 @@ impl GpuTube {
         }
     }
 
-    /// Hide the lower pane so the player takes the whole right column, or bring it back.
+    /// Hide the lower pane so the player takes the whole player column, or bring it back.
     pub(crate) fn toggle_player_full(&mut self, cx: &mut Context<Self>) {
         if self.cinematic {
             self.toggle_cinematic_queue(cx);
@@ -498,7 +548,7 @@ impl GpuTube {
         self.lower = tab;
         self.cycle_lower = true;
         self.player_full = false;
-        self.right_collapsed = false;
+        self.player_collapsed = false;
         cx.notify();
     }
 
@@ -531,9 +581,11 @@ impl GpuTube {
         }
         match split {
             Split::Columns => {
-                self.left_collapsed = false;
-                self.right_collapsed = false;
-                self.settings.split = (self.settings.split + delta).clamp(0.2, 0.8);
+                self.menu_collapsed = false;
+                self.player_collapsed = false;
+                // `delta` grows the physical left column; `split` is the menu column's fraction.
+                let delta_menu = if self.menu_is_left() { delta } else { -delta };
+                self.settings.split = (self.settings.split + delta_menu).clamp(0.2, 0.8);
                 self.sync_embed();
             }
             Split::Player => {
@@ -558,8 +610,8 @@ impl GpuTube {
         self.tab_overflow_return = None;
         self.settings.split = 0.5;
         self.settings.player = 0.5;
-        self.left_collapsed = false;
-        self.right_collapsed = false;
+        self.menu_collapsed = false;
+        self.player_collapsed = false;
         self.player_full = false;
         self.lower_full = false;
         self.sync_embed();
@@ -618,17 +670,30 @@ mod tests {
     }
 
     #[test]
-    fn side_picker_width_is_bounded_and_interpolates_cleanly() {
+    fn column_metrics_keep_menu_fraction_and_collapse_or_picker_cleanly() {
+        let split = target_metrics(1000., 0.45, false, false, false);
+        assert_eq!((split.menu_w, split.divider_w, split.player_w), (450., 5., 545.));
+        let menu_hidden = target_metrics(1000., 0.45, true, false, false);
+        assert_eq!((menu_hidden.menu_w, menu_hidden.divider_w, menu_hidden.player_w), (24., 0., 976.));
+        let player_hidden = target_metrics(1000., 0.45, false, true, false);
+        assert_eq!((player_hidden.menu_w, player_hidden.divider_w, player_hidden.player_w), (976., 0., 24.));
+        let both_hidden = target_metrics(1000., 0.45, true, true, false);
+        assert_eq!((both_hidden.menu_w, both_hidden.player_w), (24., 24.));
+        // A side picker replaces the menu column in place: same split, even from a collapsed menu.
+        let replaced = target_metrics(1000., 0.45, true, false, true);
+        assert_eq!((replaced.menu_w, replaced.divider_w, replaced.player_w), (450., 5., 545.));
+        assert_eq!(replaced, split);
+    }
+
+    #[test]
+    fn layout_metrics_interpolate_cleanly() {
         assert!(!GpuTube::side_picker_fits(719.));
         assert!(GpuTube::side_picker_fits(720.));
-        assert_eq!(GpuTube::side_picker_width(720.), 300.);
-        assert_eq!(GpuTube::side_picker_width(4000.), 400.);
-        let from = LayoutMetrics { content_w: 1000., left_w: 450., divider_w: 5., right_w: 545., picker_w: 0. };
-        let to = LayoutMetrics { content_w: 1000., left_w: 0., divider_w: 0., right_w: 600., picker_w: 400. };
+        let from = LayoutMetrics { content_w: 1000., menu_w: 450., divider_w: 5., player_w: 545. };
+        let to = LayoutMetrics { content_w: 1000., menu_w: 24., divider_w: 0., player_w: 976. };
         assert_eq!(from.interpolate(to, 0.), from);
         assert_eq!(from.interpolate(to, 1.), to);
         let mid = from.interpolate(to, 0.5);
-        assert_eq!(mid.left_w + mid.divider_w + mid.right_w + mid.picker_w, 1000.);
-        assert_eq!(mid.picker_w, 200.);
+        assert_eq!(mid.menu_w + mid.divider_w + mid.player_w, 1000.);
     }
 }

@@ -90,10 +90,15 @@ impl Render for GpuTube {
             || self.tabs_anim.is_some()
             || layout_anim_before
             || self.layout_anim.is_some();
-        let left_px = layout_target.left_w;
+        let menu_w = layout_target.menu_w;
         // The row is tab_list() in order, the same order the number keys use. Signed in, Settings
         // is the gear on the right instead of a tab.
-        let (tabs, hidden_tabs, narrow_header) = self.header_tabs_layout(left_px);
+        let (tabs, hidden_tabs, narrow_header) = self.header_tabs_layout(menu_w);
+        let menu_left = self.menu_is_left();
+        // Windows already has a title bar; a second row of window buttons just duplicates it.
+        let show_window_controls = self.settings.window_buttons && !cfg!(windows);
+        let header_controls = (show_window_controls && !menu_left).then(|| self.render_window_controls(cx));
+        let player_controls = (show_window_controls && menu_left).then(|| self.render_window_controls(cx));
         let overflow_tip = format!(
             "More tabs: {}",
             hidden_tabs.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>().join(", ")
@@ -416,6 +421,7 @@ impl Render for GpuTube {
 
         // Search mode includes the filter panel; the normal header keeps its fixed height.
         let header = if self.searching { header.flex_none() } else { header.h(px(HEADER_H)).flex_none() };
+        let header = header.children(header_controls.map(|controls| controls.h_full()));
         let header_bar = if self.tab_loading() {
             loading_bar("list-loading").into_any_element()
         } else {
@@ -434,9 +440,9 @@ impl Render for GpuTube {
                 .text_color(themed(TEXT))
                 .children(self.tools_missing.iter().map(|line| div().child(line.clone())))
         });
-        let show_left_rail = (self.left_collapsed || side_picker) && layout.left_w <= 25.5;
-        let show_right_rail = self.right_collapsed && !side_picker && layout.right_w <= 25.5;
-        let left = div()
+        let menu_rail = self.menu_collapsed && layout.menu_w <= 25.5;
+        let player_rail = self.player_collapsed && !side_picker && layout.player_w <= 25.5;
+        let menu = div()
             .flex()
             .flex_col()
             .min_w_0()
@@ -447,22 +453,11 @@ impl Render for GpuTube {
             .child(header_bar)
             .child(div().flex().flex_col().flex_1().min_h_0().child(self.render_list(window, cx)))
 ;
-        let player_w = layout.right_w;
+        let player_w = layout.player_w;
         let player = div().flex().flex_col().min_h_0().child(self.render_player(player_w, cx));
-        let right = div().relative().flex().flex_col().size_full().min_w_0().bg(themed(PANEL));
-        // Windows already has a title bar; a second row of window buttons just duplicates it.
-        let right = if self.settings.window_buttons && !cfg!(windows) {
-            let control = |id: &'static str, icon: &'static str, tooltip: &'static str, hover: u32, color: u32| {
-                div()
-                    .id(id)
-                    .p(px(7.))
-                    .rounded_md()
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(themed(hover)))
-                    .child(svg().path(icons::path(icon)).size(px(14.)).text_color(themed(color)))
-                    .tooltip(tip(tooltip))
-            };
-            right.child(
+        let mut player_col = div().relative().flex().flex_col().size_full().min_w_0().bg(themed(PANEL));
+        if let Some(controls) = player_controls {
+            player_col = player_col.child(
                 div()
                     .flex()
                     .justify_end()
@@ -472,13 +467,10 @@ impl Render for GpuTube {
                     .px_2()
                     .border_b_1()
                     .border_color(themed(BORDER))
-                    .child(control("win-min", "minimize", "Minimize", HOVER, MUTED).on_click(|_, window, _| window.minimize_window()))
-                    .child(control("win-max", "maximize", "Maximize", HOVER, MUTED).on_click(|_, window, _| window.zoom_window()))
-                    .child(control("win-close", "close", "Close", ACCENT, ON_ACCENT).on_click(cx.listener(|this, _, window, cx| this.request_close(window, cx)))),
-            )
-        } else {
-            right
-        };
+                    .child(controls),
+            );
+        }
+        let right = player_col;
         let show_comments = self.comments_on();
         let show_desc = self.description_on();
         let has_lower = show_comments || show_desc;
@@ -594,35 +586,60 @@ impl Render for GpuTube {
         let welcome = self.welcome_visible().then(|| self.render_welcome(window, cx));
         let show_tabs = self.workspace_tabs_visible();
         let tabs = show_tabs.then(|| self.workspace_tab_strip(cx));
+        let menu_rail_pane = div()
+            .id(if menu_left { "show-left-pane" } else { "show-right-pane" })
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(themed(PANEL))
+            .when(menu_left, |d| d.border_r_1().border_color(themed(BORDER)))
+            .when(!menu_left, |d| d.border_l_1().border_color(themed(BORDER)))
+            .cursor_pointer()
+            .hover(|d| d.bg(themed(HOVER)))
+            .child(svg().path(icons::path(if menu_left { "chevron-right" } else { "chevron-left" })).size(px(14.)).text_color(themed(MUTED)))
+            .tooltip(tip(if menu_left { "Show left column (b)" } else { "Show right column (B)" }))
+            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_menu_collapsed(cx));
+        let player_left = !menu_left;
+        let player_rail_pane = div()
+            .id(if player_left { "show-left-pane" } else { "show-right-pane" })
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(themed(PANEL))
+            .when(player_left, |d| d.border_r_1().border_color(themed(BORDER)))
+            .when(!player_left, |d| d.border_l_1().border_color(themed(BORDER)))
+            .cursor_pointer()
+            .hover(|d| d.bg(themed(HOVER)))
+            .child(svg().path(icons::path(if player_left { "chevron-right" } else { "chevron-left" })).size(px(14.)).text_color(themed(MUTED)))
+            .tooltip(tip(if player_left { "Show left column (b)" } else { "Show right column (B)" }))
+            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_player_collapsed(cx));
+        let picker_pane = side_picker.then(|| {
+            let picker = self.picker.expect("side picker is open");
+            div()
+                .id("picker-side-panel")
+                .size_full()
+                .child(self.render_picker(picker, window, cx, true))
+                .into_any_element()
+        });
+        let menu_pane = if let Some(pane) = picker_pane {
+            pane
+        } else if menu_rail {
+            menu_rail_pane.into_any_element()
+        } else {
+            menu.into_any_element()
+        };
+        let player_pane = if player_rail { player_rail_pane.into_any_element() } else { right.into_any_element() };
+        let (left_pane, left_w, right_pane, right_w) = if menu_left {
+            (menu_pane, layout.menu_w, player_pane, layout.player_w)
+        } else {
+            (player_pane, layout.player_w, menu_pane, layout.menu_w)
+        };
         let mut main = div().flex().flex_1().min_w_0().min_h_0();
-        if layout.left_w > 0.5 {
-            let child = if show_left_rail {
-                div()
-                    .id("show-left-pane")
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(themed(PANEL))
-                    .border_r_1()
-                    .border_color(themed(BORDER))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(themed(HOVER)))
-                    .child(svg().path(icons::path("chevron-right")).size(px(14.)).text_color(themed(MUTED)))
-                    .tooltip(tip(if side_picker { "Show left column and close picker" } else { "Show left column (b)" }))
-                    .on_click_hinted(&self.hint_reg(), cx, move |this, _, window, cx| {
-                        if side_picker {
-                            this.close_picker(window, cx);
-                        } else {
-                            this.toggle_left_collapsed(cx);
-                        }
-                    })
-                    .into_any_element()
-            } else {
-                left.into_any_element()
-            };
+        if left_w > 0.5 {
             main = main.child(
-                div().flex_none().w(px(layout.left_w)).h_full().overflow_hidden().child(child),
+                div().flex_none().w(px(left_w)).h_full().overflow_hidden().child(left_pane),
             );
         }
         if layout.divider_w > 0.5 {
@@ -631,48 +648,10 @@ impl Render for GpuTube {
                     .child(divider("split-columns", Split::Columns, cx)),
             );
         }
-        if layout.right_w > 0.5 {
-            let child = if show_right_rail {
-                div()
-                    .id("show-right-pane")
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(themed(PANEL))
-                    .border_l_1()
-                    .border_color(themed(BORDER))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(themed(HOVER)))
-                    .child(svg().path(icons::path("chevron-left")).size(px(14.)).text_color(themed(MUTED)))
-                    .tooltip(tip("Show right column (B)"))
-                    .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.toggle_right_collapsed(cx))
-                    .into_any_element()
-            } else {
-                right.into_any_element()
-            };
+        if right_w > 0.5 {
             main = main.child(
-                div().flex_none().w(px(layout.right_w)).h_full().overflow_hidden().child(child),
+                div().flex_none().w(px(right_w)).h_full().overflow_hidden().child(right_pane),
             );
-        }
-        if layout.picker_w > 0.5 {
-            if let Some(picker) = self.picker.or(self.closing_picker) {
-                let panel = self.render_picker(picker, window, cx, true);
-                let panel_w = Self::side_picker_width(content_w);
-                main = main.child(
-                    div()
-                        .id("picker-side-panel")
-                        .flex_none()
-                        .w(px(layout.picker_w))
-                        .h_full()
-                        .flex()
-                        .justify_end()
-                        .overflow_hidden()
-                        .border_l_1()
-                        .border_color(themed(BORDER))
-                        .child(div().flex_none().w(px(panel_w)).h_full().child(panel)),
-                );
-            }
         }
         let vertical = self.settings.tab_position.vertical();
         let after = matches!(self.settings.tab_position, store::TabPosition::Bottom | store::TabPosition::Right);
@@ -745,10 +724,18 @@ impl Render for GpuTube {
                     Split::Columns => {
                         // Dragged to an edge: hide that column, keeping the width for later.
                         let at = (f32::from(e.position.x) - content_x) / content_w.max(1.);
-                        this.left_collapsed = at < 0.08;
-                        this.right_collapsed = at > 0.92;
-                        if !this.left_collapsed && !this.right_collapsed {
-                            this.settings.split = at.clamp(0.2, 0.8);
+                        let left_collapsed = at < 0.08;
+                        let right_collapsed = at > 0.92;
+                        if this.menu_is_left() {
+                            this.menu_collapsed = left_collapsed;
+                            this.player_collapsed = right_collapsed;
+                        } else {
+                            this.player_collapsed = left_collapsed;
+                            this.menu_collapsed = right_collapsed;
+                        }
+                        if !left_collapsed && !right_collapsed {
+                            let menu_fraction = if this.menu_is_left() { at } else { 1. - at };
+                            this.settings.split = menu_fraction.clamp(0.2, 0.8);
                         }
                         this.sync_embed();
                     }
@@ -786,6 +773,28 @@ impl Render for GpuTube {
 }
 
 impl GpuTube {
+    /// Minimize / maximize / close, at the top-right of the window (in the menu header when
+    /// the menu column is on the right, otherwise in the player column's top row).
+    pub(crate) fn render_window_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let control = |id: &'static str, icon: &'static str, tooltip: &'static str, hover: u32, color: u32| {
+            div()
+                .id(id)
+                .p(px(7.))
+                .rounded_md()
+                .cursor_pointer()
+                .hover(move |d| d.bg(themed(hover)))
+                .child(svg().path(icons::path(icon)).size(px(14.)).text_color(themed(color)))
+                .tooltip(tip(tooltip))
+        };
+        div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .child(control("win-min", "minimize", "Minimize", HOVER, MUTED).on_click(|_, window, _| window.minimize_window()))
+            .child(control("win-max", "maximize", "Maximize", HOVER, MUTED).on_click(|_, window, _| window.zoom_window()))
+            .child(control("win-close", "close", "Close", ACCENT, ON_ACCENT).on_click(cx.listener(|this, _, window, cx| this.request_close(window, cx))))
+    }
+
     /// The video area: thumbnail underneath, mpv's embedded window placed on top of it.
     pub(crate) fn screen(&mut self, video: &Video, full: bool, cx: &mut Context<Self>) -> gpui::Div {
         let mut screen = div()

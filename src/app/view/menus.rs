@@ -8,8 +8,8 @@ impl GpuTube {
         let many = targets.len() > 1;
         const MENU_W: f32 = 220.;
         let (content_x, content_y, content_w, content_h) = self.workspace_content_bounds(window);
-        let column_right = if self.left_collapsed || self.right_collapsed { content_x + content_w } else { content_x + self.column_fraction() * content_w };
-        let left = f32::from(pos.x).min(column_right - MENU_W - 8.).max(content_x + 8.);
+        let (column_left, column_right) = self.menu_column_span(content_x, content_w);
+        let left = f32::from(pos.x).min(column_right - MENU_W - 8.).max(column_left + 8.);
         let content_bottom = content_y + content_h;
         let top = f32::from(pos.y).min(content_bottom - 48. - 28. - 36. * (targets.len() + 11) as f32).max(content_y + 8.);
         let play_group = group.clone();
@@ -520,8 +520,12 @@ impl GpuTube {
         };
         let anchor_list_max = (ROW_H * 5.5).min((avail - anchor_fixed - PAD).max(ROW_H));
         let anchor_h = (PAD + anchor_fixed + if show_save { anchor_list_max } else { 0. }).min(avail);
-        let column_right = if over_player { content_x + content_w } else { content_x + self.column_fraction() * content_w };
-        let left = f32::from(pos.x).min(column_right - MENU_W - 8.).max(content_x + 8.);
+        let (column_left, column_right) = if over_player {
+            (content_x, content_x + content_w)
+        } else {
+            self.menu_column_span(content_x, content_w)
+        };
+        let left = f32::from(pos.x).min(column_right - MENU_W - 8.).max(column_left + 8.);
         let top = f32::from(pos.y).min(content_bottom - anchor_h - EDGE).max(content_y + 8.);
         let (v_copy, v_queue, v_later, v_separate) = (video.clone(), video.clone(), video.clone(), video.clone());
         let (v_new_tab, v_new_tab_queue) = (video.clone(), self.menu_queue.clone());
@@ -1139,9 +1143,9 @@ impl GpuTube {
         let content_bottom = (content_y + content_h).min(win_h);
         let list_max = (ROW_H * 5.5).min(content_bottom - content_y - FIXED_H - EDGE).max(ROW_H);
         let list_h = (group_rows.len() as f32 * ROW_H).max(ROW_H).min(list_max);
-        // Stay inside the left column: the video is a native window drawn over everything on its side.
-        let column_right = if self.left_collapsed || self.right_collapsed { content_x + content_w } else { content_x + self.column_fraction() * content_w };
-        let left = f32::from(pos.x).min(column_right - MENU_W - 8.).max(content_x + 8.);
+        // Stay inside the menu column: the video is a native window drawn over everything on its side.
+        let (column_left, column_right) = self.menu_column_span(content_x, content_w);
+        let left = f32::from(pos.x).min(column_right - MENU_W - 8.).max(column_left + 8.);
         // Too short a window for every row: the menu itself scrolls too.
         let avail = (content_bottom - content_y - EDGE - 8.).max(ROW_H * 4.);
         let top = f32::from(pos.y).min(content_bottom - (FIXED_H + list_h).min(avail) - EDGE).max(content_y + 8.);

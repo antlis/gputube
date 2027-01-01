@@ -30,9 +30,9 @@ Comfortable densities, and verifies the design foundations in real pixels:
 - workspace tabs: Ctrl-click opens a video in a new tab, the top strip appears with multiple tabs,
   Ctrl+Tab restores pages/videos, the all-tabs popover and mouse close/reopen work, and an
   auto-hiding left rail expands on hover;
-- side-picker layout: on a wide window Save to playlist docks beside the still-visible video,
-  hides the browsing column, and restores both after Escape; animations are enabled for this
-  case and the layout still settles correctly;
+- side-picker layout: on a wide window Save to playlist replaces the menu column on either
+  side, keeps the player column's width and position fixed, and restores the menu after
+  Escape; animations are enabled for this case and the layout still settles correctly;
 - comments: Creator badges, verified/creator-heart markers and sort controls render, like/dislike
   reactions and top-level/reply posting write the expected InnerTube actions/params, Load more
   comments appends a page, View replies expands and hides nested replies, Load more replies
@@ -187,7 +187,7 @@ def write_comments_fixture(root):
     }))
 
 
-def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, extra_history=0, reduce_motion=True, with_channels=False, with_live=False, tab_position="top", vertical_tabs="compact", with_comments=False, with_downloads=False, subscriptions=False, recommendations=False, watch_later_tab=False, startup_tab=None, history=True):
+def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, extra_history=0, reduce_motion=True, with_channels=False, with_live=False, tab_position="top", vertical_tabs="compact", with_comments=False, with_downloads=False, subscriptions=False, recommendations=False, watch_later_tab=False, startup_tab=None, history=True, column_layout="video_right"):
     cfg = root / "XDG_CONFIG_HOME/gputube"
     cfg.mkdir(parents=True)
     settings = dict(
@@ -202,6 +202,8 @@ def write_fixture(root, theme, compact=True, with_playlists=False, split=0.45, e
     )
     if startup_tab:
         settings["startup_tab"] = startup_tab
+    if column_layout is not None:
+        settings["column_layout"] = column_layout
     (cfg / "settings.json").write_text(json.dumps(settings))
     data = root / "XDG_DATA_HOME/gputube"
     data.mkdir(parents=True)
@@ -271,7 +273,8 @@ class Session:
                  tab_position="top", vertical_tabs="compact", with_comments=False, comments_cookie=True,
                  with_downloads=False, screen=SCREEN, slow_history=False, args=(), extra_env=None,
                  subscriptions=False, recommendations=False, watch_later_tab=False, startup_tab=None, offline=False,
-                 signed_in=False, recs_fixture=None, recs_thumbs=None, history=True, posted=None):
+                 signed_in=False, recs_fixture=None, recs_thumbs=None, history=True, posted=None,
+                 column_layout="video_right"):
         self.root = root
         self.theme = theme
         self.compact = compact
@@ -296,6 +299,7 @@ class Session:
         self.recs_thumbs = recs_thumbs
         self.history = history
         self.posted = posted
+        self.column_layout = column_layout
         self.screen = screen
         self.slow_history = slow_history
         self.args = list(args)
@@ -339,7 +343,7 @@ class Session:
                       self.reduce_motion, self.with_channels, self.with_live,
                       self.tab_position, self.vertical_tabs, self.with_comments, self.with_downloads,
                       self.subscriptions, self.recommendations, self.watch_later_tab, self.startup_tab,
-                      self.history)
+                      self.history, self.column_layout)
         if self.posted is not None:
             (root / "XDG_DATA_HOME/gputube/posted.json").write_text(json.dumps(self.posted))
         if self.offline:
@@ -1410,7 +1414,7 @@ def run_settings_case(theme, root, out_dir):
                 time.sleep(0.25)
                 screenshots.append(session.save(f"{session.label}-appearance.png"))
                 assert not saved().get("reduce_motion"), f"{theme}-settings: reduce_motion started on"
-                session.click_client(544, 781)
+                session.click_client(544, 832)
                 wait(lambda: saved().get("reduce_motion") is True, timeout=3)
                 screenshots.append(session.save(f"{session.label}-motion-on.png"))
 
@@ -1797,6 +1801,146 @@ def run_tabs_case(theme, root, out_dir):
                 wait(strip_hidden, timeout=5)
                 wait(lambda: right_green() < 3000, timeout=5)
                 shot("closed")
+            except Exception:
+                screenshots.append(session.save(f"{label}-failed.png"))
+                raise
+    except Exception as e:
+        case["status"] = "failed"
+        case["error"] = f"{type(e).__name__}: {e}"
+    return case
+
+
+def run_column_layout_case(theme, root, out_dir):
+    """Video-left/menu-right default, Column layout setting, physical rails and docked picker."""
+    palette = THEMES[theme]
+    screenshots = []
+    label = f"{theme}-column-layout"
+    case = dict(name=label, title=f"{theme.capitalize()} swapped column layout and Column layout setting",
+                status="passed", duration_ms=0, screenshots=screenshots, video=None, video_preview=None)
+    # No column_layout key: the app default must be Video left.
+    session = Session(root, theme, out_dir, True, with_playlists=True, label=label, split=0.45,
+                      column_layout=None)
+    try:
+        with session:
+            try:
+                def shot(name):
+                    screenshots.append(session.save(f"{label}-{name}.png"))
+
+                def saved():
+                    try:
+                        return json.loads((root / "XDG_CONFIG_HOME/gputube/settings.json").read_text())
+                    except (OSError, ValueError):
+                        return {}
+
+                def divider():
+                    return vertical_divider(session, session.capture(), palette["BORDER"])
+
+                def left_right_panes():
+                    data = session.capture()
+                    return (session.png(data, 20, session.h - 20),
+                            session.png(data, session.w - 20, session.h - 20))
+
+                def is_green(c):
+                    return c[1] > 100 and c[1] > c[0] * 1.8 and c[1] > c[2] * 1.8
+
+                def green_in(x0, x1, y0=60, y1=420):
+                    return count_matching(session.capture(), session.w, session.h, is_green, x0, y0, x1, y1)
+
+                default_divider = int(session.w * 0.55)
+                wait(lambda: (lambda p: near(p[0], palette["PANEL"], 2) and near(p[1], palette["BG"], 2))(left_right_panes()), timeout=8)
+                count, x = wait(lambda: (lambda c: c if c[0] >= 500 and abs(c[1] - default_divider) <= 12 else None)(divider()), timeout=8)
+                assert near(left_right_panes()[0], palette["PANEL"], 2) and near(left_right_panes()[1], palette["BG"], 2), \
+                    f"{label}: player should be left and menu right by default"
+                # History sits in the right menu column.
+                session.key("2")
+                red = wait(lambda: bbox(session.capture(), session.w, session.h,
+                                        lambda c: abs(c[0] - 204) <= 15 and abs(c[1] - 51) <= 12 and abs(c[2] - 68) <= 12,
+                                        default_divider, 90, session.w, session.h), timeout=8)
+                assert red and red[4] >= 800, f"{label}: History list missing from the right column ({red})"
+                shot("default")
+
+                # B hides physical left (player); Shift+B hides physical right (menu).
+                session.key("b")
+                wait(lambda: divider()[0] < 100, timeout=8)
+                assert near(session.png(session.capture(), 10, session.h - 10), palette["PANEL"], 2), \
+                    f"{label}: left player restore rail missing"
+                shot("player-hidden")
+                session.key("b")
+                wait(lambda: (lambda c: c[0] >= 500 and abs(c[1] - default_divider) <= 12)(divider()), timeout=8)
+                session.key("shift+b")
+                wait(lambda: divider()[0] < 100, timeout=8)
+                assert near(session.png(session.capture(), session.w - 10, session.h - 10), palette["PANEL"], 2), \
+                    f"{label}: right menu restore rail missing"
+                shot("menu-hidden")
+                session.key("shift+b")
+                wait(lambda: (lambda c: c[0] >= 500 and abs(c[1] - default_divider) <= 12)(divider()), timeout=8)
+
+                # Save picker replaces the right menu column; the left player keeps its width.
+                def first_green_row():
+                    data = session.capture()
+                    for y in range(90, min(session.h - 40, 520)):
+                        count = sum(1 for x in range(default_divider + 8, min(default_divider + 130, session.w))
+                                    if is_green(session.png(data, x, y)))
+                        if count > 45:
+                            return y
+                    return None
+
+                row_y = wait(first_green_row, timeout=8) + 20
+                session.click_client(default_divider + 45, row_y)
+                wait(lambda: green_in(20, default_divider - 20) > 12000, timeout=8)
+                session.key("ctrl+k")
+                time.sleep(0.25)
+                for ch in "save to playlist":
+                    session.key("space" if ch == " " else ch)
+                time.sleep(0.3)
+                session.key("Return")
+                wait(lambda: near(session.png(session.capture(), session.w - 20, session.h - 20), palette["PANEL"], 2)
+                     and count_matching(session.capture(), session.w, session.h,
+                                        lambda c: near(c, palette["ACCENT"], 5),
+                                        default_divider, 0, session.w, 48) < 40, timeout=8)
+                # Player width and divider stay put; no collapsed-menu rail appears.
+                wait(lambda: (lambda c: c[0] >= 500 and abs(c[1] - default_divider) <= 12)(divider()), timeout=8)
+                assert green_in(20, default_divider - 20) > 12000, f"{label}: player should stay visible beside the picker"
+                assert count_matching(session.capture(), session.w, session.h,
+                                      lambda c: near(c, palette["BORDER"], 5),
+                                      20, 80, 28, session.h - 30) < 300, \
+                    f"{label}: no collapsed-menu rail should appear while the picker is open"
+                shot("picker")
+                session.key("Escape")
+                wait(lambda: count_matching(session.capture(), session.w, session.h,
+                                            lambda c: near(c, palette["ACCENT"], 5),
+                                            default_divider, 0, session.w, 48) > 40, timeout=8)
+                wait(lambda: green_in(20, default_divider - 20) > 12000, timeout=8)
+                wait(lambda: (lambda c: c[0] >= 500 and abs(c[1] - default_divider) <= 12)(divider()), timeout=8)
+
+                # Settings -> Appearance -> Column layout switches to Video right and persists.
+                session.key("ctrl+k")
+                time.sleep(0.25)
+                for ch in "column layout":
+                    session.key("space" if ch == " " else ch)
+                time.sleep(0.3)
+                session.key("Return")
+                pill = wait(lambda: bbox(session.capture(), session.w, session.h,
+                                         lambda c: near(c, palette["ACCENT"], 5),
+                                         default_divider + 10, 240, session.w, 280), timeout=8)
+                session.click_client(pill[2] + 45, (pill[1] + pill[3]) // 2)  # Video right
+                wait(lambda: saved().get("column_layout") == "video_right", timeout=4)
+                old_divider = int(session.w * 0.45)
+                wait(lambda: (lambda c: c[0] >= 500 and abs(c[1] - old_divider) <= 12)(divider()), timeout=8)
+                assert near(session.png(session.capture(), session.w - 20, session.h - 20), palette["PANEL"], 2), \
+                    f"{label}: player did not move to the right"
+                shot("video-right")
+
+                # Choosing Video left switches back and saves the default.
+                pill = wait(lambda: bbox(session.capture(), session.w, session.h,
+                                         lambda c: near(c, palette["ACCENT"], 5),
+                                         old_divider - 200, 240, old_divider, 280), timeout=8)
+                session.click_client(pill[0] - 45, (pill[1] + pill[3]) // 2)  # Video left
+                wait(lambda: saved().get("column_layout") == "video_left", timeout=4)
+                wait(lambda: (lambda c: c[0] >= 500 and abs(c[1] - default_divider) <= 12)(divider()), timeout=8)
+                assert near(session.png(session.capture(), 20, session.h - 20), palette["PANEL"], 2), \
+                    f"{label}: player did not move back to the left"
+                shot("video-left")
             except Exception:
                 screenshots.append(session.save(f"{label}-failed.png"))
                 raise
@@ -2548,11 +2692,11 @@ def run_downloads_case(theme, root, out_dir):
 
 
 def run_side_picker_case(theme, root, out_dir):
-    """Wide pickers dock beside the video, hide the browsing column, and restore on close."""
+    """Wide pickers replace the menu column in place, keep the player column fixed, and restore on close."""
     palette = THEMES[theme]
     screenshots = []
     label = f"{theme}-side-picker"
-    case = dict(name=label, title=f"{theme.capitalize()} docked side picker and layout animations", status="passed",
+    case = dict(name=label, title=f"{theme.capitalize()} side picker replaces the menu column", status="passed",
                 duration_ms=0, screenshots=screenshots, video=None, video_preview=None)
     session = Session(root, theme, out_dir, True, with_playlists=True, label=label, reduce_motion=False)
     try:
@@ -2580,13 +2724,15 @@ def run_side_picker_case(theme, root, out_dir):
                     return count_matching(session.capture(), session.w, session.h,
                                           lambda c: near(c, palette["ACCENT"], 6), 0, 0, x1, 48)
 
-                def picker_open(border_x):
-                    # Browsing tabs collapsed and the 24 px restore rail painted: the picker is
-                    # really open, not just the quick-jump backdrop showing.
-                    return (tab_accent(min(500, border_x - 20)) < 40 and
+                left_w = int(session.w * 0.45)
+
+                def picker_open(menu_w):
+                    # Menu tabs gone and the divider still at the unchanged split: the picker
+                    # replaced the menu column, not the quick-jump backdrop showing.
+                    return (tab_accent(menu_w) < 40 and
                             count_matching(session.capture(), session.w, session.h,
                                            lambda c: near(c, palette["BORDER"], 5),
-                                           20, 80, 28, session.h - 30) > 300)
+                                           menu_w - 4, 80, menu_w + 5, session.h - 30) > 300)
 
                 time.sleep(0.8)
                 session.key("2")
@@ -2602,43 +2748,36 @@ def run_side_picker_case(theme, root, out_dir):
                     session.key("space" if ch == " " else ch)
                 time.sleep(0.3)
                 session.key("Return")
-                panel_w = max(300, min(400, int(session.w * 0.32)))
-                border_x = session.w - panel_w
-                wait(lambda: picker_open(border_x), timeout=6)
+                wait(lambda: picker_open(left_w), timeout=6)
                 time.sleep(0.2)
                 shot("open")
-                # The video stays mounted in the left/main column while the browsing list is gone.
-                assert green_in(20, border_x - 20) > 12000, \
+                # The video stays in the unchanged right player column while the picker takes the menu side.
+                assert green_in(left_w + 20, session.w) > 12000, \
                     f"{label}: video square should stay visible beside the picker"
-                assert tab_accent(min(500, border_x - 20)) < 40, \
-                    f"{label}: browsing tabs should collapse while the picker is open"
-                borders = count_matching(session.capture(), session.w, session.h,
-                                         lambda c: near(c, palette["BORDER"], 5),
-                                         border_x - 4, 80, border_x + 5, session.h - 30)
-                assert borders > 300, f"{label}: docked picker border missing ({borders} px)"
-                assert green_in(border_x + 10, session.w) < 1500, \
-                    f"{label}: picker should not cover the video"
+                assert tab_accent(left_w) < 40, \
+                    f"{label}: menu tabs should be replaced by the picker"
+                assert green_in(20, left_w - 20) < 1500, \
+                    f"{label}: picker should replace the menu list, not cover the video"
                 rail = count_matching(session.capture(), session.w, session.h,
                                       lambda c: near(c, palette["BORDER"], 5),
                                       20, 80, 28, session.h - 30)
-                assert rail > 300, f"{label}: collapsed browsing-rail border missing ({rail} px)"
+                assert rail < 300, f"{label}: no collapsed-menu rail should appear while the picker is open ({rail} px)"
 
-                # Clicking the collapsed rail brings the browsing tabs back and closes the picker.
-                left_w = int(session.w * 0.45)
-                session.click_client(12, session.h // 2)
+                # Escape closes the picker, restores the menu and leaves the player column unchanged.
+                session.key("Escape")
                 wait(lambda: tab_accent(left_w) > 80, timeout=5)
                 shot("closed")
                 assert green_in(left_w + 20, session.w) > 12000, \
                     f"{label}: video should remain visible after closing the picker"
 
-                # Reopen and close with Escape: no collapse rail click required.
+                # Reopening and closing with Escape behaves the same.
                 session.key("ctrl+k")
                 time.sleep(0.25)
                 for ch in "save to playlist":
                     session.key("space" if ch == " " else ch)
                 time.sleep(0.3)
                 session.key("Return")
-                wait(lambda: picker_open(border_x), timeout=6)
+                wait(lambda: picker_open(left_w), timeout=6)
                 time.sleep(0.2)
                 session.key("Escape")
                 wait(lambda: tab_accent(left_w) > 80, timeout=5)
@@ -2698,7 +2837,7 @@ def run_vertical_tabs_case(theme, root, out_dir):
                 time.sleep(0.3)
                 session.key("Return")
                 time.sleep(0.7)
-                session.click_client(322, 287)  # Appearance → Tab position → Top
+                session.click_client(322, 340)  # Appearance → Tab position → Top
                 wait(lambda: count_matching(session.capture(), session.w, session.h,
                                             lambda c: near(c, palette["ACCENT"], 6),
                                             0, 0, 185, 39) > 80, timeout=5)
@@ -2706,7 +2845,7 @@ def run_vertical_tabs_case(theme, root, out_dir):
                 shot("top-one-tab")
 
                 # Hidden removes the entire strip.
-                session.click_client(535, 287)  # Appearance → Tab position → Hidden
+                session.click_client(535, 340)  # Appearance → Tab position → Hidden
                 wait(lambda: near(session.png(session.capture(), 4, 2), palette["BG"], 2), timeout=5)
                 time.sleep(0.2)
                 shot("hidden-one-tab")
@@ -2755,7 +2894,7 @@ def run_accent_case(theme, root, out_dir):
                                           lambda c: near(c, color, 4), 86, 98, 154, 124) >= 300
 
                 assert active_pill(ACCENT_PRESETS["red"][theme]), f"{label}: default accent not painted"
-                session.click_client(171, 474)  # Blue swatch
+                session.click_client(171, 528)  # Blue swatch
                 wait(lambda: saved().get("accent_color") == "blue", timeout=3)
                 wait(lambda: active_pill(ACCENT_PRESETS["blue"][theme]), timeout=4)
                 assert not active_pill(ACCENT_PRESETS["red"][theme]), f"{label}: old accent lingered after Blue"
@@ -2763,7 +2902,7 @@ def run_accent_case(theme, root, out_dir):
                 time.sleep(0.2)
                 screenshots.append(session.save(f"{label}-blue.png"))
 
-                session.click_client(74, 474)  # Pink swatch
+                session.click_client(74, 528)  # Pink swatch
                 wait(lambda: saved().get("accent_color") == "pink", timeout=3)
                 wait(lambda: active_pill(ACCENT_PRESETS["pink"][theme]), timeout=4)
                 assert not active_pill(ACCENT_PRESETS["blue"][theme]), f"{label}: old accent lingered after Pink"
@@ -3005,7 +3144,8 @@ def main():
         for theme in ("dark", "light"):
             for name, runner in (("adaptive", run_adaptive_case), ("cinematic", run_cinematic_case),
                                  ("settings", run_settings_case), ("quick-jump", run_quick_jump_case),
-                                 ("tabs", run_tabs_case), ("left-menu", run_left_menu_case),
+                                 ("tabs", run_tabs_case), ("column-layout", run_column_layout_case),
+                                 ("left-menu", run_left_menu_case),
                                  ("recs-filters", run_recs_filters_case),
                                  ("vertical-tabs", run_vertical_tabs_case),
                                  ("side-picker", run_side_picker_case),

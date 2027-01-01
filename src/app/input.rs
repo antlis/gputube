@@ -197,7 +197,7 @@ impl GpuTube {
             return;
         }
         if k.modifiers.control && k.key == "f" && self.focus_filter(window) {
-            self.left_collapsed = false;
+            self.menu_collapsed = false;
             cx.stop_propagation();
             cx.notify();
             return;
@@ -508,13 +508,7 @@ impl GpuTube {
     pub(crate) fn kb_targets(&self, window: &Window) -> Vec<HintTarget> {
         let size = window.viewport_size();
         let (content_x, _, content_w, _) = self.workspace_content_bounds(window);
-        let divider_x = if self.left_collapsed {
-            px(content_x)
-        } else if self.right_collapsed {
-            px(content_x + content_w)
-        } else {
-            px(content_x + content_w * self.column_fraction())
-        };
+        let divider_x = px(self.column_divider_x(content_x, content_w));
         let registry = if self.video_menu.is_some() || self.tab_overflow { &self.menu_hint_targets } else { &self.hint_targets };
         let mut targets: Vec<HintTarget> = registry
             .borrow()
