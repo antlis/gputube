@@ -33,7 +33,6 @@ fn filter_choice(
         .hover(|d| d.opacity(0.85))
         .on_click_hinted(reg, cx, move |this, _, _, cx| {
             apply(&mut this.search_filter);
-            this.search_filters_open = false;
             if !this.query.trim().is_empty() {
                 this.run_search(cx);
             }
@@ -254,7 +253,7 @@ impl Render for GpuTube {
                         )
                         .child(field)
                         .child(
-                            header_icon("search-filters-toggle", "sliders")
+                            header_icon("search-filters-toggle", "filter")
                                 .tooltip(tip_left("Filters"))
                                 .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
                                     this.search_filters_open = !this.search_filters_open;
