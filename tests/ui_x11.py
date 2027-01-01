@@ -729,9 +729,11 @@ def exercise_theme(session, theme, palette, screenshots, compact):
 
     def dim_found():
         d = session.capture()
+        # Only the top of Up next: History's yellow row stays out of this band, so a frame
+        # captured before the tab redraws cannot be mistaken for the queue.
         b = bbox(d, session.w, session.h,
                  lambda c: abs(c[0] - c[1]) <= 20 and c[0] - c[2] >= 25 and 70 <= c[0] <= 245,
-                 0, 55, left_w, session.h)
+                 0, 55, left_w, 230)
         return (d, b) if b else None
 
     data, dim = wait(dim_found)
