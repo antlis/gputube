@@ -30,7 +30,7 @@ pub(crate) fn option_page(table: &str, label: &str) -> Option<SettingsSection> {
     use SettingsSection::*;
     match table {
         "SHOW" => match label {
-            "Subscriptions" | "Playlists" | "History" | "Tab counters" | "Shorts" => Some(General),
+            "Subscriptions" | "Playlists" | "History" | "Tab counters" | "Shorts" | "Startup tab" => Some(General),
             "Recommendations" => Some(Recommendations),
             "Local only" | "Hide videos with words" => Some(Advanced),
             "Chapters" | "Description" | "Transcript" | "Comments" | "Watch later tab" => Some(Browsing),
@@ -133,6 +133,7 @@ pub(crate) fn setting_jump_entries(settings: &Settings, has_account: bool, local
     }
     for (label, hint, page, visible) in [
         (ACCENT_LABEL, ACCENT_HINT, Appearance, true),
+        ("Startup tab", "startup default tab left menu first tab launch open recommended subscriptions playlists history downloads watch later up next", General, true),
         ("Tab position", "tabs strip horizontal vertical top bottom left right sidebar hidden hide off", Appearance, true),
         ("Vertical tabs", "sidebar rail icons expanded reveal on hover", Appearance, true),
         ("Scrollbars", "hidden on hover always visible", Appearance, true),
@@ -238,8 +239,9 @@ impl GpuTube {
         if self.settings.recommendations && matches!(self.recs, Load::Idle) {
             self.load_recs(cx);
         }
-        if self.tab == Tab::Downloads && !self.downloads_on() {
-            self.select_tab(self.tab_list()[0], cx);
+        let tabs = self.tab_list();
+        if !tabs.contains(&self.tab) && !self.searching {
+            self.select_tab(tabs[0], cx);
         }
         if was_local != self.local_data() {
             self.switch_local_data(cx);

@@ -48,7 +48,6 @@ impl GpuTube {
         }
         let _ = store::save_data("up_next", &self.up_next);
         let added = self.up_next.len() - before;
-        self.lower = Lower::UpNext;
         if self.current.is_none() && !self.up_next.is_empty() {
             let v = self.up_next.remove(0);
             let _ = store::save_data("up_next", &self.up_next);

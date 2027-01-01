@@ -4,6 +4,10 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## Unreleased
+
+- **Left menu tabs**: **Recommended**, **Watch later** and **Up next** now sit in the left column's tab row instead of under the player, in the order **Recommended**, **Subscriptions**, **Playlists**, **History**, **Downloads**, **Watch later**, **Up next** (each shown when enabled and available). **Description** and **Comments** remain under the player. **Settings → General → Startup tab** chooses which left-menu tab is selected at launch; a hidden or unavailable choice falls back to the first visible tab.
+
 ## 0.66.0 - 2026-12-31
 
 - **Linux GPU video.** Quick Jump, help and menus can now appear over moving video. Under **Settings → Playback → Video rendering**, Automatic uses GPU textures on tested Intel UHD 620 systems and native mpv elsewhere. Choose GPU textures to try another Linux GPU, or Native mpv to switch back. Windows keeps native playback.

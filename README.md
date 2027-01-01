@@ -14,7 +14,7 @@ A configurable YouTube desktop client, written in Rust with
 
 **[Choose what shows up in Recommended](docs/features.md#custom-recommendations).**
 Enter `woodworking, jazz guitar, space documentaries` and GPUTube mixes videos from all
-three topics under the player, even when you're signed out. Switch back to your YouTube
+three topics in the Recommended tab, even when you're signed out. Switch back to your YouTube
 home feed or hide the tab anytime. GPUTube remembers your topics.
 
 It is **keyboard-driven**: playback, lists, tabs, panes and column layout all have shortcuts;
@@ -28,7 +28,7 @@ optional Vim mode adds Vimium-style [hint mode](docs/features.md#vim-mode) to cl
 > moving you over on the next upgrade. Nix: the flake output is `gputube` (`unbloatedtube` and
 > `unbloated-youtube` stay as aliases).
 
-![GPUTube: History on the left; the player, its buttons and the Recommended, Watch later, Comments and Up next tabs on the right](docs/screenshot.png)
+![GPUTube: History on the left; the player, its buttons and the Description and Comments tabs on the right](docs/screenshot.png)
 
 
 ## Why

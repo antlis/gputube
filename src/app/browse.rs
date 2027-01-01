@@ -430,6 +430,23 @@ impl GpuTube {
                     self.fetch_tab(cx, "playlists", |s| &mut s.playlists.groups, Some("playlists".into()), |cfg, on| yt::playlists(cfg, on));
                 }
             },
+            Tab::Recommended => {
+                if !matches!(self.recs, Load::Loading(_)) {
+                    self.load_recs(cx);
+                }
+            }
+            Tab::WatchLater => self.load_watch_later(cx),
+            Tab::UpNext => {}
+        }
+    }
+
+    /// Watch later from the local store (Local only) or YouTube; a refresh keeps the old list
+    /// on screen until the new one is complete.
+    pub(crate) fn load_watch_later(&mut self, cx: &mut Context<Self>) {
+        if self.local_data() {
+            self.watch_later = Load::Ready(self.local_playlists.watch_later());
+        } else if !matches!(self.watch_later, Load::Loading(_)) {
+            self.fetch(cx, "watch-later", |s| &mut s.watch_later, Some("watch-later".into()), |cfg, on| yt::group_videos(cfg, ":ytwatchlater", on));
         }
     }
 
@@ -806,11 +823,16 @@ impl GpuTube {
     }
 
     /// Leave a channel or playlist in the left column of `tab`.
-    pub(crate) fn close_open(&mut self, tab: Tab) {
+    pub(crate) fn close_open(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if tab == Tab::Subscriptions {
             invalidate_fetches(&mut self.generations, &CHANNEL_INFO_KEYS);
         }
         self.browser(tab).open = None;
+        // A channel opened while signed out has no Subscriptions tab to return to.
+        let tabs = self.tab_list();
+        if self.tab == tab && !tabs.contains(&tab) {
+            self.select_tab(tabs[0], cx);
+        }
     }
 
     /// Open a playlist from anywhere (a channel's Playlists tab, quick jump) in Playlists.
@@ -928,7 +950,9 @@ impl GpuTube {
             self.downloads_selected.clear();
         }
         let idle = match tab {
-            Tab::Search | Tab::Settings | Tab::Downloads => false,
+            Tab::Search | Tab::Settings | Tab::Downloads | Tab::UpNext => false,
+            Tab::Recommended => matches!(self.recs, Load::Idle),
+            Tab::WatchLater => !matches!(self.watch_later, Load::Loading(_)),
             // Local history is already in memory.
             Tab::History if self.history_local() => false,
             // Logged out: only fetch the anonymous home the first time (or after a failure).
@@ -953,8 +977,16 @@ impl GpuTube {
 
     pub(crate) fn tab_loading(&self) -> bool {
         match self.tab {
-            Tab::Settings | Tab::Downloads => false,
+            Tab::Settings | Tab::Downloads | Tab::UpNext => false,
             Tab::Search => matches!(self.search, Load::Loading(_)),
+            Tab::Recommended => {
+                if !self.settings.custom_recs && !self.cfg.has_auth() && self.recs.items().is_empty() {
+                    matches!(self.anon, Load::Loading(_))
+                } else {
+                    matches!(self.recs, Load::Loading(_))
+                }
+            }
+            Tab::WatchLater => matches!(self.watch_later, Load::Loading(_)),
             Tab::History if self.history_local() => false,
             Tab::History => matches!(self.yt_history, Load::Loading(_)),
             tab => {
@@ -1063,7 +1095,7 @@ impl GpuTube {
             if !this.recs_more_requested {
                 return;
             }
-            if this.lower == Lower::Recommended {
+            if this.tab == Tab::Recommended {
                 this.load_more_recs(cx);
             } else {
                 this.recs_more_requested = false;
@@ -1152,6 +1184,22 @@ impl GpuTube {
             Tab::Settings => return Some(Box::new(std::iter::empty())),
             Tab::Search => Box::new(self.search.items().iter()),
             Tab::Downloads => Box::new(self.library.iter().map(|s| &s.video).filter(|v| self.video_matches(v))),
+            Tab::WatchLater => Box::new(self.watch_later.items().iter()),
+            Tab::UpNext => Box::new(self.up_next.iter()),
+            Tab::Recommended => {
+                if !self.settings.custom_recs && !self.cfg.has_auth() && self.recs.items().is_empty() {
+                    Box::new(self.anon.items().iter().filter(|v| !self.recommendation_hidden(v)))
+                } else {
+                    let current = self.current.as_ref().map(|c| c.id.clone());
+                    let watched = (self.settings.custom_recs && self.settings.hide_watched_recs).then(|| self.watched_ids());
+                    Box::new(
+                        self.recs.items().iter()
+                            .filter(move |r| Some(&r.id) != current.as_ref())
+                            .filter(move |r| !watched.as_ref().is_some_and(|ids| ids.contains(r.id.as_str())))
+                            .filter(|r| !self.recommendation_hidden(r)),
+                    )
+                }
+            }
             Tab::History => return Some(if self.settings.continue_collapsed {
                 Box::new(self.history_videos())
             } else {
@@ -1176,7 +1224,7 @@ impl GpuTube {
                 }
             }
         };
-        let own = tab == Tab::Downloads || (tab == Tab::Playlists && self.playlists.open.is_some());
+        let own = matches!(tab, Tab::Downloads | Tab::WatchLater | Tab::UpNext) || (tab == Tab::Playlists && self.playlists.open.is_some());
         let words = if own { Vec::new() } else { self.hide_words() };
         Some(Box::new(rows.filter(move |v| (self.settings.shorts || !v.short)
             && (words.is_empty() || !says_any(&v.title, &words)))))

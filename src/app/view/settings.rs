@@ -176,7 +176,9 @@ impl GpuTube {
             .px_4()
             .py_3()
             .flex()
+            .flex_wrap()
             .items_center()
+            .gap_y_1()
             .child(div().flex_1().text_sm().text_color(themed(TEXT)).child(self.selectable(format!("settings-choice-{label}"), label, cx)))
             .children(options.into_iter().enumerate().map(|(i, (text, on))| {
                 div()
@@ -1421,6 +1423,26 @@ impl GpuTube {
                 ),
             ));
         }
+        if show("Startup tab", "startup default tab left menu first tab launch open recommended subscriptions playlists history downloads watch later up next", General) {
+            use store::StartupTab;
+            const TABS: [(&str, StartupTab); 7] = [
+                ("Recommended", StartupTab::Recommended), ("Subscriptions", StartupTab::Subscriptions),
+                ("Playlists", StartupTab::Playlists), ("History", StartupTab::History),
+                ("Downloads", StartupTab::Downloads), ("Watch later", StartupTab::WatchLater),
+                ("Up next", StartupTab::UpNext),
+            ];
+            sections[0].1.insert(0, keyed_setting_row(
+                choice_setting_key("Startup tab"),
+                self.choice_row(
+                    "Startup tab",
+                    TABS.iter().map(|(label, tab)| (label.to_string(), self.settings.startup_tab == *tab)).collect(),
+                    |s, i| s.startup_tab = TABS[i].1,
+                    cx,
+                ),
+            ));
+            sections[0].1.insert(1, plain_setting_row(div().px_4().pb_3().text_xs().text_color(themed(MUTED))
+                .child("A hidden or unavailable tab falls back to the first visible tab.")));
+        }
         let mut source_rows: Vec<SettingsRow> = Vec::new();
         if show("mpv source", "player direct native sabr streaming experimental", Playback) {
             let hint = {
@@ -1876,6 +1898,7 @@ mod tests {
         for (label, page) in show {
             assert_eq!(option_page("SHOW", label), Some(page), "{label}");
         }
+        assert_eq!(option_page("SHOW", "Startup tab"), Some(General));
         assert_eq!(option_page("SHOW", "Accent color"), Some(Appearance));
         assert_eq!(option_page("SHOW", "Scrollbars"), Some(Appearance));
         assert_eq!(option_page("SHOW", "Tab position"), Some(Appearance));

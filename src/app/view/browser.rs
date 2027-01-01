@@ -758,11 +758,7 @@ impl GpuTube {
     /// The Watch later tab: fetched the first time it is shown.
     pub(crate) fn render_watch_later(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if matches!(self.watch_later, Load::Idle) {
-            if self.local_data() {
-                self.watch_later = Load::Ready(self.local_playlists.watch_later());
-            } else {
-                self.fetch(cx, "watch-later", |s| &mut s.watch_later, Some("watch-later".into()), |cfg, on| yt::group_videos(cfg, ":ytwatchlater", on));
-            }
+            self.load_watch_later(cx);
         }
         let watch_later_failed = match &self.watch_later {
             Load::Failed(e) => Some(e.clone()),
@@ -775,7 +771,7 @@ impl GpuTube {
             return p;
         }
         let v = self.watch_later.items();
-        let list = self.video_list("watch-later", v, None, None, cx);
+        let list = self.video_list("watch-later", v, Some(0), None, cx);
         if !self.cfg.has_auth() && !self.local_data() {
             return list;
         }
@@ -794,6 +790,33 @@ impl GpuTube {
             )
             .child(div().flex().flex_col().flex_1().min_h_0().child(list))
             .into_any_element()
+    }
+
+    /// The Up next queue in the left column.
+    pub(crate) fn render_up_next(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.up_next.is_empty() {
+            return self.status("Nothing queued. Hover a video and press + to add it.");
+        }
+        let list = self.video_list("up-next", &self.up_next.clone(), Some(0), None, cx);
+        let n = self.up_next.len();
+        let save = (self.cfg.has_auth() || self.local_data()).then(|| self.playlist_name_chip("Save as playlist", true, window, cx));
+        let cast = self.cast_available().then(|| {
+            self.chip("up-next-cast", format!("Cast all {n}"), true).on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                let videos = this.up_next.clone();
+                this.cast_list(None, videos, cx);
+            })
+        });
+        if save.is_some() || cast.is_some() {
+            div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(div().flex().flex_none().gap_2().px_3().py_1().children(save).children(cast))
+                .child(div().flex().flex_col().flex_1().min_h_0().child(list))
+                .into_any_element()
+        } else {
+            list
+        }
     }
 
     /// `watched`: dim the thumbnail only, leaving text and progress legible.
@@ -1528,6 +1551,9 @@ impl GpuTube {
 
     pub(crate) fn render_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match self.tab {
+            Tab::Recommended => return self.render_recs(cx),
+            Tab::WatchLater => return self.render_watch_later(cx),
+            Tab::UpNext => return self.render_up_next(window, cx),
             Tab::History => {
                 let body = self.render_history(cx);
                 return div()
@@ -1909,7 +1935,7 @@ impl GpuTube {
                         .children(play_button)
                         .children(cast_button)
                         .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| {
-                            this.close_open(tab);
+                            this.close_open(tab, cx);
                             cx.notify();
                         }),
                 )
@@ -2482,7 +2508,7 @@ impl GpuTube {
                 self.status_with_actions(message, actions)
             };
         }
-        let list = self.video_list("recs", &v, None, None, cx);
+        let list = self.video_list("recs", &v, Some(0), None, cx);
         div()
             .flex()
             .flex_col()

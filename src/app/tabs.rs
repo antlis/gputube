@@ -271,7 +271,7 @@ impl GpuTube {
             playlist_owner: None,
             subs_live: false,
             history_view: ChannelView::Videos,
-            lower: Lower::Recommended,
+            lower: Lower::Description,
             cycle_lower: false,
             current: None,
             queue: Arc::new([]),
@@ -395,7 +395,15 @@ impl GpuTube {
         }
         match self.tab {
             Tab::Search => !self.query.trim().is_empty() && matches!(self.search, Load::Idle | Load::Failed(_)),
-            Tab::Settings | Tab::Downloads => false,
+            Tab::Settings | Tab::Downloads | Tab::UpNext => false,
+            Tab::Recommended => {
+                if !self.settings.custom_recs && !self.cfg.has_auth() && self.recs.items().is_empty() {
+                    matches!(self.anon, Load::Idle | Load::Failed(_))
+                } else {
+                    matches!(self.recs, Load::Idle | Load::Failed(_))
+                }
+            }
+            Tab::WatchLater => matches!(self.watch_later, Load::Idle | Load::Failed(_)),
             Tab::History if self.history_local() => false,
             _ if !self.cfg.has_auth() && !self.local_data() => matches!(self.anon, Load::Idle | Load::Failed(_)),
             Tab::Subscriptions | Tab::Playlists => {
@@ -739,12 +747,13 @@ impl GpuTube {
             return if q.is_empty() { "Search".into() } else { format!("Search: {q}") };
         }
         match tab {
-            Tab::Subscriptions => subs_open.map(|g| g.title.clone()).unwrap_or_else(|| {
-                if self.cfg.has_auth() || self.local_data() { "Subscriptions".into() } else { "Home".into() }
-            }),
+            Tab::Recommended => "Recommended".into(),
+            Tab::Subscriptions => subs_open.map(|g| g.title.clone()).unwrap_or_else(|| "Subscriptions".into()),
             Tab::Playlists => playlists_open.map(|g| g.title.clone()).unwrap_or_else(|| "Playlists".into()),
             Tab::History => "History".into(),
             Tab::Downloads => "Downloads".into(),
+            Tab::WatchLater => "Watch later".into(),
+            Tab::UpNext => "Up next".into(),
             Tab::Search => "Search".into(),
             Tab::Settings => "Settings".into(),
         }

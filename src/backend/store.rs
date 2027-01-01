@@ -804,11 +804,27 @@ pub enum VerticalTabStyle {
     Hover,
 }
 
+/// Which left-column tab is selected on startup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupTab {
+    #[default]
+    Recommended,
+    Subscriptions,
+    Playlists,
+    History,
+    Downloads,
+    WatchLater,
+    UpNext,
+}
+
 /// In-app preferences, written by gputube itself (~/.config/gputube/settings.json).
 /// Kept apart from config.toml so saving never rewrites the user's hand-edited file.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Tab selected in the left column at startup (falls back to the first visible tab).
+    pub startup_tab: StartupTab,
     pub subscriptions: bool,
     pub playlists: bool,
     pub history: bool,
@@ -836,7 +852,7 @@ pub struct Settings {
     pub comments: bool,
     /// Downloads tab on the left: the videos saved with Download, played from the file.
     pub downloads_tab: bool,
-    /// Watch later tab under the player; the list is fetched when the tab is first opened.
+    /// Watch later tab in the left menu; the list is fetched when the tab is first opened.
     pub watch_later_tab: bool,
     pub shorts: bool,
     /// Vim-style keys: j/k move a selection in lists, f shows click hints.
@@ -959,6 +975,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            startup_tab: StartupTab::default(),
             subscriptions: true,
             playlists: true,
             history: true,
@@ -1173,6 +1190,15 @@ mod tests {
         assert!(settings.quick_jump_tabs && settings.quick_jump_channels && settings.quick_jump_playlists);
         assert!(settings.quick_jump_videos && settings.quick_jump_panels && settings.quick_jump_settings);
         assert!(settings.quick_jump_actions && settings.quick_jump_commands && settings.quick_jump_links && settings.quick_jump_live);
+    }
+
+    #[test]
+    fn startup_tab_round_trips_and_defaults_to_recommended() {
+        assert_eq!(Settings::default().startup_tab, StartupTab::Recommended);
+        let parsed: Settings = serde_json::from_str(r#"{"startup_tab":"watch_later"}"#).unwrap();
+        assert_eq!(parsed.startup_tab, StartupTab::WatchLater);
+        let legacy: Settings = serde_json::from_str(r#"{"vim":true}"#).unwrap();
+        assert_eq!(legacy.startup_tab, StartupTab::Recommended);
     }
 
     #[test]

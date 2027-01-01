@@ -209,7 +209,7 @@ impl GpuTube {
         if self.settings.subscriptions && self.cfg.has_auth() && !self.local_data() && !matches!(self.feed, Load::Loading(_)) {
             self.fetch(cx, "feed", |s| &mut s.feed, Some("feed".into()), |cfg, on| yt::feed(cfg, on));
         }
-        if self.settings.recommendations {
+        if self.settings.recommendations && self.tab != Tab::Recommended {
             self.load_recs(cx);
         }
         if self.current.is_none() && self.settings.history && self.cfg.has_auth() && !self.local_data() && self.yt_history_asked.is_none() {
@@ -221,6 +221,15 @@ impl GpuTube {
     /// Whether the first list on screen is populated enough to be usable.
     pub(crate) fn startup_list_ready(&self) -> bool {
         match self.tab {
+            Tab::Recommended => {
+                if self.settings.recommendations && !self.settings.custom_recs && !self.cfg.has_auth() && self.recs.items().is_empty() {
+                    matches!(self.anon, Load::Ready(_))
+                } else {
+                    matches!(self.recs, Load::Ready(_))
+                }
+            }
+            Tab::WatchLater => matches!(self.watch_later, Load::Ready(_)),
+            Tab::UpNext => self.startup_content_started,
             Tab::History if self.history_local() => self.startup_history_loaded,
             Tab::History => matches!(self.yt_history, Load::Ready(_)),
             Tab::Subscriptions => {

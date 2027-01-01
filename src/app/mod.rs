@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use crate::backend::store::{ChannelFlags, ChannelGroup, Config, History, Seen, Settings};
+use crate::backend::store::{ChannelFlags, ChannelGroup, Config, History, Seen, Settings, StartupTab};
 use crate::backend::yt::{Comment, Group, Video, fmt_count, fmt_duration};
 use crate::backend::storyboard::{self, Storyboard};
 use crate::backend::{account, cast, cli, dearrow, http, import, links, oauth, player, prefetch, proxy, store, thumbs, tools, yt};
@@ -935,7 +935,7 @@ impl GpuTube {
             picker_focus: cx.focus_handle(),
             root_focus,
             up_next: Vec::new(),
-            lower: Lower::Recommended,
+            lower: Lower::Description,
             show_keys: false,
             confirm_unsub: None,
             lower_full: false,

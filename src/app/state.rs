@@ -111,10 +111,13 @@ impl ReplyTree {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Tab {
+    Recommended,
     Subscriptions,
     Playlists,
     History,
     Downloads,
+    WatchLater,
+    UpNext,
     Search,
     Settings,
 }
@@ -226,14 +229,11 @@ impl<T> Load<T> {
     }
 }
 
-/// A tab listing groups (channels or playlists); clicking one shows its videos.
+/// A tab under the player: the playing video's description or comments.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Lower {
-    Recommended,
     Description,
-    UpNext,
     Comments,
-    WatchLater,
 }
 
 /// An entry of the left column's list, for Vim navigation.
