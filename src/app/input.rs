@@ -227,6 +227,8 @@ impl GpuTube {
                 self.close_picker(window, cx);
             } else if self.tab_overflow {
                 self.close_tab_overflow();
+            } else if self.tab_panel_open {
+                self.tab_panel_open = false;
             } else if self.searching && self.search_filters_open {
                 self.search_filters_open = false;
             } else if self.searching {
@@ -376,6 +378,8 @@ impl GpuTube {
                     self.close_picker(window, cx);
                 } else if self.tab_overflow {
                     self.close_tab_overflow();
+                } else if self.tab_panel_open {
+                    self.tab_panel_open = false;
                 } else if self.searching && self.search_filters_open {
                     self.search_filters_open = false;
                 } else if self.searching {

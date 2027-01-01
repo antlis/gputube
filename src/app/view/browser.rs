@@ -116,6 +116,7 @@ impl GpuTube {
                     Edit::Submit => window.blur(),
                     Edit::Cancel => {
                         this.list_filter.clear();
+                        this.tab_panel_open = false;
                         window.blur();
                     }
                     Edit::Changed => {
@@ -157,6 +158,83 @@ impl GpuTube {
             .border_b_1()
             .border_color(themed(BORDER))
             .child(self.filter_field(placeholder, window, cx).flex_1())
+    }
+
+    /// Filter row with a right-side button toggling a panel of controls.
+    /// `reset` is shown only when a filter is active; downloads pass false (actions, not filters).
+    pub(crate) fn tab_panel_bar(
+        &self,
+        placeholder: &'static str,
+        icon: &'static str,
+        tooltip: &'static str,
+        reset: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+        panel: gpui::Div,
+    ) -> gpui::Div {
+        let reg = self.hint_reg();
+        div()
+            .flex()
+            .flex_col()
+            .border_b_1()
+            .border_color(themed(BORDER))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .px_3()
+                    .py_2()
+                    .child(self.filter_field(placeholder, window, cx).flex_1())
+                    .child(
+                        div()
+                            .id("tab-panel-toggle")
+                            .flex_none()
+                            .p(px(7.))
+                            .ml_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|d| d.bg(themed(HOVER)))
+                            .child(svg().path(icons::path(icon)).size(px(16.)).text_color(themed(MUTED)))
+                            .tooltip(tip_left(tooltip))
+                            .on_click_hinted(&reg, cx, |this, _, _, cx| {
+                                this.tab_panel_open = !this.tab_panel_open;
+                                cx.notify();
+                            }),
+                    )
+                    .when(reset, |d| {
+                        d.child(
+                            div()
+                                .id("tab-panel-reset")
+                                .flex_none()
+                                .p(px(7.))
+                                .rounded_md()
+                                .cursor_pointer()
+                                .hover(|d| d.bg(themed(HOVER)))
+                                .child(svg().path(icons::path("close")).size(px(16.)).text_color(themed(MUTED)))
+                                .tooltip(tip_left("Reset filters"))
+                                .on_click_hinted(&reg, cx, |this, _, _, cx| {
+                                    this.active_group = None;
+                                    this.playlist_owner = None;
+                                    this.tab_panel_open = false;
+                                    cx.notify();
+                                }),
+                        )
+                    }),
+            )
+            .when(self.tab_panel_open, |d| {
+                d.child(
+                    div()
+                        .id("tab-panel")
+                        .mx_2()
+                        .mb_2()
+                        .p_2()
+                        .rounded_md()
+                        .bg(themed(PANEL))
+                        .border_1()
+                        .border_color(themed(BORDER))
+                        .child(panel),
+                )
+            })
     }
 
     /// A round icon button for the channel header; red when `on`.
@@ -268,6 +346,7 @@ impl GpuTube {
     /// Above the channel list: All, each group, + Group, and Delete for the selected group.
     pub(crate) fn render_group_bar(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let active = self.active_group.clone();
+        let has_active = active.is_some();
         let mut bar = div()
             .flex()
             .flex_wrap()
@@ -305,17 +384,7 @@ impl GpuTube {
                     .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.delete_group(name.clone(), cx)),
             );
         }
-        // The filter on top, where the other tabs have it; the group chips under it.
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(themed(BORDER))
-            .child(self.filter_field("Filter channels", window, cx))
-            .child(bar)
+        self.tab_panel_bar("Filter channels", "filter", "Channel groups", has_active, window, cx, bar)
     }
 
     /// In a channel's header: which groups the channel belongs to (click to toggle).
@@ -382,15 +451,10 @@ impl GpuTube {
         };
         let selected = self.downloads_selected.len();
         let has_downloads = !self.library.is_empty();
-        let bar = div()
+        let actions = div()
             .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(themed(BORDER))
-            .child(self.filter_field("Filter downloads", window, cx).flex_1())
+            .flex_wrap()
+            .gap_1()
             .when(selected > 0, |d| {
                 let files = if selected == 1 { "file" } else { "files" };
                 d.child(
@@ -416,6 +480,7 @@ impl GpuTube {
                         .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.request_clean_all_downloads(cx)),
                 )
             });
+        let bar = self.tab_panel_bar("Filter downloads", "more", "Actions", false, window, cx, actions);
         div()
             .flex()
             .flex_col()
@@ -1903,16 +1968,16 @@ impl GpuTube {
         let bar = if tab == Tab::Subscriptions {
             self.render_group_bar(window, cx)
         } else {
-            self.filter_bar("Filter playlists", window, cx).when(self.cfg.has_auth() || self.local_data(), |d| {
+            let panel = div().flex().flex_wrap().gap_1().when(self.cfg.has_auth() || self.local_data(), |d| {
                 if self.local_data() {
-                    d.gap_2().child(self.playlist_name_chip("+ Playlist", false, window, cx))
+                    d.child(self.playlist_name_chip("+ Playlist", false, window, cx))
                 } else {
-                    d.gap_2()
-                        .child(self.owner_chip("Mine", Owner::Mine, cx))
+                    d.child(self.owner_chip("Mine", Owner::Mine, cx))
                         .child(self.owner_chip("Saved", Owner::Saved, cx))
                         .child(self.playlist_name_chip("+ Playlist", false, window, cx))
                 }
-            })
+            });
+            self.tab_panel_bar("Filter playlists", "filter", "Playlist options", self.playlist_owner.is_some(), window, cx, panel)
         };
         // Subscriptions: the channel list, or what is live now (one click from the top).
         if tab == Tab::Subscriptions {
