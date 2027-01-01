@@ -33,7 +33,6 @@ fn filter_choice(
         .hover(|d| d.opacity(0.85))
         .on_click_hinted(reg, cx, move |this, _, _, cx| {
             apply(&mut this.search_filter);
-            this.search_filters_open = false;
             if !this.query.trim().is_empty() {
                 this.run_search(cx);
             }
@@ -112,6 +111,16 @@ impl Render for GpuTube {
         let header = if self.searching {
             // Search mode: ← back, a full-width field, ✕ to clear, and a direct filter panel.
             let focused = self.search_focus.is_focused(window);
+            let f = self.search_filter;
+            let active_filters = [
+                f.sort != yt::Sort::default(),
+                f.uploaded != yt::Uploaded::default(),
+                f.length != yt::VideoLength::default(),
+                f.kind != yt::Content::default(),
+            ]
+            .into_iter()
+            .filter(|active| *active)
+            .count();
             let field = div()
                 .id("search")
                 .track_focus(&self.search_focus)
@@ -125,28 +134,41 @@ impl Render for GpuTube {
                 .border_1()
                 .border_color(if focused { themed(MUTED) } else { themed(BORDER) })
                 .text_sm()
-                .truncate()
                 .cursor_text()
-                .map(|d| match (self.query.is_empty(), focused) {
-                    (_, true) => d.text_color(themed(TEXT)).child(self.caret_text("search", &self.query, "Search YouTube")),
-                    (true, false) => d.text_color(themed(MUTED)).child("Search YouTube, or paste a link"),
-                    (false, false) => d.text_color(themed(TEXT)).child(self.query.clone()),
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div().flex_1().min_w_0().truncate().map(|d| match (self.query.is_empty(), focused) {
+                        (_, true) => d.text_color(themed(TEXT)).child(self.caret_text("search", &self.query, "Search YouTube")),
+                        (true, false) => d.text_color(themed(MUTED)).child("Search YouTube, or paste a link"),
+                        (false, false) => d.text_color(themed(TEXT)).child(self.query.clone()),
+                    }),
+                )
+                .when(!self.query.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .id("search-clear")
+                            .flex_none()
+                            .cursor_pointer()
+                            .rounded_sm()
+                            .p(px(2.))
+                            .hover(|d| d.bg(themed(HOVER)))
+                            .child(svg().path(icons::path("close")).size(px(14.)).text_color(themed(MUTED)))
+                            .tooltip(tip_left("Clear"))
+                            .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
+                                this.query.clear();
+                                this.clear_suggestions();
+                                window.focus(&this.search_focus);
+                                cx.notify();
+                            }),
+                    )
                 })
                 .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
                     window.focus(&this.search_focus);
                     cx.notify();
                 })
                 .on_key_down(cx.listener(Self::search_key));
-            let f = self.search_filter;
-            let active_filters = [
-                f.sort != yt::Sort::default(),
-                f.uploaded != yt::Uploaded::default(),
-                f.length != yt::VideoLength::default(),
-                f.kind != yt::Content::default(),
-            ]
-            .into_iter()
-            .filter(|active| *active)
-            .count();
             let group = |title: &'static str, options: Vec<Stateful<gpui::Div>>| {
                 div()
                     .flex()
@@ -230,14 +252,24 @@ impl Render for GpuTube {
                                 .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| this.close_search(window, cx)),
                         )
                         .child(field)
-                        .when(!self.query.is_empty(), |d| {
+                        .child(
+                            header_icon("search-filters-toggle", "filter")
+                                .tooltip(tip_left("Filters"))
+                                .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                                    this.search_filters_open = !this.search_filters_open;
+                                    cx.notify();
+                                }),
+                        )
+                        .when(active_filters > 0, |d| {
                             d.child(
-                                header_icon("search-clear", "close")
-                                    .tooltip(tip_left("Clear"))
-                                    .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
-                                        this.query.clear();
-                                        this.clear_suggestions();
-                                        window.focus(&this.search_focus);
+                                header_icon("search-filters-reset", "close")
+                                    .tooltip(tip_left("Reset filters"))
+                                    .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
+                                        this.search_filter = yt::SearchFilter::default();
+                                        this.search_filters_open = false;
+                                        if !this.query.trim().is_empty() {
+                                            this.run_search(cx);
+                                        }
                                         cx.notify();
                                     }),
                             )
@@ -279,45 +311,6 @@ impl Render for GpuTube {
                             })),
                     )
                 })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_2()
-                        .pb(px(2.))
-                        .child(
-                            self.chip(
-                                "search-filters-toggle",
-                                if active_filters > 0 { format!("Filters ({active_filters})") } else { "Filters".to_string() },
-                                self.search_filters_open,
-                            )
-                            .tooltip(tip_left("Choose sort, uploaded date, length and type"))
-                            .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
-                                this.search_filters_open = !this.search_filters_open;
-                                cx.notify();
-                            }),
-                        )
-                        .when(active_filters > 0, |d| {
-                            d.child(
-                                self.chip("search-filters-reset", "Reset filters", false)
-                                    .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| {
-                                        this.search_filter = yt::SearchFilter::default();
-                                        this.search_filters_open = false;
-                                        if !this.query.trim().is_empty() {
-                                            this.run_search(cx);
-                                        }
-                                        cx.notify();
-                                    }),
-                            )
-                        })
-                        .child(div().flex_1())
-                        .child(div().text_xs().text_color(themed(MUTED)).child(if self.search_filters_open {
-                            "Pick an option"
-                        } else {
-                            "Search filters"
-                        })),
-                )
                 .children(filter_panel)
         } else {
             div()

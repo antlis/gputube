@@ -64,6 +64,7 @@ const ICONS: &[(&str, &str)] = &[
     ("loop", icon!(r#"<path d="M17 2l4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3"/>"#)),
     ("moon", icon!(r#"<path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/>"#)),
     ("sliders", icon!(r#"<path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>"#)),
+    ("filter", icon!(r#"<path d="M3 4h18l-7 8v5l-4 2v-7L3 4z"/>"#)),
     ("gauge", icon!(r#"<path d="M12 14l3-3M3.3 19a10 10 0 1 1 17.4 0"/>"#)),
     ("stats", icon!(r#"<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>"#)),
     ("queue", icon!(r#"<path d="M3 6h18M3 12h18M3 18h12M19 15l3 3-3 3"/>"#)),
