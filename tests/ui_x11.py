@@ -1973,26 +1973,36 @@ def run_recs_filters_case(theme, root, out_dir):
                     spans = chip_row()
                     session.click_client((spans[index][0] + spans[index][1]) // 2, 110)
 
-                # The signed-in home page opens on All with its two rows.
+                def open_chips():
+                    session.click_client(lw - 27, 65)
+                    return chip_row(0)
+
+                def close_chips():
+                    session.click_client(lw - 27, 65)
+                    wait(lambda: len(chip_spans(session.capture())) == 0, timeout=4)
+
+                # The signed-in home page opens on All with its two rows and closed chips panel.
                 wait(lambda: seen(is_green) and seen(is_red), timeout=8)
-                spans = chip_row(0)
+                assert len(chip_spans(session.capture())) == 0, f"{label}: chips panel should start closed"
+                spans = open_chips()
                 assert spans[0][2] and not any(s[2] for s in spans[1:]), \
                     f"{label}: All should be the active chip ({spans})"
                 shot("all")
 
-                # The local filter box narrows Recommended as you type; the × button clears it.
+                # The local filter box narrows Recommended as you type; its × clears it.
                 session.key("ctrl+f")
                 session.type_text("Partial")
                 wait(lambda: seen(is_green) and not seen(is_red), timeout=5)
                 shot("filtered")
-                session.click_client(lw - 28, 65)
+                session.click_client(lw - 62, 65)
                 wait(lambda: seen(is_green) and seen(is_red), timeout=5)
-                # Escape clears it too.
+                # Escape clears it too (and closes the panel).
                 session.key("ctrl+f")
                 session.type_text("Finished")
                 wait(lambda: seen(is_red) and not seen(is_green), timeout=5)
                 session.key("Escape")
                 wait(lambda: seen(is_green) and seen(is_red), timeout=5)
+                open_chips()
 
                 # A chip with browse params replaces the list and paginates inside the chip.
                 click_chip(2)
@@ -2017,11 +2027,15 @@ def run_recs_filters_case(theme, root, out_dir):
                 assert spans[4][2] and not any(s[2] for s in spans[:4]), f"{label}: Shelf should be active ({spans})"
                 shot("shelf")
 
-                # All restores the unfiltered feed; scrolling to the bottom loads its next page.
-                click_chip(0)
+                # The reset cross clears the selected chip back to All and closes the panel.
+                session.click_client(lw - 27, 65)
                 wait(lambda: seen(is_green) and seen(is_red), timeout=8)
-                spans = chip_row(0)
-                assert spans[0][2] and not any(s[2] for s in spans[1:]), f"{label}: All should be active again ({spans})"
+                spans = open_chips()
+                assert spans[0][2] and not any(s[2] for s in spans[1:]), f"{label}: reset should return to All ({spans})"
+                close_chips()
+
+                # All restores the unfiltered feed; scrolling to the bottom loads its next page.
+                wait(lambda: seen(is_green) and seen(is_red), timeout=8)
                 assert not seen(is_magenta), f"{label}: next page loaded before scrolling"
                 sp.run(["xdotool", "mousemove", str(session.x + 200), str(session.y + 500),
                         "click", "--repeat", "50", "--delay", "10", "5"], env=session.env, check=True, timeout=10)

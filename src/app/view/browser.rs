@@ -190,6 +190,7 @@ impl GpuTube {
         window: &Window,
         cx: &mut Context<Self>,
         panel: gpui::Div,
+        on_reset: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> gpui::Div {
         let reg = self.hint_reg();
         div()
@@ -231,9 +232,8 @@ impl GpuTube {
                                 .hover(|d| d.bg(themed(HOVER)))
                                 .child(svg().path(icons::path("close")).size(px(16.)).text_color(themed(MUTED)))
                                 .tooltip(tip_left("Reset filters"))
-                                .on_click_hinted(&reg, cx, |this, _, _, cx| {
-                                    this.active_group = None;
-                                    this.playlist_owner = None;
+                                .on_click_hinted(&reg, cx, move |this, _, _, cx| {
+                                    on_reset(this, cx);
                                     this.tab_panel_open = false;
                                     cx.notify();
                                 }),
@@ -403,7 +403,10 @@ impl GpuTube {
                     .on_click_hinted(&self.hint_reg(), cx, move |this, _, _, cx| this.delete_group(name.clone(), cx)),
             );
         }
-        self.tab_panel_bar("Filter channels", "filter", "Channel groups", has_active, window, cx, bar)
+        self.tab_panel_bar("Filter channels", "filter", "Channel groups", has_active, window, cx, bar, |this, _| {
+            this.active_group = None;
+            this.playlist_owner = None;
+        })
     }
 
     /// In a channel's header: which groups the channel belongs to (click to toggle).
@@ -499,7 +502,7 @@ impl GpuTube {
                         .on_click_hinted(&self.hint_reg(), cx, |this, _, _, cx| this.request_clean_all_downloads(cx)),
                 )
             });
-        let bar = self.tab_panel_bar("Filter downloads", "more", "Actions", false, window, cx, actions);
+        let bar = self.tab_panel_bar("Filter downloads", "more", "Actions", false, window, cx, actions, |_, _| {});
         div()
             .flex()
             .flex_col()
@@ -2026,7 +2029,10 @@ impl GpuTube {
                         .child(self.playlist_name_chip("+ Playlist", false, window, cx))
                 }
             });
-            self.tab_panel_bar("Filter playlists", "filter", "Playlist options", self.playlist_owner.is_some(), window, cx, panel)
+            self.tab_panel_bar("Filter playlists", "filter", "Playlist options", self.playlist_owner.is_some(), window, cx, panel, |this, _| {
+                this.active_group = None;
+                this.playlist_owner = None;
+            })
         };
         // Subscriptions: the channel list, or what is live now (one click from the top).
         if tab == Tab::Subscriptions {
@@ -2471,37 +2477,38 @@ impl GpuTube {
     }
 
     pub(crate) fn render_recs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let chips = (!self.rec_chips.is_empty() && self.cfg.has_auth() && !self.settings.custom_recs)
-            .then(|| self.render_rec_chips(cx));
+        let has_chips = !self.rec_chips.is_empty() && self.cfg.has_auth() && !self.settings.custom_recs;
+        let bar = if has_chips {
+            let panel = self.render_rec_chips(cx);
+            let reset = self.recs_has_active_chip();
+            self.tab_panel_bar("Filter recommended", "filter", "Recommended filters", reset, window, cx, panel, |this, cx| {
+                this.reset_rec_chip(cx)
+            })
+        } else {
+            self.filter_bar("Filter recommended", window, cx)
+        };
         let body = self.render_recs_body(cx);
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(self.filter_bar("Filter recommended", window, cx))
-            .children(chips)
+            .child(bar)
             .child(div().flex().flex_col().flex_1().min_h_0().child(body))
             .into_any_element()
     }
 
     /// YouTube's filter chips for Recommended (signed-in home feed), in the order it sent.
-    fn render_rec_chips(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_rec_chips(&self, cx: &mut Context<Self>) -> gpui::Div {
         let reg = self.hint_reg();
         div()
-            .id("rec-chips")
             .flex()
             .flex_wrap()
             .gap_1()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(themed(BORDER))
             .children(self.rec_chips.iter().enumerate().map(|(i, chip)| {
                 self.chip(("rec-chip", i), chip.label.clone(), self.rec_chip == Some(i))
                     .on_click_hinted(&reg, cx, move |this, _, _, cx| this.select_rec_chip(i, cx))
             }))
-            .into_any_element()
     }
 
     fn render_recs_body(&mut self, cx: &mut Context<Self>) -> AnyElement {

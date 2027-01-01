@@ -179,6 +179,24 @@ impl GpuTube {
         self.rec_chip.and_then(|i| self.rec_chips.get(i)).is_none_or(|c| c.is_all())
     }
 
+    /// Whether a non-"All" filter chip is selected, so the reset cross is shown.
+    pub(crate) fn recs_has_active_chip(&self) -> bool {
+        self.rec_chip.and_then(|i| self.rec_chips.get(i)).is_some_and(|c| !c.is_all())
+    }
+
+    /// Reset Recommended's chip filter back to YouTube's "All" chip.
+    pub(crate) fn reset_rec_chip(&mut self, cx: &mut Context<Self>) {
+        if let Some(index) = self.rec_chips.iter().position(|chip| chip.is_all()) {
+            if self.rec_chip != Some(index) || matches!(self.recs, Load::Failed(_)) {
+                self.select_rec_chip(index, cx);
+            }
+        } else if !self.recs_is_unfiltered() {
+            self.fetch_recs_unfiltered(None, cx);
+        }
+        self.tab_panel_open = false;
+        cx.notify();
+    }
+
     /// Refetch Recommended: the active filter chip, or the unfiltered feed.
     pub(crate) fn refresh_recs(&mut self, cx: &mut Context<Self>) {
         if self.settings.recommendations && !self.settings.custom_recs && self.cfg.has_auth()
