@@ -1050,14 +1050,14 @@ impl GpuTube {
             push_jump(&mut items, &mut seen, JumpItem::new(
                 "action:left",
                 "arrow-left",
-                if self.left_collapsed { "Show left column" } else { "Hide left column" },
+                if self.physical_left_collapsed() { "Show left column" } else { "Hide left column" },
                 "Action",
                 JumpTarget::Action(JumpAction::ToggleLeft),
             ));
             push_jump(&mut items, &mut seen, JumpItem::new(
                 "action:right",
                 "arrow-right",
-                if self.right_collapsed { "Show right column" } else { "Hide right column" },
+                if self.physical_right_collapsed() { "Show right column" } else { "Hide right column" },
                 "Action",
                 JumpTarget::Action(JumpAction::ToggleRight),
             ));

@@ -218,7 +218,7 @@ Everything else below is unranked: ideas and open details, none of them urgent.
   shows a left-column banner when yt-dlp, mpv (on Windows) or deno is missing; deno is optional.
 - **Overlays over the video.** The video is a separate native window drawn above everything the app
   draws, so menus and tooltips that reach into it are hidden. Handled so far: the channel menu is
-  kept inside the left column, and the save-to-playlist overlay and the shortcuts sheet hide the
+  kept inside the menu column, and the save-to-playlist overlay and the shortcuts sheet hide the
   video while open. Tooltips that open over the video are not handled; hiding the video while
   one is showing, or drawing overlays in their own window, would be the options.
 - **Remove from YouTube's history.** The History list's remove button only forgets the entry

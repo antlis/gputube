@@ -279,7 +279,7 @@ impl GpuTube {
                     // keeps playing and the menu is drawn over it.
                     && !(menu_over_player && !can_overlay)
                     && !self.lower_full
-                    && (!self.right_collapsed || self.picker_side)
+                    && (!self.player_collapsed || self.picker_side)
                     // GPUI dialogs and the connect screen are overlays; a native child window would
                     // float above them.
                     && !self.download_confirm_open()
@@ -692,7 +692,6 @@ impl GpuTube {
         if self.picker.take().is_some() && self.video_menu.is_none() && self.queue_prompt.is_none() {
             self.focus_return = None;
         }
-        self.closing_picker = None;
         self.picker_side = false;
         self.notice = None;
         // Windows has no console: a player that did not take the video has to say so on screen.

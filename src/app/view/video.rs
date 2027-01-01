@@ -75,7 +75,7 @@ fn vote_parts(votes: Option<(u64, u64)>, show_like: bool, show_dislike: bool) ->
 impl GpuTube {
     pub(crate) fn render_player(&mut self, width: f32, cx: &mut Context<Self>) -> gpui::Div {
         let Some(video) = self.current.clone() else {
-            return div().p_4().text_sm().text_color(themed(MUTED)).child("Pick a video on the left.");
+            return div().p_4().text_sm().text_color(themed(MUTED)).child("Pick a video from the list.");
         };
         let pad = if width < 480. { 12. } else { 16. };
         let title_size = if self.cinematic { 24. } else { TEXT_TITLE };

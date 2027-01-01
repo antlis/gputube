@@ -76,8 +76,8 @@ pub(crate) struct CinematicSaved {
     pub(crate) player: f32,
     pub(crate) lower_full: bool,
     pub(crate) player_full: bool,
-    pub(crate) left_collapsed: bool,
-    pub(crate) right_collapsed: bool,
+    pub(crate) menu_collapsed: bool,
+    pub(crate) player_collapsed: bool,
     pub(crate) tab: Tab,
     pub(crate) lower: Lower,
     pub(crate) kb_focus: Option<GBounds<GPixels>>,
@@ -384,7 +384,7 @@ pub(crate) struct GpuTube {
     pub(crate) history_undo: Option<HistoryUndo>,
     /// Tab focus ring from before a menu/picker/dialog opened, restored on close.
     pub(crate) focus_return: Option<GBounds<GPixels>>,
-    /// Cinematic viewing mode: narrow library, player-first right column, folded queue strip.
+    /// Cinematic viewing mode: narrow menu column, larger player, folded queue strip.
     pub(crate) cinematic: bool,
     /// Whether the folded Cinematic queue panel is expanded.
     pub(crate) cinematic_queue_open: bool,
@@ -431,21 +431,19 @@ pub(crate) struct GpuTube {
     pub(crate) confirm_delete_group: Option<String>,
     /// Channel waiting for the second click on "Unsubscribe?".
     pub(crate) confirm_unsub: Option<String>,
-    /// The lower pane (Recommended, Up next, and the optional tabs) takes the whole right column.
+    /// The lower pane takes the whole player column.
     pub(crate) lower_full: bool,
-    /// The lower pane is hidden; the player takes the whole right column.
+    /// The lower pane is hidden; the player takes the whole player column.
     pub(crate) player_full: bool,
-    /// The left column is hidden (its width setting is kept for when it comes back).
-    pub(crate) left_collapsed: bool,
-    /// The right column (player and lower pane) is hidden; the left one takes the window.
-    pub(crate) right_collapsed: bool,
+    /// The menu/list column is hidden (its width setting is kept for when it comes back).
+    pub(crate) menu_collapsed: bool,
+    /// The player column (player and lower pane) is hidden; the menu column takes the window.
+    pub(crate) player_collapsed: bool,
     /// Layout width transition currently being drawn (column collapse, split, side picker).
     pub(crate) layout_anim: Option<LayoutAnim>,
     /// Last settled pane widths, used as the start of the next layout transition.
     pub(crate) last_layout: LayoutMetrics,
-    /// A picker panel still sliding closed after `picker` was cleared.
-    pub(crate) closing_picker: Option<Picker>,
-    /// The picker is currently docked as a right-hand panel (wide window only).
+    /// The picker is replacing the menu column in place (wide window only).
     pub(crate) picker_side: bool,
     /// Right-click menu on a subscription: the channel, where it was opened and when (it closes by itself).
     pub(crate) channel_menu: Option<(Group, gpui::Point<Pixels>, Instant)>,
@@ -670,7 +668,7 @@ pub(crate) struct GpuTube {
     pub(crate) status_failed: Option<String>,
     /// Video whose end already triggered autoplay.
     pub(crate) ended: Option<String>,
-    /// Full-height picker over the right column.
+    /// Full-height picker in the menu column (over the player column on narrow windows).
     pub(crate) picker: Option<Picker>,
     /// Result of the last account action, shown next to its buttons.
     pub(crate) notice: Option<String>,
@@ -952,8 +950,8 @@ impl GpuTube {
             confirm_unsub: None,
             lower_full: false,
             player_full: false,
-            left_collapsed: false,
-            right_collapsed: false,
+            menu_collapsed: false,
+            player_collapsed: false,
             channel_menu: None,
             video_menu: None,
             menu_in_recs: false,
@@ -1131,7 +1129,6 @@ impl GpuTube {
             ended: None,
             layout_anim: None,
             last_layout: LayoutMetrics::default(),
-            closing_picker: None,
             picker_side: false,
             tabs_anim: None,
             embed_clip: false,
@@ -1465,7 +1462,6 @@ impl GpuTube {
             && previous > 0
             && second % 60 != 0
             && self.picker.is_none()
-            && self.closing_picker.is_none()
             && self.seek_target.is_none()
             && self.casting.is_none()
             && !self.pip

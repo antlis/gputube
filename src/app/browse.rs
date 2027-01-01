@@ -730,7 +730,7 @@ impl GpuTube {
 
     /// Enter search mode (/ or the search icon): full-width field, focused.
     pub(crate) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.left_collapsed = false;
+        self.menu_collapsed = false;
         self.close_tab_overflow();
         self.search_filters_open = false;
         self.tab_panel_open = false;
@@ -943,7 +943,7 @@ impl GpuTube {
         self.startup_tab_switched = true;
         self.tab = tab;
         self.cycle_lower = false;
-        self.left_collapsed = false;
+        self.menu_collapsed = false;
         self.searching = false;
         self.close_tab_overflow();
         self.search_filters_open = false;

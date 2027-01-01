@@ -36,7 +36,7 @@ pub(crate) fn option_page(table: &str, label: &str) -> Option<SettingsSection> {
             "Chapters" | "Description" | "Transcript" | "Comments" | "Watch later tab" => Some(Browsing),
             "Downloads tab" => Some(Downloads),
             "Compact video rows" | "Window buttons" | "Light theme" | "Accent color" | "Reduce motion" | "Animations"
-            | "Scrollbars" | "Tab position" | "Vertical tabs" => Some(Appearance),
+            | "Scrollbars" | "Tab position" | "Vertical tabs" | "Column layout" => Some(Appearance),
             "Vim mode" => Some(Shortcuts),
             _ => None,
         },
@@ -134,6 +134,7 @@ pub(crate) fn setting_jump_entries(settings: &Settings, has_account: bool, local
     for (label, hint, page, visible) in [
         (ACCENT_LABEL, ACCENT_HINT, Appearance, true),
         ("Startup tab", "startup default tab left menu first tab launch open recommended subscriptions playlists history downloads watch later up next", General, true),
+        ("Column layout", "column layout columns position swap left right video player menu tabs list order", Appearance, true),
         ("Tab position", "tabs strip horizontal vertical top bottom left right sidebar hidden hide off", Appearance, true),
         ("Vertical tabs", "sidebar rail icons expanded reveal on hover", Appearance, true),
         ("Scrollbars", "hidden on hover always visible", Appearance, true),
@@ -291,7 +292,6 @@ impl GpuTube {
         *self.generations.entry("status").or_default() += 1;
         self.playlist_owner = None;
         self.picker = None;
-        self.closing_picker = None;
         self.picker_side = false;
         self.focus_return = None;
         self.tab_overflow = false;
@@ -436,6 +436,7 @@ mod tests {
         assert!(entries.iter().any(|entry| entry.key == toggle_setting_key("QUICK JUMP", "Quick jump: commands")));
         assert!(entries.iter().any(|entry| entry.key == choice_setting_key("Accent color")));
         assert!(entries.iter().any(|entry| entry.key == choice_setting_key("Scrollbars")));
+        assert!(entries.iter().any(|entry| entry.key == choice_setting_key("Column layout")));
         assert!(entries.iter().any(|entry| entry.key == choice_setting_key("Tab position")));
         assert!(entries.iter().any(|entry| entry.key == choice_setting_key("Vertical tabs")));
         assert!(entries.iter().any(|entry| entry.key == text_setting_key("Hide videos with words")));
