@@ -1869,7 +1869,14 @@ def run_recs_filters_case(theme, root, out_dir):
         video(3, "Partial Three", "Channel C", 300, 800),
         video(4, "Finished Four", "Channel D", 90, 90000),
     ]
+    extras = [video(i, f"Extra {i}", "Channel X", 120, 1000) for i in range(5, 17)]
+    more = video(20, "Next page", "Channel Y", 200, 2000)
+    shelf_a = video(30, "Shelf first", "Channel S", 100, 500)
+    shelf_b = video(31, "Shelf next", "Channel S", 110, 600)
+    all_videos = [videos[0], videos[1], *extras]
     recs_thumbs = [(videos[i]["id"], color) for i, color in enumerate(("0x33cc55", "0xcc3344", "0x3366cc", "0xcccc44"))]
+    recs_thumbs += [(v["id"], "0x33cc55" if i % 2 == 0 else "0xcc3344") for i, v in enumerate(extras)]
+    recs_thumbs += [(more["id"], "0xff00ff"), (shelf_a["id"], "0x00cccc"), (shelf_b["id"], "0xff8800")]
 
     def chips(selected):
         return [
@@ -1877,18 +1884,21 @@ def run_recs_filters_case(theme, root, out_dir):
             {"label": "From this series", "params": "series", "selected": selected == 1},
             {"label": "From Channel A", "params": "channel-a", "selected": selected == 2},
             {"label": "Related", "token": "related", "selected": selected == 3},
+            {"label": "Shelf", "shelf": {"videos": [shelf_a], "next": "shelf-more"}, "selected": selected == 4},
         ]
 
     fixture = {"pages": {
-        "all": {"videos": [videos[0], videos[1]], "chips": chips(0)},
+        "all": {"videos": all_videos, "next": "all-more", "chips": chips(0)},
+        "all-more": {"videos": [more], "chips": chips(0)},
         "series": {"videos": [videos[2]], "chips": chips(1)},
         "channel-a": {"videos": [videos[2]], "next": "channel-a-more", "chips": chips(2)},
         "channel-a-more": {"videos": [videos[3]]},
         "related": {"videos": [videos[0]], "chips": chips(3)},
+        "shelf-more": {"videos": [shelf_b]},
     }}
     session = Session(root, theme, out_dir, True, label=label, recommendations=True,
                       signed_in=True, recs_fixture=fixture, recs_thumbs=recs_thumbs, offline=True,
-                      history=False, posted={v["id"]: "Dec 20, 2026" for v in videos})
+                      history=False, posted={v["id"]: "Dec 20, 2026" for v in videos + extras + [more, shelf_a, shelf_b]})
     try:
         with session:
             try:
@@ -1908,6 +1918,15 @@ def run_recs_filters_case(theme, root, out_dir):
 
                 def is_yellow(c):
                     return c[0] > 150 and c[1] > 150 and c[2] < c[0] * 0.7
+
+                def is_magenta(c):
+                    return c[0] > 150 and c[2] > 150 and c[1] < 80
+
+                def is_cyan(c):
+                    return c[1] > 150 and c[2] > 150 and c[0] < 80
+
+                def is_orange(c):
+                    return c[0] > 200 and 80 < c[1] < 180 and c[2] < 80
 
                 def seen(pred):
                     return count_matching(session.capture(), session.w, session.h, pred, 0, 120, lw - 4, session.h) >= 600
@@ -1941,7 +1960,7 @@ def run_recs_filters_case(theme, root, out_dir):
 
                     def good():
                         spans = chip_spans(session.capture())
-                        if len(spans) != 4:
+                        if len(spans) != 5:
                             return None
                         actives = [i for i, s in enumerate(spans) if s[2]]
                         if active is not None and actives != [active]:
@@ -1961,11 +1980,17 @@ def run_recs_filters_case(theme, root, out_dir):
                     f"{label}: All should be the active chip ({spans})"
                 shot("all")
 
-                # The local filter box narrows Recommended as you type; Escape clears it.
+                # The local filter box narrows Recommended as you type; the × button clears it.
                 session.key("ctrl+f")
                 session.type_text("Partial")
                 wait(lambda: seen(is_green) and not seen(is_red), timeout=5)
                 shot("filtered")
+                session.click_client(lw - 28, 65)
+                wait(lambda: seen(is_green) and seen(is_red), timeout=5)
+                # Escape clears it too.
+                session.key("ctrl+f")
+                session.type_text("Finished")
+                wait(lambda: seen(is_red) and not seen(is_green), timeout=5)
                 session.key("Escape")
                 wait(lambda: seen(is_green) and seen(is_red), timeout=5)
 
@@ -1982,14 +2007,25 @@ def run_recs_filters_case(theme, root, out_dir):
                 click_chip(3)
                 wait(lambda: seen(is_green) and not seen(is_blue) and not seen(is_yellow) and not seen(is_red), timeout=8)
                 spans = chip_row(3)
-                assert spans[3][2] and not any(s[2] for s in spans[:3]), f"{label}: Related should be active ({spans})"
+                assert spans[3][2] and not any(s[2] for s in spans[:3] + spans[4:]), f"{label}: Related should be active ({spans})"
                 shot("related")
 
-                # All restores the unfiltered feed.
+                # A TV-style shelf chip shows its loaded shelf videos and continues its own token.
+                click_chip(4)
+                wait(lambda: seen(is_cyan) and seen(is_orange), timeout=8)
+                spans = chip_row(4)
+                assert spans[4][2] and not any(s[2] for s in spans[:4]), f"{label}: Shelf should be active ({spans})"
+                shot("shelf")
+
+                # All restores the unfiltered feed; scrolling to the bottom loads its next page.
                 click_chip(0)
                 wait(lambda: seen(is_green) and seen(is_red), timeout=8)
                 spans = chip_row(0)
                 assert spans[0][2] and not any(s[2] for s in spans[1:]), f"{label}: All should be active again ({spans})"
+                assert not seen(is_magenta), f"{label}: next page loaded before scrolling"
+                sp.run(["xdotool", "mousemove", str(session.x + 200), str(session.y + 500),
+                        "click", "--repeat", "50", "--delay", "10", "5"], env=session.env, check=True, timeout=10)
+                wait(lambda: seen(is_magenta), timeout=8)
                 shot("all-restored")
             except Exception:
                 screenshots.append(session.save(f"{label}-failed.png"))

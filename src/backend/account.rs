@@ -205,6 +205,17 @@ pub struct BrowseChip {
     pub token: Option<String>,
     #[serde(default)]
     pub selected: bool,
+    /// A TV home shelf used as a chip: its already-loaded videos and its own continuation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shelf: Option<BrowseShelf>,
+}
+
+/// The videos of one TV home shelf and the token for its next page.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BrowseShelf {
+    pub videos: Vec<Video>,
+    #[serde(default)]
+    pub next: Option<String>,
 }
 
 impl BrowseChip {
@@ -548,6 +559,8 @@ impl Account {
         let mut tokens = std::collections::HashSet::new();
         let mut feedback = std::collections::HashMap::new();
         let mut chips = Vec::new();
+        let mut shelves = Vec::new();
+        let shelf_feed = browse_id.is_some() && params.is_none() && continuation.is_none();
         if let Some(token) = continuation {
             tokens.insert(token.to_string());
         }
@@ -557,12 +570,25 @@ impl Account {
             if chips.is_empty() {
                 chips = browse_chips(&resp);
             }
+            if shelf_feed {
+                merge_shelves(&mut shelves, tv_shelves(&resp));
+            }
             let next = continuation_token(&resp).filter(|token| !token.is_empty() && tokens.insert(token.clone()));
             if videos.len() >= limit || next.is_none() {
+                let mut chips = chips;
+                if chips.is_empty() && shelf_feed && !shelves.is_empty() {
+                    chips.push(BrowseChip { label: "All".into(), selected: true, ..Default::default() });
+                    chips.extend(shelves);
+                }
                 return Ok(BrowsePage { videos, next, feedback, chips });
             }
             body = json!({ "continuation": next.expect("checked above") });
             resp = self.account_post("browse", body.clone())?;
+        }
+        let mut chips = chips;
+        if chips.is_empty() && shelf_feed && !shelves.is_empty() {
+            chips.push(BrowseChip { label: "All".into(), selected: true, ..Default::default() });
+            chips.extend(shelves);
         }
         Ok(BrowsePage { videos, next: None, feedback, chips })
     }
@@ -2440,11 +2466,21 @@ fn parse_browse_chip(node: &Value) -> Option<BrowseChip> {
     if params.is_none() && token.is_none() && !label.eq_ignore_ascii_case("all") && !selected {
         return None;
     }
-    Some(BrowseChip { label, params, token, selected })
+    Some(BrowseChip { label, params, token, selected, shelf: None })
 }
 
 /// Web lists use a command, while TV grids put the next page in their continuations.
 fn continuation_token(page: &Value) -> Option<String> {
+    // TV home has both a feed-level continuation and one per shelf; scrolling the combined
+    // list follows the feed, not the first shelf's carousel.
+    for path in [
+        "/contents/tvBrowseRenderer/content/tvSurfaceContentRenderer/content/sectionListRenderer/continuations",
+        "/continuationContents/sectionListContinuation/continuations",
+    ] {
+        if let Some(token) = page.pointer(path).and_then(continuation_list_token) {
+            return Some(token);
+        }
+    }
     let mut command = None;
     let mut next = None;
     walk(page, &mut |key, v| match key {
@@ -2453,6 +2489,58 @@ fn continuation_token(page: &Value) -> Option<String> {
         _ => {}
     });
     command.or(next)
+}
+
+fn continuation_list_token(list: &Value) -> Option<String> {
+    list.as_array()?.iter().find_map(|entry| {
+        entry
+            .pointer("/nextContinuationData/continuation")
+            .and_then(Value::as_str)
+            .filter(|token| !token.is_empty())
+            .map(String::from)
+    })
+}
+
+/// Named TV home shelves ("Recommended", "Recently uploaded", ...) as chips, in order.
+fn tv_shelves(page: &Value) -> Vec<BrowseChip> {
+    let mut shelves: Vec<BrowseChip> = Vec::new();
+    walk(page, &mut |key, node| {
+        if key != "shelfRenderer" {
+            return;
+        }
+        let label = node
+            .pointer("/headerRenderer/shelfHeaderRenderer/avatarLockup/avatarLockupRenderer/title")
+            .or_else(|| node.pointer("/headerRenderer/shelfHeaderRenderer/title"))
+            .and_then(node_text)
+            .map(|label| label.trim().to_string())
+            .filter(|label| !label.is_empty());
+        let Some(label) = label else { return };
+        let videos = collect_videos(node);
+        if videos.is_empty() {
+            return;
+        }
+        let next = node.pointer("/content/horizontalListRenderer/continuations").and_then(continuation_list_token);
+        merge_shelves(&mut shelves, vec![BrowseChip { label, shelf: Some(BrowseShelf { videos, next }), ..Default::default() }]);
+    });
+    shelves
+}
+
+fn merge_shelves(shelves: &mut Vec<BrowseChip>, incoming: Vec<BrowseChip>) {
+    for chip in incoming {
+        let Some(new_shelf) = chip.shelf.clone() else { continue };
+        if let Some(existing) = shelves.iter_mut().find(|c| c.label.eq_ignore_ascii_case(&chip.label)) {
+            if let Some(shelf) = &mut existing.shelf {
+                for video in new_shelf.videos {
+                    if !shelf.videos.iter().any(|v| v.id == video.id) {
+                        shelf.videos.push(video);
+                    }
+                }
+                shelf.next = new_shelf.next.or(shelf.next.take());
+            }
+        } else {
+            shelves.push(chip);
+        }
+    }
 }
 
 /// The subscription page's sort chip: the token of the first order other than the one shown.
@@ -2634,6 +2722,46 @@ mod tests {
         assert!(chips[2].params.is_none());
         assert!(chips[3].selected && chips[3].params.is_none() && chips[3].token.is_none());
         assert!(browse_chips(&json!({ "contents": [] })).is_empty());
+    }
+
+    #[test]
+    fn tv_home_shelves_become_server_filter_chips() {
+        let tile = |id: &str| json!({ "tileRenderer": {
+            "contentType": "TILE_CONTENT_TYPE_VIDEO",
+            "contentId": id,
+            "metadata": { "tileMetadataRenderer": { "title": { "simpleText": format!("Video {id}") } } }
+        } });
+        let shelf = |title: &str, id: &str, next: &str| json!({ "shelfRenderer": {
+            "headerRenderer": { "shelfHeaderRenderer": { "avatarLockup": { "avatarLockupRenderer": {
+                "title": { "runs": [{ "text": title }] }
+            } } } },
+            "content": { "horizontalListRenderer": {
+                "items": [tile(id)],
+                "continuations": [{ "nextContinuationData": { "continuation": next } }]
+            } }
+        } });
+        let page = json!({ "contents": { "tvBrowseRenderer": { "content": { "tvSurfaceContentRenderer": { "content": { "sectionListRenderer": {
+            "contents": [shelf("Recommended", "aaaaaaaaaaa", "rec-next"), shelf("Recently uploaded", "bbbbbbbbbbb", "up-next")],
+            "continuations": [{ "nextContinuationData": { "continuation": "home-next" } }]
+        } } } } } } });
+        // The feed continuation is followed before a shelf's own continuation.
+        assert_eq!(continuation_token(&page).as_deref(), Some("home-next"));
+        let shelves = tv_shelves(&page);
+        assert_eq!(shelves.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["Recommended", "Recently uploaded"]);
+        assert!(shelves[0].params.is_none() && shelves[0].token.is_none());
+        let first = shelves[0].shelf.as_ref().unwrap();
+        assert_eq!(first.videos[0].id, "aaaaaaaaaaa");
+        assert_eq!(first.next.as_deref(), Some("rec-next"));
+        // A later home page adds to the same named shelf without dropping its continuation.
+        let mut merged = shelves;
+        merge_shelves(&mut merged, tv_shelves(&json!({ "shelfRenderer": {
+            "headerRenderer": { "shelfHeaderRenderer": { "title": { "simpleText": "Recommended" } } },
+            "content": { "horizontalListRenderer": { "items": [tile("ccccccccccc")] } }
+        } })));
+        assert_eq!(merged.len(), 2);
+        let first = merged[0].shelf.as_ref().unwrap();
+        assert_eq!(first.videos.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["aaaaaaaaaaa", "ccccccccccc"]);
+        assert_eq!(first.next.as_deref(), Some("rec-next"));
     }
 
     #[test]

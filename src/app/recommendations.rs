@@ -183,10 +183,20 @@ impl GpuTube {
     pub(crate) fn refresh_recs(&mut self, cx: &mut Context<Self>) {
         if self.settings.recommendations && !self.settings.custom_recs && self.cfg.has_auth()
             && let Some(index) = self.rec_chip
-            && let Some(chip) = self.rec_chips.get(index).cloned().filter(|c| !c.is_all())
+            && let Some(chip) = self.rec_chips.get(index).cloned()
         {
-            self.fetch_recs_chip(chip, Some(index), false, cx);
-            return;
+            if chip.is_all() {
+                self.fetch_recs_unfiltered(Some(index), cx);
+                return;
+            }
+            if let Some(shelf) = chip.shelf {
+                self.show_rec_shelf(shelf, Some(index), cx);
+                return;
+            }
+            if chip.params.is_some() || chip.token.is_some() {
+                self.fetch_recs_chip(chip, Some(index), false, cx);
+                return;
+            }
         }
         self.load_recs(cx);
     }
@@ -198,15 +208,28 @@ impl GpuTube {
         if self.rec_chip == Some(index) && !matches!(self.recs, Load::Failed(_)) {
             return;
         }
-        if !chip.is_all() && chip.params.is_none() && chip.token.is_none() {
+        if !chip.is_all() && chip.params.is_none() && chip.token.is_none() && chip.shelf.is_none() {
             return;
         }
         self.rec_chip = Some(index);
         if chip.is_all() {
             self.fetch_recs_unfiltered(Some(index), cx);
+        } else if let Some(shelf) = chip.shelf {
+            self.show_rec_shelf(shelf, Some(index), cx);
         } else {
             self.fetch_recs_chip(chip, Some(index), true, cx);
         }
+    }
+
+    /// TV home shelves are server sections (not chipCloud chips): show the shelf's loaded
+    /// videos and continue it with its own token.
+    fn show_rec_shelf(&mut self, shelf: account::BrowseShelf, hint: Option<usize>, cx: &mut Context<Self>) {
+        self.rec_chip = hint;
+        self.recs_next = shelf.next;
+        self.recs_more_requested = false;
+        self.rec_feedback.clear();
+        self.recs = Load::Ready(shelf.videos);
+        cx.notify();
     }
 
     fn fetch_recs_unfiltered(&mut self, hint: Option<usize>, cx: &mut Context<Self>) {

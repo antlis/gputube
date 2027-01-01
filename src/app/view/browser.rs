@@ -107,6 +107,25 @@ impl GpuTube {
                         (false, false) => d.child(self.list_filter.clone()),
                     }),
             )
+            .when(!empty, |d| {
+                d.child(
+                    div()
+                        .id("clear-list-filter")
+                        .flex_none()
+                        .cursor_pointer()
+                        .rounded_sm()
+                        .p(px(2.))
+                        .hover(|d| d.bg(themed(BORDER)))
+                        .child(svg().path(icons::path("close")).size(px(12.)).text_color(themed(MUTED)))
+                        .tooltip(tip_left("Clear filter"))
+                        .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
+                            this.list_filter.clear();
+                            this.vim_cursor = 0;
+                            window.focus(&this.filter_focus);
+                            cx.notify();
+                        }),
+                )
+            })
             .on_click_hinted(&self.hint_reg(), cx, |this, _, window, cx| {
                 window.focus(&this.filter_focus);
                 cx.notify();

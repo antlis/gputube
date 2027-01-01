@@ -289,6 +289,8 @@ impl GpuTube {
                 self.notify_uploads();
             }
             "subs.videos" => self.canonicalize_open_channel(cx),
+            // A failed or finished refresh must not leave the next-page request latched on.
+            "recs" if !matches!(self.recs, Load::Loading(_)) => self.recs_more_requested = false,
             _ => {}
         }
     }
@@ -1115,6 +1117,7 @@ impl GpuTube {
             return;
         };
         if matches!(self.recs, Load::Loading(_)) {
+            self.recs_more_requested = false;
             return;
         }
         let seen: HashSet<String> = self.recs.items().iter().map(|v| v.id.clone()).collect();
