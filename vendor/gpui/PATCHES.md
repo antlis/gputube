@@ -19,3 +19,6 @@ Patched from crates.io gpui 0.2.2 (see git diff against the crate):
   Keep a pending progress-only repaint distinct from an unpresented scene.
   A matching video frame can join the former. A pending scene keeps its
   original texture until normal presentation or a full paint.
+- `src/platform/windows/directx_renderer.rs` and `src/platform/mac/metal_renderer.rs`:
+  ignore the Linux-only `PrimitiveBatch::GpuTextures` batch so the shared scene
+  type still compiles for Windows and macOS builds.

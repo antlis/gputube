@@ -4,6 +4,10 @@ All notable changes to GPUTube. Newest first.
 Versions follow [Semantic Versioning](https://semver.org): while below 1.0, a minor bump (0.2.0)
 may add features or change behaviour, a patch bump (0.1.1) only fixes bugs.
 
+## Unreleased
+
+- **Windows release builds**: the vendored GPUI Windows renderer now handles the Linux-only GPU-texture batch instead of failing to compile, so the Windows portable zip and installer are built and attached to releases again.
+
 ## 0.67.0 - 2027-01-02
 
 - **Video-left columns by default**: the video player and its Description/Comments pane now sit on the left, and the menu tabs and lists on the right. **Settings → Appearance → Column layout** chooses **Video left** (default) or **Video right** (the previous menu-left layout) and saves the choice. Dragging the divider, `B` / `⇧B` column hide/show rails, Cinematic mode, right-click menus and window controls work in either orientation. On wide windows the **In this video** and **Save to playlist** side pickers take the menu column's place on whichever side it sits, keeping the player column's width and position unchanged; the picker's × button or Escape restores the menu, with no collapsed-menu rail.

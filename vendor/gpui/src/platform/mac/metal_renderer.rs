@@ -515,6 +515,8 @@ impl MetalRenderer {
                     viewport_size,
                     command_encoder,
                 ),
+                // GPU-texture video is Linux-only; macOS never submits these batches.
+                PrimitiveBatch::GpuTextures { .. } => true,
                 PrimitiveBatch::Surfaces(surfaces) => self.draw_surfaces(
                     surfaces,
                     instance_buffer,

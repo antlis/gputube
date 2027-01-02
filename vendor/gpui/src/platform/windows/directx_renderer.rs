@@ -302,6 +302,8 @@ impl DirectXRenderer {
                     texture_id,
                     sprites,
                 } => self.draw_polychrome_sprites(texture_id, sprites),
+                // GPU-texture video is Linux-only; Windows never submits these batches.
+                PrimitiveBatch::GpuTextures { .. } => {}
                 PrimitiveBatch::Surfaces(surfaces) => self.draw_surfaces(surfaces),
             }.context(format!("scene too large: {} paths, {} shadows, {} quads, {} underlines, {} mono, {} poly, {} surfaces",
                     scene.paths.len(),
